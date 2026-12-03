@@ -180,6 +180,41 @@ void main() {
         RequestRejection.signature);
   });
 
+  test('the bank verifies with the algorithm of the registered key', () async {
+    // P-256 above; here the other types an Android device can create.
+    for (final (type, label) in [
+      (SignatureType.rsa, 'SHA256withRSA'),
+      (SignatureType.rsa3072, 'SHA256withRSA'),
+      (SignatureType.ecdsaP384, 'SHA384withECDSA'),
+      (SignatureType.mlDsa65, 'ML-DSA-65'),
+      (SignatureType.mlDsa87, 'ML-DSA-87'),
+    ]) {
+      await api.deleteKeys(keyAlias: KeyAliases.deviceBinding);
+      final created = await api.createKeys(
+        keyAlias: KeyAliases.deviceBinding,
+        config:
+            CreateKeysConfig(signatureType: type, requireAuthentication: false),
+      );
+      expect(created.code, BiometricError.success, reason: type.name);
+
+      final envelope = await signed();
+      final accepted = verify(envelope, key: created.publicKey);
+      expect(accepted.rejection, isNull, reason: type.name);
+      expect(
+        accepted.checks.map((check) => check.detail).join('\n'),
+        contains('$label signature verifies'),
+        reason: type.name,
+      );
+
+      // Each request needs a fresh id, so sign another one to tamper with.
+      final tampered = wire(await signed());
+      (tampered['body'] as Map<String, dynamic>)['amountCents'] = 1;
+      expect(verify(tampered, key: created.publicKey).rejection,
+          RequestRejection.signature,
+          reason: type.name);
+    }
+  });
+
   test('an unknown device is rejected', () async {
     final result = verifier.verify(
         route: route,

@@ -136,13 +136,23 @@ class KeySetupException implements Exception {
 /// Creates the app's keys with the plugin.
 class KeySetup {
   /// Creates the helper.
-  KeySetup({required this.api, required this.platform});
+  KeySetup({
+    required this.api,
+    required this.platform,
+    this.signatureType = SignatureType.ecdsa,
+  });
 
   /// The plugin.
   final BiometricSignature api;
 
   /// The platform.
   final DevicePlatform platform;
+
+  /// The algorithm of both keys. The bank verifies with whatever algorithm
+  /// the registered public key has, so nothing else changes with it. Check
+  /// `isSignatureTypeSupported` before picking one of the newer types:
+  /// `createKeys` fails with `notSupported` where the device can't create it.
+  final SignatureType signatureType;
 
   /// Whether key attestation is requested (Android only; elsewhere
   /// `attestationChallenge` returns `notSupported`).
@@ -162,7 +172,7 @@ class KeySetup {
         promptMessage: 'Create this device\'s binding key',
         challenge: challenge,
         config: (attestationChallenge) => CreateKeysConfig(
-          signatureType: SignatureType.ecdsa,
+          signatureType: signatureType,
           requireAuthentication: false,
           failIfExists: true,
           attestationChallenge: attestationChallenge,
@@ -181,7 +191,7 @@ class KeySetup {
         challenge: challenge,
         useDeviceCredentials: allowDeviceCredential,
         config: (attestationChallenge) => CreateKeysConfig(
-          signatureType: SignatureType.ecdsa,
+          signatureType: signatureType,
           enforceBiometric: true,
           setInvalidatedByBiometricEnrollment: true,
           useDeviceCredentials: allowDeviceCredential,
