@@ -49,8 +49,9 @@ import org.junit.runner.RunWith
  * therefore depends on the device: they need Android 17 and a KeyMint 5 TEE.
  *
  * Each signature is also logged under the tag `SignatureTypesTest` as
- * `type|spki|payload|signature` (Base64), to check it with another
- * implementation off the device.
+ * `type|spki|payload|signature|securityLevel` (Base64), to check it with
+ * another implementation off the device. logcat cuts long lines, so the
+ * record is logged in parts, `type part/parts text`, to be joined in order.
  */
 @RunWith(AndroidJUnit4::class)
 class SignatureTypesTest {
@@ -250,16 +251,15 @@ class SignatureTypesTest {
         assertEquals(algorithm, signed.algorithm)
         assertEquals(keySize, signed.keySize)
         assertEquals(created.publicKey, signed.publicKey)
-        Log.i(
-            TAG,
-            listOf(
-                type.name,
-                Base64.encodeToString(created.publicKeyBytes, Base64.NO_WRAP),
-                Base64.encodeToString(payload, Base64.NO_WRAP),
-                Base64.encodeToString(signed.signatureBytes, Base64.NO_WRAP),
-                created.securityLevel.toString(),
-            ).joinToString("|")
-        )
+        val record = listOf(
+            type.name,
+            Base64.encodeToString(created.publicKeyBytes, Base64.NO_WRAP),
+            Base64.encodeToString(payload, Base64.NO_WRAP),
+            Base64.encodeToString(signed.signatureBytes, Base64.NO_WRAP),
+            created.securityLevel.toString(),
+        ).joinToString("|")
+        val parts = record.chunked(LOG_PART_LENGTH)
+        parts.forEachIndexed { index, part -> Log.i(TAG, "${type.name} ${index + 1}/${parts.size} $part") }
 
         // The keystore's own public key object verifies with the keystore,
         // which proves little. Rebuild the key from its encoding instead, so
@@ -315,5 +315,8 @@ class SignatureTypesTest {
     private companion object {
         const val ALIAS = "signature_types_test"
         const val TAG = "SignatureTypesTest"
+
+        /** Short enough for one logcat line. */
+        const val LOG_PART_LENGTH = 3000
     }
 }
