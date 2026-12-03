@@ -193,6 +193,17 @@ class BiometricSignaturePlugin : FlutterPlugin, BiometricSignatureApi, ActivityA
                 val mode = when (signatureType) {
                     SignatureType.RSA -> KeyMode.RSA
                     SignatureType.ECDSA -> if (enableDecryption) KeyMode.HYBRID_EC else KeyMode.EC_SIGN_ONLY
+                    else -> {
+                        callback(
+                            Result.success(
+                                KeyCreationResult(
+                                    code = BiometricError.NOT_SUPPORTED,
+                                    error = "Signature type $signatureType is not supported"
+                                )
+                            )
+                        )
+                        return@launch
+                    }
                 }
 
                 val prompt = promptMessage ?: "Authenticate to create keys"
@@ -1154,6 +1165,10 @@ class BiometricSignaturePlugin : FlutterPlugin, BiometricSignatureApi, ActivityA
         val keyguardManager =
             appContext.getSystemService(android.content.Context.KEYGUARD_SERVICE) as android.app.KeyguardManager
         callback(Result.success(keyguardManager.isDeviceSecure))
+    }
+
+    override fun isSignatureTypeSupported(type: SignatureType, callback: (Result<Boolean>) -> Unit) {
+        callback(Result.success(type == SignatureType.RSA || type == SignatureType.ECDSA))
     }
 
     private fun buildKeyResponse(

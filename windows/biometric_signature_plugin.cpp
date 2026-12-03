@@ -308,6 +308,28 @@ void BiometricSignaturePlugin::CreateKeys(
     const KeyFormat &key_format, const std::string *prompt_message,
     std::function<void(ErrorOr<KeyCreationResult> reply)> result) {
 
+  // Windows Hello only creates RSA-2048 keys. `ecdsa` has always been promoted
+  // to RSA here and still is, but the newer types are explicit requests for a
+  // stronger algorithm: handing back RSA-2048 would silently defeat them, so
+  // they fail in-band before Windows Hello is involved or any existing key is
+  // touched.
+  if (config != nullptr && config->signature_type() != nullptr) {
+    switch (*config->signature_type()) {
+      case SignatureType::kRsa:
+      case SignatureType::kEcdsa:
+        break;
+      default: {
+        KeyCreationResult response;
+        response.set_error(
+            "This signature type is not supported on Windows: Windows Hello "
+            "only creates RSA-2048 keys.");
+        response.set_code(BiometricError::kNotSupported);
+        result(response);
+        return;
+      }
+    }
+  }
+
   // Key attestation is Android-only. Silently ignoring the challenge would hand
   // back an unattested key the caller believes is attested, so unless the
   // attestation mode allows falling back, this fails in-band before Windows
@@ -906,6 +928,14 @@ void BiometricSignaturePlugin::IsDeviceLockSet(
       result(false);
     }
   });
+}
+
+void BiometricSignaturePlugin::IsSignatureTypeSupported(
+    const SignatureType &type,
+    std::function<void(ErrorOr<bool> reply)> result) {
+  // RSA-2048 is the only algorithm Windows Hello creates, whatever is asked
+  // for: `CreateKeys` accepts `ecdsa` too, but makes an RSA key for it.
+  result(type == SignatureType::kRsa);
 }
 
 } // namespace biometric_signature

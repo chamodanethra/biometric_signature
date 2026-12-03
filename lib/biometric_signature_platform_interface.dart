@@ -128,6 +128,13 @@ abstract class BiometricSignaturePlatform extends PlatformInterface {
   Future<bool> isDeviceLockSet() {
     throw UnimplementedError('isDeviceLockSet() has not been implemented.');
   }
+
+  /// Whether `createKeys` can create a key of exactly this [type] here.
+  Future<bool> isSignatureTypeSupported(SignatureType type) {
+    throw UnimplementedError(
+      'isSignatureTypeSupported() has not been implemented.',
+    );
+  }
 }
 
 class _PigeonBiometricSignature extends BiometricSignaturePlatform {
@@ -245,5 +252,10 @@ class _PigeonBiometricSignature extends BiometricSignaturePlatform {
   @override
   Future<bool> isDeviceLockSet() {
     return _api.isDeviceLockSet();
+  }
+
+  @override
+  Future<bool> isSignatureTypeSupported(SignatureType type) {
+    return _api.isSignatureTypeSupported(type);
   }
 }

@@ -549,6 +549,13 @@ public class BiometricSignaturePlugin: NSObject, FlutterPlugin, BiometricSignatu
         // Extract config values with defaults
         let useDeviceCredentials = config?.useDeviceCredentials ?? false
         let signatureType = config?.signatureType ?? .rsa
+        guard Self.isSupported(signatureType) else {
+            completion(.success(KeyCreationResult(
+                error: "Signature type \(signatureType) is not supported",
+                code: .notSupported
+            )))
+            return
+        }
         let requireAuthentication = config?.requireAuthentication ?? true
         // Defaults to `true` on every platform: an unset flag produces a
         // `.biometryCurrentSet` key, matching AndroidKeyStore's own default for
@@ -1096,6 +1103,19 @@ public class BiometricSignaturePlugin: NSObject, FlutterPlugin, BiometricSignatu
             // Policy can't be evaluated for other reasons (e.g. very old device),
             // but a passcode may still be set. Default to true to avoid false negatives.
             completion(.success(true))
+        }
+    }
+
+    func isSignatureTypeSupported(type: SignatureType, completion: @escaping (Result<Bool, Error>) -> Void) {
+        completion(.success(Self.isSupported(type)))
+    }
+
+    private static func isSupported(_ type: SignatureType) -> Bool {
+        switch type {
+        case .rsa, .ecdsa:
+            return true
+        case .rsa3072, .ecdsaP384, .mlDsa65, .mlDsa87:
+            return false
         }
     }
 

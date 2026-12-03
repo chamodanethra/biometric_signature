@@ -175,7 +175,7 @@ enum KeySecurityLevel {
   /// [Android] The Trusted Execution Environment of the main processor.
   trustedEnvironment,
 
-  /// [iOS/macOS] The Secure Enclave. EC keys only; RSA keys report
+  /// [iOS/macOS] The Secure Enclave. P-256 and ML-DSA keys; RSA keys report
   /// [software].
   secureEnclave,
 
@@ -209,7 +209,11 @@ class KeyCreationResult {
   Uint8List? publicKeyBytes;
   String? error;
   BiometricError? code;
+
+  /// The algorithm of the new signing key. See [KeyInfo.algorithm].
   String? algorithm;
+
+  /// The size of the new signing key. See [KeyInfo.keySize].
   int? keySize;
   String? decryptingPublicKey;
   String? decryptingAlgorithm;
@@ -257,7 +261,11 @@ class SignatureResult {
   String? publicKey;
   String? error;
   BiometricError? code;
+
+  /// The algorithm of the key that signed. See [KeyInfo.algorithm].
   String? algorithm;
+
+  /// The size of the key that signed. See [KeyInfo.keySize].
   int? keySize;
 
   /// The type of authentication used to complete this operation.
@@ -290,10 +298,13 @@ class KeyInfo {
   /// Only populated when `checkValidity: true` is passed.
   bool? isValid;
 
-  /// The algorithm of the signing key (e.g., "RSA", "EC").
+  /// The algorithm of the signing key: `"RSA"`, `"EC"`, `"ML-DSA-65"` or
+  /// `"ML-DSA-87"`.
   String? algorithm;
 
-  /// The key size in bits (e.g., 2048 for RSA, 256 for EC).
+  /// The key size in bits: the modulus size for RSA (2048 or 3072), the curve
+  /// size for EC (256 or 384), and the public key size for ML-DSA (15616 for
+  /// ML-DSA-65, 20736 for ML-DSA-87).
   int? keySize;
 
   /// Whether the key is in hybrid mode (separate signing and decryption keys).
@@ -360,12 +371,51 @@ class KeyInfo {
 }
 
 /// The cryptographic algorithm to use for key generation.
+///
+/// Not every platform or device can create every type. `createKeys` fails with
+/// [BiometricError.notSupported] instead of substituting another algorithm
+/// (the one exception is Windows, which has always created an RSA-2048 key for
+/// [ecdsa]). Check `isSignatureTypeSupported` first when the choice matters.
+///
+/// More types may be added in minor releases, so avoid exhaustive switches
+/// over this enum.
 enum SignatureType {
-  /// RSA-2048 (Android: native, iOS/macOS: hybrid mode with Secure Enclave EC).
+  /// RSA-2048, signing with RSASSA-PKCS1-v1_5 and SHA-256 (Android: native,
+  /// iOS/macOS: hybrid mode with Secure Enclave EC, Windows: Windows Hello).
   rsa,
 
-  /// ECDSA P-256 (hardware-backed on all platforms).
+  /// ECDSA P-256 with SHA-256 (hardware-backed on Android, iOS and macOS).
   ecdsa,
+
+  /// RSA-3072, signing with RSASSA-PKCS1-v1_5 and SHA-256.
+  ///
+  /// - **Android**: generated in the TEE. StrongBox only supports RSA-2048,
+  ///   so this type never uses it.
+  /// - **iOS/macOS**: the same hybrid mode as [rsa], with a larger key.
+  /// - **Windows**: not supported.
+  rsa3072,
+
+  /// ECDSA P-384 with SHA-384.
+  ///
+  /// - **Android**: generated in the TEE. StrongBox only supports P-256, so
+  ///   this type never uses it.
+  /// - **iOS/macOS**: not supported, the Secure Enclave only holds P-256 keys.
+  /// - **Windows**: not supported.
+  ecdsaP384,
+
+  /// ML-DSA-65 (FIPS 204), a post-quantum signature algorithm. Signs with the
+  /// pure variant and an empty context string.
+  ///
+  /// - **Android**: Android 17+ on devices whose TEE runs KeyMint 5 or later.
+  /// - **iOS/macOS**: iOS 26+ / macOS 26+, in the Secure Enclave.
+  /// - **Windows**: not supported.
+  ///
+  /// ML-DSA keys can only sign: `enableDecryption` and `decrypt` are rejected.
+  mlDsa65,
+
+  /// ML-DSA-87 (FIPS 204), the higher-security parameter set. Same platform
+  /// support and limits as [mlDsa65].
+  mlDsa87,
 }
 
 /// How `createKeys` treats [CreateKeysConfig.attestationChallenge] when the
@@ -411,8 +461,12 @@ enum AttestationMode {
 class CreateKeysConfig {
   // === Cross-platform options (availability varies by platform) ===
 
-  /// [Android/iOS/macOS] The cryptographic algorithm to use.
-  /// Windows only supports RSA and ignores this field.
+  /// The cryptographic algorithm to use. Defaults to [SignatureType.rsa].
+  ///
+  /// A type the device cannot create fails with [BiometricError.notSupported]
+  /// and leaves any existing key for the alias in place. Windows only
+  /// supports RSA-2048: it also creates one for [SignatureType.ecdsa], and
+  /// rejects every other type.
   SignatureType? signatureType;
 
   /// [Android/iOS/macOS] Whether to require biometric authentication
@@ -444,7 +498,12 @@ class CreateKeysConfig {
   bool? useDeviceCredentials;
 
   /// [Android] Whether to enable decryption capability for the key.
-  /// On iOS/macOS, decryption is always available with EC keys.
+  /// On iOS/macOS, decryption is always available with RSA and P-256 keys.
+  ///
+  /// Only [SignatureType.rsa], [SignatureType.rsa3072] and
+  /// [SignatureType.ecdsa] keys can decrypt. On Android, iOS and macOS,
+  /// setting this for [SignatureType.ecdsaP384] or an ML-DSA type fails with
+  /// [BiometricError.invalidInput].
   bool? enableDecryption;
 
   // === Prompt customization ===
@@ -780,6 +839,24 @@ abstract class BiometricSignatureApi {
   /// platform-specific equivalent described above).
   @async
   bool isDeviceLockSet();
+
+  /// Whether `createKeys` can create a key of exactly this [type] on this
+  /// device, without prompting or creating anything that persists.
+  ///
+  /// This is about the algorithm only: it does not look at biometric
+  /// enrollment or the screen lock (see `biometricAuthAvailable` and
+  /// `isDeviceLockSet`).
+  ///
+  /// - **Android**: [SignatureType.mlDsa65] and [SignatureType.mlDsa87] need
+  ///   Android 17+ and a TEE running KeyMint 5 or later. The other types are
+  ///   always supported.
+  /// - **iOS/macOS**: the ML-DSA types need iOS 26+ / macOS 26+ and a Secure
+  ///   Enclave that can generate them. [SignatureType.ecdsaP384] is never
+  ///   supported.
+  /// - **Windows**: only [SignatureType.rsa]. `createKeys` still accepts
+  ///   [SignatureType.ecdsa] there, but creates an RSA-2048 key for it.
+  @async
+  bool isSignatureTypeSupported(SignatureType type);
 }
 
 /// Configuration for simple biometric prompt (authentication without crypto ops).
