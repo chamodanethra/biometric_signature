@@ -170,11 +170,13 @@ String dartStringLiteral(String value) {
 /// Builds a self-contained Dart snippet that repeats a plugin call.
 ///
 /// The output is a complete library: imports plus a `reproduce()` function
-/// returning the same future the Explorer awaited.
+/// returning the same future the Explorer awaited. Arguments are written as
+/// named ones, except those named in [positional].
 String renderDartSnippet({
   required String method,
   required String resultType,
   required List<(String, ArgValue)> args,
+  Set<String> positional = const {},
 }) {
   final needsConvert = args.any((a) => a.$2.needsConvert);
   final needsTypedData = args.any((a) => a.$2.needsTypedData);
@@ -192,7 +194,8 @@ String renderDartSnippet({
   } else {
     b.writeln('  return BiometricSignature().$method(');
     for (final (name, value) in args) {
-      b.writeln('    $name: ${value.toDart('    ')},');
+      final label = positional.contains(name) ? '' : '$name: ';
+      b.writeln('    $label${value.toDart('    ')},');
     }
     b.writeln('  );');
   }

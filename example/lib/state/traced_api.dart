@@ -40,6 +40,7 @@ class TracedApi {
     required String resultType,
     required List<(String, ArgValue)> args,
     required Future<T> Function() run,
+    Set<String> positional = const {},
   }) async {
     final startedAt = DateTime.now();
     final stopwatch = Stopwatch()..start();
@@ -47,6 +48,7 @@ class TracedApi {
       method: method,
       resultType: resultType,
       args: args,
+      positional: positional,
     );
     try {
       final result = await run();
@@ -161,6 +163,15 @@ class TracedApi {
         resultType: 'bool',
         args: const [],
         run: _api.isDeviceLockSet,
+      );
+
+  /// See [BiometricSignature.isSignatureTypeSupported].
+  Future<bool> isSignatureTypeSupported(SignatureType type) => _trace(
+        method: 'isSignatureTypeSupported',
+        resultType: 'bool',
+        args: [('type', EnumArg('SignatureType', type))],
+        positional: const {'type'},
+        run: () => _api.isSignatureTypeSupported(type),
       );
 
   /// See [BiometricSignature.createKeys].

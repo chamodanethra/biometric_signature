@@ -116,6 +116,73 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
+  testWidgets('the Device screen asks about every signature type on launch',
+      (tester) async {
+    final fake = await _pumpExplorer(tester, DevicePlatform.ios);
+    expect(
+      [
+        for (final call in fake.calls)
+          if (call.method == 'isSignatureTypeSupported') call.arguments['type'],
+      ],
+      SignatureType.values,
+    );
+    // P-384 is the one type the Secure Enclave can't hold.
+    for (final (label, supported) in [
+      ('ECDSA P-256', 'true'),
+      ('ECDSA P-384', 'false'),
+      ('ML-DSA-87', 'true'),
+    ]) {
+      expect(
+        find.descendant(
+          of: find.ancestor(
+            of: find.text(label),
+            matching: find.byType(KeyValueRow),
+          ),
+          matching: find.text(supported),
+        ),
+        findsOneWidget,
+        reason: label,
+      );
+    }
+  });
+
+  testWidgets('ML-DSA: the preset creates a key that signs and verifies',
+      (tester) async {
+    final fake = await _pumpExplorer(tester, DevicePlatform.android,
+        size: const Size(360, 740));
+
+    await _go(tester, ExplorerDestination.keys);
+    await _tapKey(tester, 'keys.preset.postQuantum');
+    expect(find.byKey(const ValueKey('keys.unsupportedType')), findsNothing);
+    await _tapKey(tester, 'keys.create');
+    expect(find.byKey(const ValueKey('keys.result')), findsOneWidget);
+    expect(fake.keyFor('explorer_a')!.algorithm, 'ML-DSA-65');
+
+    await _go(tester, ExplorerDestination.sign);
+    await _tapKey(tester, 'sign.run');
+    await _tapKey(tester, 'sign.verify');
+    expect(find.text('Signature is valid'), findsNWidgets(2));
+    expect(find.text('Tampered message (one bit flipped) is rejected'),
+        findsOneWidget);
+  });
+
+  testWidgets('a type the device cannot create is flagged and rejected',
+      (tester) async {
+    final fake = await _pumpExplorer(tester, DevicePlatform.macos);
+
+    await _go(tester, ExplorerDestination.keys);
+    await _choose(tester, 'keys.signatureType', 'ECDSA P-384');
+    expect(find.byKey(const ValueKey('keys.unsupportedType')), findsOneWidget);
+    await _tapKey(tester, 'keys.create');
+    expect(fake.keyFor('explorer_a'), isNull);
+    expect(find.textContaining('notSupported'), findsWidgets);
+
+    // A type that only signs can't be asked to decrypt.
+    await _choose(tester, 'keys.signatureType', 'ML-DSA-87');
+    expect(find.byKey(const ValueKey('keys.unsupportedType')), findsNothing);
+    expect(find.byKey(const ValueKey('keys.cannotDecrypt')), findsNothing);
+  });
+
   testWidgets(
       'Android hybrid EC: createKeys → sign → verify → decrypt round trip',
       (tester) async {
