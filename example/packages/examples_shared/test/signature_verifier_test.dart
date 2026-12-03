@@ -117,6 +117,121 @@ void main() {
     });
   });
 
+  group('ML-DSA', () {
+    final seed = Uint8List.fromList(List<int>.generate(32, (i) => 255 - i));
+    final message65 = utf8.encode('ML-DSA message');
+
+    test('software key signatures verify, with either parameter set', () {
+      for (final set in MlDsaParameterSet.values) {
+        final pair = SoftwareMlDsaKeyPair.fromSeed(set, seed);
+        final signature = pair.sign(message65);
+        expect(signature, hasLength(set.signatureLength));
+        expect(
+          verifySignature(
+            publicKey: pair.publicKey.base64,
+            message: message65,
+            signature: signature,
+          ),
+          isA<VerifyValid>(),
+          reason: set.label,
+        );
+        // Randomized by default, reproducible on request.
+        expect(pair.sign(message65), isNot(signature));
+        expect(pair.sign(message65, deterministic: true),
+            pair.sign(message65, deterministic: true));
+      }
+    });
+
+    test('the key picks its own algorithm', () {
+      final pair65 =
+          SoftwareMlDsaKeyPair.fromSeed(MlDsaParameterSet.mlDsa65, seed);
+      final pair87 =
+          SoftwareMlDsaKeyPair.fromSeed(MlDsaParameterSet.mlDsa87, seed);
+      expect(SignatureAlgorithm.defaultFor(pair65.publicKey),
+          SignatureAlgorithm.mlDsa65);
+      expect(SignatureAlgorithm.defaultFor(pair87.publicKey),
+          SignatureAlgorithm.mlDsa87);
+      expect(SignatureAlgorithm.fromOid(KeyOids.mlDsa87),
+          SignatureAlgorithm.mlDsa87);
+      expect(SignatureAlgorithm.mlDsa65.hash, isNull);
+      expect(SignatureAlgorithm.mlDsa65.isMlDsa, isTrue);
+      expect(SignatureAlgorithm.ecdsaSha256.isMlDsa, isFalse);
+    });
+
+    test('signatures made in a Secure Enclave verify', () {
+      final vectors = fixtureJson('ml_dsa/secure_enclave_vectors.json');
+      final enclaveMessage = b64(vectors['message']);
+      final enclaveKeys = vectors['keys'] as Map<String, dynamic>;
+      for (final set in MlDsaParameterSet.values) {
+        final entry = enclaveKeys[set.label] as Map<String, dynamic>;
+        final key = MlDsaPublicKeyInfo.fromRawKey(set, b64(entry['publicKey']));
+        final signature = b64(entry['signature']);
+        expect(
+          verifySignatureWithKey(key,
+              message: enclaveMessage, signature: signature),
+          isA<VerifyValid>(),
+          reason: set.label,
+        );
+        expect(
+          verifySignatureWithKey(key,
+                  message: [...enclaveMessage, 0x78], signature: signature)
+              .isValid,
+          isFalse,
+          reason: set.label,
+        );
+      }
+    });
+
+    test('tampering, wrong lengths and mismatched algorithms are invalid', () {
+      final pair =
+          SoftwareMlDsaKeyPair.fromSeed(MlDsaParameterSet.mlDsa65, seed);
+      final other = SoftwareMlDsaKeyPair.fromSeed(
+          MlDsaParameterSet.mlDsa65, Uint8List(32));
+      final signature = pair.sign(message65);
+      VerifyOutcome check({
+        ParsedPublicKey? key,
+        List<int>? message,
+        List<int>? sig,
+        SignatureAlgorithm? algorithm,
+      }) =>
+          verifySignatureWithKey(
+            key ?? pair.publicKey,
+            message: message ?? message65,
+            signature: sig ?? signature,
+            algorithm: algorithm,
+          );
+
+      expect(check(), isA<VerifyValid>());
+      expect(
+          check(message: utf8.encode('ML-DSA messagf')), isA<VerifyInvalid>());
+      expect(check(key: other.publicKey), isA<VerifyInvalid>());
+      final flipped = Uint8List.fromList(signature)..[100] ^= 1;
+      expect(check(sig: flipped), isA<VerifyInvalid>());
+      expect(check(sig: signature.sublist(1)).message, contains('3309 bytes'));
+      expect(check(sig: const []), isA<VerifyInvalid>());
+      // The wrong parameter set, and algorithms of other key types.
+      for (final algorithm in [
+        SignatureAlgorithm.mlDsa87,
+        SignatureAlgorithm.ecdsaSha256,
+        SignatureAlgorithm.rsaPkcs1Sha256,
+      ]) {
+        final outcome = check(algorithm: algorithm);
+        expect(outcome, isA<VerifyInvalid>());
+        expect(outcome.message, contains('does not match'));
+      }
+      // And an ML-DSA algorithm with a key of another type.
+      expect(
+        verifySignature(
+          publicKey: spki('p256'),
+          message: message65,
+          signature: signature,
+          algorithm: SignatureAlgorithm.mlDsa65,
+        ).message,
+        contains('does not match'),
+      );
+    });
+  });
+
   group('failures never throw', () {
     test('tampered message', () {
       final tampered = Uint8List.fromList(message)..[0] ^= 1;

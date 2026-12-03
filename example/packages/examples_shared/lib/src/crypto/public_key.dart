@@ -10,6 +10,7 @@ import 'package:pointycastle/ecc/curves/secp384r1.dart';
 import '../encoding/bytes.dart';
 import '../encoding/der.dart';
 import '../encoding/pem.dart';
+import 'ml_dsa.dart';
 
 /// Object identifiers used for public keys.
 abstract final class KeyOids {
@@ -25,12 +26,16 @@ abstract final class KeyOids {
   /// secp384r1 / P-384.
   static const String p384 = '1.3.132.0.34';
 
+  /// id-ml-dsa-65 (FIPS 204, RFC 9881).
+  static const String mlDsa65 = '2.16.840.1.101.3.4.3.18';
+
+  /// id-ml-dsa-87 (FIPS 204, RFC 9881).
+  static const String mlDsa87 = '2.16.840.1.101.3.4.3.19';
+
   /// Friendly names for OIDs that show up in attestation chains but are not
-  /// supported by this package (e.g. post-quantum keys).
+  /// supported by this package.
   static const Map<String, String> knownUnsupported = {
     '2.16.840.1.101.3.4.3.17': 'ML-DSA-44',
-    '2.16.840.1.101.3.4.3.18': 'ML-DSA-65',
-    '2.16.840.1.101.3.4.3.19': 'ML-DSA-87',
     '1.3.101.112': 'Ed25519',
     '1.3.101.110': 'X25519',
     '1.3.132.0.35': 'P-521',
@@ -148,6 +153,20 @@ sealed class ParsedPublicKey {
         }
         final point = decodeEcPoint(curve, keyBits.bytes);
         return EcPublicKeyInfo._(spki, curve, point);
+      case KeyOids.mlDsa65 || KeyOids.mlDsa87:
+        final parameterSet = MlDsaParameterSet.fromOid(oid)!;
+        // RFC 9881: the parameters field must be absent.
+        if (algId.length != 1) {
+          throw FormatException(
+              '${parameterSet.label} AlgorithmIdentifier must not have '
+              'parameters');
+        }
+        final rawKey = Uint8List.fromList(keyBits.bytes);
+        if (rawKey.length != parameterSet.publicKeyLength) {
+          throw FormatException('${parameterSet.label} public key must be '
+              '${parameterSet.publicKeyLength} bytes, got ${rawKey.length}');
+        }
+        return MlDsaPublicKeyInfo._(spki, parameterSet, rawKey);
       default:
         final name = KeyOids.knownUnsupported[oid] ?? oid;
         return UnsupportedPublicKey._(
@@ -161,13 +180,14 @@ sealed class ParsedPublicKey {
   /// The SubjectPublicKeyInfo DER bytes.
   final Uint8List spki;
 
-  /// Algorithm family, e.g. `RSA` or `EC`.
+  /// The algorithm as the plugin reports it: `RSA`, `EC`, `ML-DSA-65` or
+  /// `ML-DSA-87`.
   String get algorithm;
 
   /// Key size in bits (0 when unknown).
   int get keySizeBits;
 
-  /// Human-readable summary, e.g. `EC P-256` or `RSA 2048`.
+  /// Human-readable summary, e.g. `EC P-256`, `RSA 2048` or `ML-DSA-65`.
   String get description;
 
   /// SHA-256 of the SPKI DER.
@@ -265,8 +285,42 @@ final class EcPublicKeyInfo extends ParsedPublicKey {
       constantTimeEquals(other.uncompressedPoint, uncompressedPoint);
 }
 
+/// An ML-DSA (FIPS 204) public key.
+final class MlDsaPublicKeyInfo extends ParsedPublicKey {
+  MlDsaPublicKeyInfo._(super.spki, this.parameterSet, this.rawKey);
+
+  /// Builds SPKI DER for a raw public key and parses it.
+  factory MlDsaPublicKeyInfo.fromRawKey(
+          MlDsaParameterSet parameterSet, List<int> rawKey) =>
+      ParsedPublicKey.fromSpki(encodeMlDsaSpki(parameterSet, rawKey))
+          as MlDsaPublicKeyInfo;
+
+  /// ML-DSA-65 or ML-DSA-87.
+  final MlDsaParameterSet parameterSet;
+
+  /// The raw public key (`pkEncode` output): what Apple's `publicKeyBytes`
+  /// and CryptoKit's `rawRepresentation` hold.
+  final Uint8List rawKey;
+
+  @override
+  String get algorithm => parameterSet.label;
+
+  /// The public key size, which is what the plugin reports for ML-DSA.
+  @override
+  int get keySizeBits => parameterSet.publicKeyLength * 8;
+
+  @override
+  String get description => parameterSet.label;
+
+  @override
+  bool sameKeyAs(ParsedPublicKey other) =>
+      other is MlDsaPublicKeyInfo &&
+      other.parameterSet == parameterSet &&
+      constantTimeEquals(other.rawKey, rawKey);
+}
+
 /// A syntactically valid SPKI whose algorithm is not implemented here
-/// (for example an ML-DSA key in a newer attestation chain).
+/// (for example an Ed25519 key).
 final class UnsupportedPublicKey extends ParsedPublicKey {
   UnsupportedPublicKey._(super.spki, this.algorithmOid, this.reason);
 
@@ -349,6 +403,14 @@ Uint8List encodeEcSpki(EcCurve curve, List<int> uncompressedPoint) =>
         DerEncoder.oid(curve.oid),
       ]),
       DerEncoder.bitString(uncompressedPoint),
+    ]);
+
+/// SubjectPublicKeyInfo DER for an ML-DSA key: the algorithm OID with no
+/// parameters, then the raw public key (RFC 9881).
+Uint8List encodeMlDsaSpki(MlDsaParameterSet parameterSet, List<int> rawKey) =>
+    DerEncoder.sequence([
+      DerEncoder.sequence([DerEncoder.oid(parameterSet.oid)]),
+      DerEncoder.bitString(rawKey),
     ]);
 
 /// SubjectPublicKeyInfo DER for an RSA key.

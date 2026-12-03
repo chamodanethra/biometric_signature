@@ -275,6 +275,8 @@ abstract final class EncryptionTarget {
       return switch (ParsedPublicKey.parse(publicKey)) {
         RsaPublicKeyInfo() => _KeyFamily.rsa,
         EcPublicKeyInfo() => _KeyFamily.ec,
+        // A signature-only algorithm: nothing can be encrypted to it.
+        MlDsaPublicKeyInfo() => null,
         UnsupportedPublicKey() => null,
       };
     } on FormatException {
