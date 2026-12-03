@@ -190,9 +190,33 @@ class BiometricSignaturePlugin : FlutterPlugin, BiometricSignatureApi, ActivityA
                 // prompt, not even at creation time, regardless of enforceBiometric.
                 val enforceBiometric = (config?.enforceBiometric ?: false) && requireAuthentication
 
-                val mode = when (signatureType) {
-                    SignatureType.RSA -> KeyMode.RSA
-                    SignatureType.ECDSA -> if (enableDecryption) KeyMode.HYBRID_EC else KeyMode.EC_SIGN_ONLY
+                // Both checks run before any prompt and before the existing
+                // key for the alias is deleted, so a rejected request changes
+                // nothing. A type the device can't create is never replaced by
+                // another algorithm.
+                val algorithmSpec = keyAlgorithmSpecFor(signatureType)
+                if (enableDecryption && !algorithmSpec.supportsDecryption) {
+                    callback(
+                        Result.success(
+                            KeyCreationResult(
+                                code = BiometricError.INVALID_INPUT,
+                                error = "enableDecryption is not available for ${signatureType.name} keys"
+                            )
+                        )
+                    )
+                    return@launch
+                }
+                val supported = withContext(Dispatchers.IO) { keyManager.isSignatureTypeSupported(signatureType) }
+                if (!supported) {
+                    callback(
+                        Result.success(
+                            KeyCreationResult(
+                                code = BiometricError.NOT_SUPPORTED,
+                                error = "${signatureType.name} keys are not supported on this device"
+                            )
+                        )
+                    )
+                    return@launch
                 }
 
                 val prompt = promptMessage ?: "Authenticate to create keys"
@@ -200,9 +224,30 @@ class BiometricSignaturePlugin : FlutterPlugin, BiometricSignatureApi, ActivityA
                 val promptDescription = config?.promptDescription
                 val cancelButtonText = config?.cancelButtonText ?: "Cancel"
 
-                when (mode) {
-                    KeyMode.RSA -> createRsaKeys(
+                // An RSA key decrypts by itself. An EC key can't, so decryption
+                // there means hybrid mode: a second, software ECIES key.
+                if (enableDecryption && !algorithmSpec.isRsa) {
+                    createHybridEcKeys(
                         act,
+                        algorithmSpec,
+                        keyAlias,
+                        callback,
+                        useDeviceCredentials,
+                        invalidateOnEnrollment,
+                        keyFormat,
+                        enforceBiometric,
+                        prompt,
+                        promptSubtitle,
+                        promptDescription,
+                        cancelButtonText,
+                        requireAuthentication,
+                        attestationChallenge,
+                        attestationMode
+                    )
+                } else {
+                    createSigningKeys(
+                        act,
+                        algorithmSpec,
                         keyAlias,
                         callback,
                         useDeviceCredentials,
@@ -210,40 +255,6 @@ class BiometricSignaturePlugin : FlutterPlugin, BiometricSignatureApi, ActivityA
                         enableDecryption,
                         enforceBiometric,
                         keyFormat,
-                        prompt,
-                        promptSubtitle,
-                        promptDescription,
-                        cancelButtonText,
-                        requireAuthentication,
-                        attestationChallenge,
-                        attestationMode
-                    )
-
-                    KeyMode.EC_SIGN_ONLY -> createEcSigningKeys(
-                        act,
-                        keyAlias,
-                        callback,
-                        useDeviceCredentials,
-                        invalidateOnEnrollment,
-                        enforceBiometric,
-                        keyFormat,
-                        prompt,
-                        promptSubtitle,
-                        promptDescription,
-                        cancelButtonText,
-                        requireAuthentication,
-                        attestationChallenge,
-                        attestationMode
-                    )
-
-                    KeyMode.HYBRID_EC -> createHybridEcKeys(
-                        act,
-                        keyAlias,
-                        callback,
-                        useDeviceCredentials,
-                        invalidateOnEnrollment,
-                        keyFormat,
-                        enforceBiometric,
                         prompt,
                         promptSubtitle,
                         promptDescription,
@@ -282,8 +293,10 @@ class BiometricSignaturePlugin : FlutterPlugin, BiometricSignatureApi, ActivityA
         }
     }
 
-    private suspend fun createRsaKeys(
+    /** Creates a single keystore signing key (every mode but hybrid EC). */
+    private suspend fun createSigningKeys(
         activity: FlutterFragmentActivity,
+        algorithmSpec: KeyAlgorithmSpec,
         keyAlias: String?,
         callback: (Result<KeyCreationResult>) -> Unit,
         useDeviceCredentials: Boolean,
@@ -311,7 +324,8 @@ class BiometricSignaturePlugin : FlutterPlugin, BiometricSignatureApi, ActivityA
 
         val generated = withContext(Dispatchers.IO) {
             keyManager.deleteKeysForAlias(keyAlias)
-            keyManager.generateRsaKeyInKeyStore(
+            keyManager.generateSigningKeyInKeyStore(
+                algorithmSpec,
                 keyAlias,
                 useDeviceCredentials,
                 invalidateOnEnrollment,
@@ -337,61 +351,9 @@ class BiometricSignaturePlugin : FlutterPlugin, BiometricSignatureApi, ActivityA
         callback(Result.success(response))
     }
 
-    private suspend fun createEcSigningKeys(
-        activity: FlutterFragmentActivity,
-        keyAlias: String?,
-        callback: (Result<KeyCreationResult>) -> Unit,
-        useDeviceCredentials: Boolean,
-        invalidateOnEnrollment: Boolean,
-        enforceBiometric: Boolean,
-        keyFormat: KeyFormat,
-        promptMessage: String,
-        promptSubtitle: String?,
-        promptDescription: String?,
-        cancelButtonText: String,
-        requireAuthentication: Boolean,
-        attestationChallenge: ByteArray?,
-        attestationMode: AttestationMode
-    ) {
-        var authType: AuthenticationType? = null
-        if (enforceBiometric) {
-            biometricPromptHelper.checkBiometricAvailability(activity, useDeviceCredentials)
-            val outcome = biometricPromptHelper.authenticate(
-                activity, promptMessage, promptSubtitle, promptDescription, cancelButtonText,
-                useDeviceCredentials, null
-            )
-            authType = outcome.authenticationType
-        }
-
-        val generated = withContext(Dispatchers.IO) {
-            keyManager.deleteKeysForAlias(keyAlias)
-            keyManager.generateEcKeyInKeyStore(
-                keyAlias,
-                useDeviceCredentials,
-                invalidateOnEnrollment,
-                requireAuthentication,
-                attestationChallenge,
-                attestationMode
-            )
-        }
-
-        val securityLevel = withContext(Dispatchers.IO) {
-            keyManager.describeKey(generated.keyPair.private).securityLevel
-        }
-
-        val response = buildKeyResponse(
-            generated.keyPair.public,
-            keyFormat,
-            authenticationType = authType,
-            attestationCertificateChain = generated.attestationCertChain,
-            attestationFailure = generated.attestationFailure,
-            securityLevel = securityLevel
-        )
-        callback(Result.success(response))
-    }
-
     private suspend fun createHybridEcKeys(
         activity: FlutterFragmentActivity,
+        algorithmSpec: KeyAlgorithmSpec,
         keyAlias: String?,
         callback: (Result<KeyCreationResult>) -> Unit,
         useDeviceCredentials: Boolean,
@@ -426,10 +388,12 @@ class BiometricSignaturePlugin : FlutterPlugin, BiometricSignatureApi, ActivityA
             val signingKey = withContext(Dispatchers.IO) {
                 keyGenerationStarted = true
                 keyManager.deleteKeysForAlias(keyAlias)
-                val generated = keyManager.generateEcKeyInKeyStore(
+                val generated = keyManager.generateSigningKeyInKeyStore(
+                    algorithmSpec,
                     keyAlias,
                     useDeviceCredentials,
                     invalidateOnEnrollment,
+                    enableDecryption = false,
                     requireAuthentication,
                     attestationChallenge,
                     attestationMode
@@ -569,8 +533,7 @@ class BiometricSignaturePlugin : FlutterPlugin, BiometricSignatureApi, ActivityA
 
         pluginScope.launch {
             try {
-                val mode =
-                    keyManager.inferKeyModeFromKeystore(keyAlias) ?: throw KeyNotFoundException("Signing key not found")
+                keyManager.inferKeyModeFromKeystore(keyAlias) ?: throw KeyNotFoundException("Signing key not found")
                 val allowDeviceCredentials = config?.allowDeviceCredentials ?: false
 
                 // Non-interactive key: the keystore key has no user-authentication
@@ -588,7 +551,7 @@ class BiometricSignaturePlugin : FlutterPlugin, BiometricSignatureApi, ActivityA
                     while (signatureBytes == null) {
                         try {
                             signatureBytes = withContext(Dispatchers.IO) {
-                                val (signature, _) = cryptoOperations.prepareSignature(keyAlias, mode)
+                                val (signature, _) = cryptoOperations.prepareSignature(keyAlias)
                                 try {
                                     signature.update(payloadBytes)
                                     signature.sign()
@@ -647,7 +610,7 @@ class BiometricSignaturePlugin : FlutterPlugin, BiometricSignatureApi, ActivityA
                 while (signatureBytes == null) {
                     try {
                         val (_, cryptoObject) = withContext(Dispatchers.IO) {
-                            cryptoOperations.prepareSignature(keyAlias, mode)
+                            cryptoOperations.prepareSignature(keyAlias)
                         }
 
                         biometricPromptHelper.checkBiometricAvailability(act, allowDeviceCredentials)
@@ -730,6 +693,17 @@ class BiometricSignaturePlugin : FlutterPlugin, BiometricSignatureApi, ActivityA
 
                 if (mode == KeyMode.EC_SIGN_ONLY) {
                     throw SecurityException("Decryption not enabled for EC signing-only mode")
+                }
+                if (mode == KeyMode.ML_DSA) {
+                    callback(
+                        Result.success(
+                            DecryptResult(
+                                code = BiometricError.NOT_SUPPORTED,
+                                error = "ML-DSA keys can only sign"
+                            )
+                        )
+                    )
+                    return@launch
                 }
 
                 // Non-interactive key: decrypt directly without a BiometricPrompt.
@@ -987,15 +961,16 @@ class BiometricSignaturePlugin : FlutterPlugin, BiometricSignatureApi, ActivityA
                     val publicKey = entry.certificate.publicKey
                     val mode = keyManager.inferKeyModeFromKeystore(keyAlias)
 
+                    val described = describePublicKey(publicKey)
+
                     val isValid = if (checkValidity) {
-                        probeKeyValidityAndRelease(entry.privateKey, mode)
+                        probeKeyValidityAndRelease(entry.privateKey, jcaSignatureAlgorithmFor(described))
                     } else {
                         null
                     }
 
-                    val algorithm = publicKey.algorithm
-                    val keySize = (publicKey as? java.security.interfaces.RSAKey)?.modulus?.bitLength()?.toLong()
-                        ?: (publicKey as? java.security.interfaces.ECKey)?.params?.order?.bitLength()?.toLong()
+                    val algorithm = described.algorithm
+                    val keySize = described.keySizeBits?.toLong()
 
                     val formattedPublicKey = FormatUtils.formatOutput(publicKey.encoded, keyFormat)
 
@@ -1052,12 +1027,12 @@ class BiometricSignaturePlugin : FlutterPlugin, BiometricSignatureApi, ActivityA
      * therefore drive the probe to a terminal state right away so its slot is
      * freed now instead of at an indeterminate GC point.
      */
-    private fun probeKeyValidityAndRelease(privateKey: PrivateKey, mode: KeyMode?): Boolean {
-        val algorithm = when (mode) {
-            KeyMode.RSA -> "SHA256withRSA"
-            else -> "SHA256withECDSA"
+    private fun probeKeyValidityAndRelease(privateKey: PrivateKey, signatureAlgorithm: String): Boolean {
+        val signature = try {
+            Signature.getInstance(signatureAlgorithm)
+        } catch (e: Exception) {
+            return false
         }
-        val signature = Signature.getInstance(algorithm)
         try {
             signature.initSign(privateKey)
         } catch (e: KeyPermanentlyInvalidatedException) {
@@ -1156,6 +1131,15 @@ class BiometricSignaturePlugin : FlutterPlugin, BiometricSignatureApi, ActivityA
         callback(Result.success(keyguardManager.isDeviceSecure))
     }
 
+    override fun isSignatureTypeSupported(type: SignatureType, callback: (Result<Boolean>) -> Unit) {
+        pluginScope.launch {
+            val supported = withContext(Dispatchers.IO) {
+                runCatching { keyManager.isSignatureTypeSupported(type) }.getOrDefault(false)
+            }
+            callback(Result.success(supported))
+        }
+    }
+
     private fun buildKeyResponse(
         publicKey: PublicKey,
         format: KeyFormat,
@@ -1166,8 +1150,7 @@ class BiometricSignaturePlugin : FlutterPlugin, BiometricSignatureApi, ActivityA
         securityLevel: KeySecurityLevel? = null
     ): KeyCreationResult {
         val formatted = FormatUtils.formatOutput(publicKey.encoded, format)
-        val keySize = (publicKey as? java.security.interfaces.RSAKey)?.modulus?.bitLength()
-            ?: (publicKey as? java.security.interfaces.ECKey)?.params?.order?.bitLength()
+        val described = describePublicKey(publicKey)
 
         var decryptingFormatted: FormatUtils.FormattedOutput? = null
         var decryptingAlgorithm: String? = null
@@ -1175,17 +1158,17 @@ class BiometricSignaturePlugin : FlutterPlugin, BiometricSignatureApi, ActivityA
 
         if (decryptingKey != null) {
             decryptingFormatted = FormatUtils.formatOutput(decryptingKey.encoded, format)
-            decryptingAlgorithm = decryptingKey.algorithm
-            decryptingKeySize = ((decryptingKey as? java.security.interfaces.RSAKey)?.modulus?.bitLength()
-                ?: (decryptingKey as? java.security.interfaces.ECKey)?.params?.order?.bitLength())?.toLong()
+            val describedDecrypting = describePublicKey(decryptingKey)
+            decryptingAlgorithm = describedDecrypting.algorithm
+            decryptingKeySize = describedDecrypting.keySizeBits?.toLong()
         }
 
         return KeyCreationResult(
             publicKey = formatted.value,
             publicKeyBytes = publicKey.encoded,
             code = BiometricError.SUCCESS,
-            algorithm = publicKey.algorithm,
-            keySize = keySize?.toLong(),
+            algorithm = described.algorithm,
+            keySize = described.keySizeBits?.toLong(),
             decryptingPublicKey = decryptingFormatted?.value,
             decryptingAlgorithm = decryptingAlgorithm,
             decryptingKeySize = decryptingKeySize,
@@ -1215,16 +1198,15 @@ class BiometricSignaturePlugin : FlutterPlugin, BiometricSignatureApi, ActivityA
         }
 
         val pubFormatted = FormatUtils.formatOutput(publicKey.encoded, keyFormat)
-        val keySize = (publicKey as? java.security.interfaces.RSAKey)?.modulus?.bitLength()
-            ?: (publicKey as? java.security.interfaces.ECKey)?.params?.order?.bitLength()
+        val described = describePublicKey(publicKey)
 
         return SignatureResult(
             signature = sigString,
             signatureBytes = signatureBytes,
             publicKey = pubFormatted.value,
             code = BiometricError.SUCCESS,
-            algorithm = publicKey.algorithm,
-            keySize = keySize?.toLong(),
+            algorithm = described.algorithm,
+            keySize = described.keySizeBits?.toLong(),
             authenticationType = authenticationType
         )
     }

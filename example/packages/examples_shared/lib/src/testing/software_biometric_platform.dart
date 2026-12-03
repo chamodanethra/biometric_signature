@@ -5,7 +5,9 @@ import 'package:biometric_signature/biometric_signature_platform_interface.dart'
 import 'package:pointycastle/api.dart' show SecureRandom;
 
 import '../crypto/ecies.dart';
+import '../crypto/ml_dsa.dart';
 import '../crypto/oaep.dart';
+import '../crypto/public_key.dart';
 import '../crypto/software_keys.dart';
 import '../encoding/bytes.dart';
 import '../encoding/der.dart';
@@ -68,13 +70,14 @@ class FakeCall {
 class FakeKey {
   FakeKey._({
     required this.alias,
-    required this.isRsa,
+    required this.signatureType,
     required this.requireAuthentication,
     required this.useDeviceCredentials,
     required this.invalidatedByEnrollment,
     required this.enableDecryption,
     this.ecKey,
     this.rsaKey,
+    this.mlDsaKey,
     this.decryptingKey,
     this.attestationChain,
   });
@@ -82,8 +85,15 @@ class FakeKey {
   /// Alias (`null` = default).
   final String? alias;
 
-  /// RSA or EC signing key.
-  final bool isRsa;
+  /// The type the key was created as. On Windows that is always
+  /// [SignatureType.rsa], whatever was asked for.
+  final SignatureType signatureType;
+
+  /// Whether the signing key is an RSA key (2048 or 3072 bits).
+  bool get isRsa => rsaKey != null;
+
+  /// Whether the signing key is an ML-DSA key.
+  bool get isMlDsa => mlDsaKey != null;
 
   /// `requireAuthentication` at creation (silent key when `false`).
   final bool requireAuthentication;
@@ -103,6 +113,9 @@ class FakeKey {
   /// RSA key (signs and, where enabled, decrypts).
   final SoftwareRsaKeyPair? rsaKey;
 
+  /// ML-DSA signing key.
+  final SoftwareMlDsaKeyPair? mlDsaKey;
+
   /// Android hybrid-mode decryption key.
   final SoftwareEcKeyPair? decryptingKey;
 
@@ -112,8 +125,19 @@ class FakeKey {
   /// Whether the key was invalidated by a (simulated) enrollment change.
   bool invalidated = false;
 
+  /// The signing key's public key.
+  ParsedPublicKey get signingPublicKey =>
+      rsaKey?.publicKey ?? ecKey?.publicKey ?? mlDsaKey!.publicKey;
+
   /// SPKI DER of the signing key.
-  Uint8List get signingSpki => isRsa ? rsaKey!.spki : ecKey!.spki;
+  Uint8List get signingSpki => signingPublicKey.spki;
+
+  /// The `algorithm` the plugin reports: `RSA`, `EC`, `ML-DSA-65` or
+  /// `ML-DSA-87`.
+  String get algorithm => signingPublicKey.algorithm;
+
+  /// The `keySize` the plugin reports, in bits.
+  int get keySize => signingPublicKey.keySizeBits;
 }
 
 /// A software implementation of [BiometricSignaturePlatform] with real
@@ -125,8 +149,9 @@ class FakeKey {
 /// `BiometricSignaturePlatform.instance = SoftwareBiometricPlatform(...)`.
 ///
 /// Simplifications: RSA keys come from a small pool of pre-generated keys
-/// (so two RSA aliases may share a key), and enrollment invalidation is
-/// approximated (see [simulateBiometricEnrollmentChange]).
+/// (so two RSA aliases may share a key), enrollment invalidation is
+/// approximated (see [simulateBiometricEnrollmentChange]), and a missing
+/// `signatureType` creates an ECDSA key where the plugin creates RSA.
 class SoftwareBiometricPlatform extends BiometricSignaturePlatform {
   /// Creates the fake.
   SoftwareBiometricPlatform({
@@ -141,6 +166,7 @@ class SoftwareBiometricPlatform extends BiometricSignaturePlatform {
     this.operationDelay = Duration.zero,
     this.random,
     this.androidSecurityLevel = KeySecurityLevel.trustedEnvironment,
+    this.mlDsaSupported = true,
   })  : availability = availability ??
             BiometricAvailability(
               canAuthenticate: true,
@@ -185,9 +211,17 @@ class SoftwareBiometricPlatform extends BiometricSignaturePlatform {
   /// Randomness for key generation and signing (defaults to secure).
   final SecureRandom? random;
 
-  /// `securityLevel` reported for Android keys. Apple platforms report
-  /// `secureEnclave` for EC keys and `software` for RSA keys, Windows `null`.
+  /// `securityLevel` reported for Android keys. A StrongBox level only
+  /// applies to RSA-2048 and P-256 keys, the only ones StrongBox holds: the
+  /// other types report `trustedEnvironment` then. Apple platforms report
+  /// `secureEnclave` for EC and ML-DSA keys and `software` for RSA keys,
+  /// Windows `null`.
   KeySecurityLevel? androidSecurityLevel;
+
+  /// Whether the simulated Android, iOS or macOS device can create ML-DSA
+  /// keys: Android 17 with a KeyMint 5 TEE, or iOS 26 / macOS 26. Set it to
+  /// `false` to mirror an older device.
+  bool mlDsaSupported;
 
   /// The strength of the last `biometricAuthAvailable` check.
   BiometricStrength? lastBiometricStrength;
@@ -199,6 +233,8 @@ class SoftwareBiometricPlatform extends BiometricSignaturePlatform {
   final Map<FakeOperation, List<(BiometricError, String?)>> _scripted = {};
   static List<SoftwareRsaKeyPair>? _rsaPool;
   static int _rsaNext = 0;
+  static List<SoftwareRsaKeyPair>? _rsa3072Pool;
+  static int _rsa3072Next = 0;
 
   /// SPKI SHA-256 of the synthetic attestation root: pass it in
   /// `trustedRootSpkiSha256` to make synthetic chains verify.
@@ -262,6 +298,43 @@ class SoftwareBiometricPlatform extends BiometricSignaturePlatform {
     return pool[_rsaNext++ % pool.length];
   }
 
+  static SoftwareRsaKeyPair _nextRsa3072Key() {
+    final pool = _rsa3072Pool ??= [
+      for (final k in rsa3072TestKeysPkcs1)
+        SoftwareRsaKeyPair.fromPkcs1Der(base64.decode(k)),
+    ];
+    return pool[_rsa3072Next++ % pool.length];
+  }
+
+  /// Whether the simulated platform creates keys of exactly [type], as
+  /// `isSignatureTypeSupported` reports it.
+  bool supportsSignatureType(SignatureType type) => switch (simulatedPlatform) {
+        DevicePlatform.android => switch (type) {
+            SignatureType.mlDsa65 || SignatureType.mlDsa87 => mlDsaSupported,
+            _ => true,
+          },
+        // The Secure Enclave only holds P-256 (and, from iOS 26, ML-DSA)
+        // keys; RSA keys are software keys it wraps.
+        DevicePlatform.ios || DevicePlatform.macos => switch (type) {
+            SignatureType.ecdsaP384 => false,
+            SignatureType.mlDsa65 || SignatureType.mlDsa87 => mlDsaSupported,
+            _ => true,
+          },
+        // Windows Hello only creates RSA-2048 keys.
+        DevicePlatform.windows => type == SignatureType.rsa,
+        DevicePlatform.other => false,
+      };
+
+  /// Whether a key of [type] can decrypt: RSA keys do it themselves, a
+  /// P-256 key through ECIES. P-384 and ML-DSA keys only sign.
+  static bool _canDecrypt(SignatureType type) => switch (type) {
+        SignatureType.rsa ||
+        SignatureType.ecdsa ||
+        SignatureType.rsa3072 =>
+          true,
+        _ => false,
+      };
+
   String _formatKey(Uint8List spki, KeyFormat format) => switch (format) {
         KeyFormat.base64 || KeyFormat.raw => base64.encode(spki),
         KeyFormat.pem => spkiToPem(spki),
@@ -269,8 +342,8 @@ class SoftwareBiometricPlatform extends BiometricSignaturePlatform {
       };
 
   /// What `publicKeyBytes` holds on each platform: SPKI DER on Android and
-  /// Windows, `SecKeyCopyExternalRepresentation` on Apple (04||X||Y for EC,
-  /// PKCS#1 RSAPublicKey for RSA).
+  /// Windows, the bare key on Apple (04||X||Y for EC, PKCS#1 RSAPublicKey
+  /// for RSA, the raw key for ML-DSA).
   Uint8List _publicKeyBytes(FakeKey key) {
     if (!simulatedPlatform.isApple) return key.signingSpki;
     if (key.isRsa) {
@@ -279,12 +352,18 @@ class SoftwareBiometricPlatform extends BiometricSignaturePlatform {
         DerEncoder.integer(key.rsaKey!.publicExponent),
       ]);
     }
+    if (key.isMlDsa) return key.mlDsaKey!.publicKey.rawKey;
     return key.ecKey!.publicKey.uncompressedPoint;
   }
 
   KeySecurityLevel? _securityLevelFor(FakeKey key) =>
       switch (simulatedPlatform) {
-        DevicePlatform.android => androidSecurityLevel,
+        DevicePlatform.android =>
+          androidSecurityLevel == KeySecurityLevel.strongBox &&
+                  key.signatureType != SignatureType.rsa &&
+                  key.signatureType != SignatureType.ecdsa
+              ? KeySecurityLevel.trustedEnvironment
+              : androidSecurityLevel,
         DevicePlatform.ios || DevicePlatform.macos => key.isRsa
             ? KeySecurityLevel.software
             : KeySecurityLevel.secureEnclave,
@@ -320,6 +399,12 @@ class SoftwareBiometricPlatform extends BiometricSignaturePlatform {
   Future<bool> isDeviceLockSet() async {
     calls.add(const FakeCall('isDeviceLockSet'));
     return deviceLockSet;
+  }
+
+  @override
+  Future<bool> isSignatureTypeSupported(SignatureType type) async {
+    calls.add(FakeCall('isSignatureTypeSupported', arguments: {'type': type}));
+    return supportsSignatureType(type);
   }
 
   @override
@@ -377,6 +462,30 @@ class SoftwareBiometricPlatform extends BiometricSignaturePlatform {
       return error(BiometricError.keyAlreadyExists,
           'A key with the specified alias already exists');
     }
+    // Like the plugin, both checks come before anything is deleted, and a
+    // type the device can't create never becomes another algorithm. Windows
+    // is the one exception: it has always created RSA-2048 for ecdsa.
+    final enableDecryption = config?.enableDecryption ?? false;
+    final requested = config?.signatureType ?? SignatureType.ecdsa;
+    final SignatureType type;
+    if (platform == DevicePlatform.windows) {
+      if (requested != SignatureType.rsa && requested != SignatureType.ecdsa) {
+        return error(BiometricError.notSupported,
+            'Windows Hello only creates RSA-2048 keys');
+      }
+      type = SignatureType.rsa;
+    } else {
+      if (enableDecryption && !_canDecrypt(requested)) {
+        return error(BiometricError.invalidInput,
+            'enableDecryption is not available for ${requested.name} keys');
+      }
+      if (!supportsSignatureType(requested)) {
+        return error(BiometricError.notSupported,
+            '${requested.name} keys are not supported on this device');
+      }
+      type = requested;
+    }
+
     final requireAuth = platform == DevicePlatform.windows ||
         (config?.requireAuthentication ?? true);
     if (requireAuth && !deviceLockSet) {
@@ -398,16 +507,30 @@ class SoftwareBiometricPlatform extends BiometricSignaturePlatform {
     // Like the plugin, creation replaces any existing key under the alias.
     _keys.remove(_k(keyAlias));
 
-    final isRsa = platform == DevicePlatform.windows ||
-        config?.signatureType == SignatureType.rsa;
-    final enableDecryption = config?.enableDecryption ?? false;
-    final ecKey = isRsa ? null : SoftwareEcKeyPair.generate(random: random);
-    final rsaKey = isRsa ? _nextRsaKey() : null;
-    final decryptingKey =
-        platform == DevicePlatform.android && !isRsa && enableDecryption
-            ? SoftwareEcKeyPair.generate(random: random)
-            : null;
-    final signingSpki = isRsa ? rsaKey!.spki : ecKey!.spki;
+    final rsaKey = switch (type) {
+      SignatureType.rsa => _nextRsaKey(),
+      SignatureType.rsa3072 => _nextRsa3072Key(),
+      _ => null,
+    };
+    final ecKey = switch (type) {
+      SignatureType.ecdsa => SoftwareEcKeyPair.generate(random: random),
+      SignatureType.ecdsaP384 =>
+        SoftwareEcKeyPair.generate(curve: EcCurve.p384, random: random),
+      _ => null,
+    };
+    final mlDsaKey = switch (type) {
+      SignatureType.mlDsa65 => SoftwareMlDsaKeyPair.generate(random: random),
+      SignatureType.mlDsa87 => SoftwareMlDsaKeyPair.generate(
+          parameterSet: MlDsaParameterSet.mlDsa87, random: random),
+      _ => null,
+    };
+    // Android hybrid mode: a P-256 signing key with a separate ECIES key.
+    final decryptingKey = platform == DevicePlatform.android &&
+            type == SignatureType.ecdsa &&
+            enableDecryption
+        ? SoftwareEcKeyPair.generate(random: random)
+        : null;
+    final signingSpki = (rsaKey?.spki ?? ecKey?.spki ?? mlDsaKey?.spki)!;
 
     List<Uint8List>? chain;
     if (challenge != null) {
@@ -446,14 +569,16 @@ class SoftwareBiometricPlatform extends BiometricSignaturePlatform {
 
     final key = FakeKey._(
       alias: keyAlias,
-      isRsa: isRsa,
+      signatureType: type,
       requireAuthentication: requireAuth,
       useDeviceCredentials: config?.useDeviceCredentials ?? false,
       invalidatedByEnrollment:
           config?.setInvalidatedByBiometricEnrollment ?? true,
-      enableDecryption: enableDecryption || platform.isApple,
+      enableDecryption:
+          (enableDecryption || platform.isApple) && _canDecrypt(type),
       ecKey: ecKey,
       rsaKey: rsaKey,
+      mlDsaKey: mlDsaKey,
       decryptingKey: decryptingKey,
       attestationChain: chain,
     );
@@ -465,8 +590,8 @@ class SoftwareBiometricPlatform extends BiometricSignaturePlatform {
       publicKey: _formatKey(signingSpki, keyFormat),
       publicKeyBytes: _publicKeyBytes(key),
       code: BiometricError.success,
-      algorithm: isRsa ? 'RSA' : 'EC',
-      keySize: isRsa ? 2048 : 256,
+      algorithm: key.algorithm,
+      keySize: key.keySize,
       decryptingPublicKey: decryptingKey == null
           ? null
           : _formatKey(decryptingKey.spki, keyFormat),
@@ -550,9 +675,11 @@ class SoftwareBiometricPlatform extends BiometricSignaturePlatform {
       return error(
           BiometricError.keyInvalidated, 'Biometric key has been invalidated');
     }
-    final signature = key.isRsa
-        ? key.rsaKey!.sign(message)
-        : key.ecKey!.sign(message, random: random);
+    // As the plugin signs: RSA PKCS#1 v1.5 with SHA-256, ECDSA with SHA-256
+    // (P-256) or SHA-384 (P-384), pure ML-DSA with an empty context.
+    final signature = key.rsaKey?.sign(message) ??
+        key.ecKey?.sign(message, random: random) ??
+        key.mlDsaKey!.sign(message, random: random);
     return SignatureResult(
       signature: signatureFormat == SignatureFormat.hex
           ? toHex(signature)
@@ -560,8 +687,8 @@ class SoftwareBiometricPlatform extends BiometricSignaturePlatform {
       signatureBytes: signature,
       publicKey: _formatKey(key.signingSpki, keyFormat),
       code: BiometricError.success,
-      algorithm: key.isRsa ? 'RSA' : 'EC',
-      keySize: key.isRsa ? 2048 : 256,
+      algorithm: key.algorithm,
+      keySize: key.keySize,
       authenticationType: _authTypeFor(key),
     );
   }
@@ -612,6 +739,9 @@ class SoftwareBiometricPlatform extends BiometricSignaturePlatform {
     final key = _keys[_k(keyAlias)];
     if (key == null) {
       return error(BiometricError.keyNotFound, 'Keys not found');
+    }
+    if (key.isMlDsa) {
+      return error(BiometricError.notSupported, 'ML-DSA keys can only sign');
     }
     if (key.invalidated) {
       return error(
@@ -714,8 +844,8 @@ class SoftwareBiometricPlatform extends BiometricSignaturePlatform {
     return KeyInfo(
       exists: true,
       isValid: checkValidity ? !key.invalidated : null,
-      algorithm: key.isRsa ? 'RSA' : 'EC',
-      keySize: key.isRsa ? 2048 : 256,
+      algorithm: key.algorithm,
+      keySize: key.keySize,
       isHybridMode: dk != null,
       publicKey: _formatKey(key.signingSpki, keyFormat),
       decryptingPublicKey: dk == null ? null : _formatKey(dk.spki, keyFormat),

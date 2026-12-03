@@ -317,7 +317,7 @@ class X509Certificate {
   /// Raw SubjectPublicKeyInfo DER.
   final Uint8List spkiRaw;
 
-  /// The subject public key ([UnsupportedPublicKey] for e.g. ML-DSA).
+  /// The subject public key ([UnsupportedPublicKey] for e.g. Ed25519).
   final ParsedPublicKey publicKey;
 
   /// Extensions by OID.

@@ -84,6 +84,10 @@ class BiometricSignaturePlugin : public flutter::Plugin,
   void IsDeviceLockSet(
       std::function<void(ErrorOr<bool> reply)> result) override;
 
+  void IsSignatureTypeSupported(
+      const SignatureType& type,
+      std::function<void(ErrorOr<bool> reply)> result) override;
+
  private:
   void CreateSignatureInternal(
       const std::vector<uint8_t>& payload_bytes,

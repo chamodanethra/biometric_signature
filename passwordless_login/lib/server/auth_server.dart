@@ -28,7 +28,7 @@ class _EvaluatedKey {
 }
 
 /// The mock relying party: registration with attestation, challenge-response
-/// login, recovery and signed unbinding.
+/// login, recovery, signed unbinding and key rotation.
 ///
 /// It runs in-process behind a [MockTransport], so every request and
 /// response crosses a real JSON boundary. Records persist in [store];
@@ -63,6 +63,8 @@ class AuthServer with Observable {
     _on(ApiRoutes.deviceStatus, _deviceStatus);
     _on(ApiRoutes.unbindBegin, _unbindBegin);
     _on(ApiRoutes.unbindFinish, _unbindFinish);
+    _on(ApiRoutes.rotateBegin, _rotateBegin);
+    _on(ApiRoutes.rotateFinish, _rotateFinish);
     _on(ApiRoutes.logout, _logout);
   }
 
@@ -365,15 +367,10 @@ class AuthServer with Observable {
       throw _Rejection(
           ServerErrors.badKey, 'Malformed public key: ${e.message}');
     }
-    final algorithm = switch (parsed) {
-      EcPublicKeyInfo(curve: EcCurve.p256) => SignatureAlgorithm.ecdsaSha256,
-      RsaPublicKeyInfo(keySizeBits: final bits) when bits >= 2048 =>
-        SignatureAlgorithm.rsaPkcs1Sha256,
-      _ => throw _Rejection(
-          ServerErrors.badKey,
-          'Only EC P-256 and RSA ≥ 2048 keys are accepted, not '
-          '${parsed.description}.'),
-    };
+    // The algorithm policy: an allowed algorithm and a large enough RSA key.
+    final problem = _policy.keyProblem(parsed);
+    if (problem != null) throw _Rejection(ServerErrors.badKey, problem);
+    final algorithm = SignatureAlgorithm.defaultFor(parsed)!;
     for (final d in _devices.values) {
       if (d.isActive && d.fingerprint == parsed.fingerprint) {
         throw _Rejection(ServerErrors.keyReused,
@@ -525,7 +522,8 @@ class AuthServer with Observable {
   }
 
   Future<Map<String, dynamic>> _loginFinish(Map<String, dynamic> body) async {
-    final (user, device, checks) = _verifySignedChallenge(Purposes.login, body);
+    final (user, device, checks, _, _) =
+        _verifySignedChallenge(Purposes.login, body);
     final now = clock.now();
     final authType = body['authenticationType'] as String?;
     final session = SessionRecord(
@@ -557,8 +555,16 @@ class AuthServer with Observable {
   /// Verifies a signed answer to a nonce: consume first, then check the
   /// binding, the key and the signature over bytes rebuilt from the
   /// server's own record of the challenge.
-  (UserRecord, DeviceKeyRecord, List<AttestationCheck>) _verifySignedChallenge(
-      String purpose, Map<String, dynamic> body) {
+  ///
+  /// Also returns the consumed challenge and the signed bytes, which a
+  /// rotation needs for the new key's attestation and proof of possession.
+  (
+    UserRecord,
+    DeviceKeyRecord,
+    List<AttestationCheck>,
+    IssuedChallenge,
+    Uint8List
+  ) _verifySignedChallenge(String purpose, Map<String, dynamic> body) {
     final checks = <AttestationCheck>[];
     Never fail(String code, String id, String title, String detail) {
       checks.add(AttestationCheck(
@@ -568,10 +574,15 @@ class AuthServer with Observable {
 
     final challengeId = _string(body, 'challengeId');
     final userId = _string(body, 'userId');
+    final rotating = purpose == Purposes.rotate;
     // 1. Consume the nonce before anything else, so a failed or replayed
-    //    attempt can never leave it usable.
-    final result =
-        challenges.consume(challengeId, purpose: purpose, boundTo: userId);
+    //    attempt can never leave it usable. A rotation nonce is bound to
+    //    the key it replaces as well as to the user.
+    final result = challenges.consume(challengeId,
+        purpose: purpose,
+        boundTo: rotating
+            ? _rotationBinding(userId, _string(body, 'deviceKeyId'))
+            : userId);
     if (result is! ChallengeOk) {
       fail(ServerErrors.challenge, 'nonce', 'Nonce accepted',
           '${result.reason[0].toUpperCase()}${result.reason.substring(1)}.');
@@ -590,7 +601,10 @@ class AuthServer with Observable {
         id: 'binding',
         title: 'Bound to this user and purpose',
         status: CheckStatus.pass,
-        detail: 'Issued for userId $userId and purpose "$purpose".',
+        detail: rotating
+            ? 'Issued for userId $userId, device key ${body['deviceKeyId']} '
+                'and purpose "$purpose".'
+            : 'Issued for userId $userId and purpose "$purpose".',
       ));
 
     final user = _users[userId];
@@ -616,13 +630,41 @@ class AuthServer with Observable {
       detail: '${device.alias} · ${device.trustTier.label} · '
           '${device.algorithm.label}',
     ));
+    // Sign-in needs an algorithm the policy still accepts. Unbinding and
+    // rotation do not: a key whose algorithm was switched off must still
+    // be able to remove itself or authorise its replacement.
+    if (purpose == Purposes.login) {
+      final problem =
+          _policy.keyProblem(ParsedPublicKey.parse(device.publicKey));
+      if (problem != null) {
+        fail(
+            ServerErrors.upgradeRequired,
+            'algorithm',
+            'Algorithm accepted by the policy',
+            '$problem Upgrade this device’s key to sign in again.');
+      }
+    }
 
+    // A rotation request names the new key, so the old key's signature
+    // authorises exactly that key.
+    String? newKeyFingerprint;
+    if (rotating) {
+      try {
+        newKeyFingerprint =
+            ParsedPublicKey.parse(_string(body, 'publicKey')).fingerprint;
+      } on FormatException catch (e) {
+        fail(ServerErrors.badKey, 'newKey', 'New key readable',
+            'Malformed public key: ${e.message}');
+      }
+    }
     final payload = signedChallengePayload(
       purpose: c.purpose,
       rp: relyingPartyId,
-      userId: c.boundTo!,
+      userId: user.userId,
       challengeId: c.id,
       nonceBase64: c.base64Value,
+      deviceKeyId: rotating ? device.deviceKeyId : null,
+      newKeyFingerprint: newKeyFingerprint,
     );
     checks.add(AttestationCheck(
       id: 'payload',
@@ -630,7 +672,9 @@ class AuthServer with Observable {
       status: CheckStatus.info,
       detail: '${payload.length} bytes of canonical JSON built from the '
           'stored challenge (SHA-256 ${sha256Hex(payload).substring(0, 16)}…). '
-          'Nothing the client sent is re-serialized.',
+          '${rotating ? 'It names the new key by the SHA-256 of the public '
+              'key in this request; nothing else' : 'Nothing'} the client '
+          'sent is re-serialized.',
     ));
 
     final Uint8List signature;
@@ -671,7 +715,7 @@ class AuthServer with Observable {
             'so it is recorded for audit only. What the key requires is '
             'proven by the attestation (Android), not by this field.',
       ));
-    return (user, device, checks);
+    return (user, device, checks, c, payload);
   }
 
   // ---------------------------------------------------------------------
@@ -766,7 +810,12 @@ class AuthServer with Observable {
       throw _Rejection(
           ServerErrors.deviceInactive, 'The server has no such device key.');
     }
-    return {'device': device.toJson()};
+    return {
+      'device': device.toJson(),
+      // What a replacement key may use, so the client only offers those.
+      'allowedAlgorithms': [for (final a in _policy.allowedAlgorithms) a.name],
+      'minimumRsaBits': _policy.minimumRsaBits,
+    };
   }
 
   Future<Map<String, dynamic>> _unbindBegin(Map<String, dynamic> body) async {
@@ -786,7 +835,7 @@ class AuthServer with Observable {
   }
 
   Future<Map<String, dynamic>> _unbindFinish(Map<String, dynamic> body) async {
-    final (user, device, checks) =
+    final (user, device, checks, _, _) =
         _verifySignedChallenge(Purposes.unbind, body);
     _devices[device.deviceKeyId] = device.copyWith(
       status: DeviceKeyStatus.unbound,
@@ -800,6 +849,134 @@ class AuthServer with Observable {
         severity: AuditSeverity.warning);
     return {
       'checks': [for (final c in checks) c.toJson()]
+    };
+  }
+
+  static String _rotationBinding(String userId, String deviceKeyId) =>
+      '$userId/$deviceKeyId';
+
+  Future<Map<String, dynamic>> _rotateBegin(Map<String, dynamic> body) async {
+    final userId = _string(body, 'userId');
+    final device = _devices[_string(body, 'deviceKeyId')];
+    if (device == null || device.userId != userId || !device.isActive) {
+      throw _Rejection(
+          ServerErrors.deviceInactive, 'No active device key to replace.');
+    }
+    final platform = DevicePlatform.fromName(body['platform'] as String?);
+    if (_policy.requireAttestation && platform != DevicePlatform.android) {
+      throw _Rejection(
+          ServerErrors.attestationRequired, _cannotAttest(platform));
+    }
+    // One value, two jobs: the nonce both keys sign, and the attestation
+    // challenge of the new key (hence the longer TTL: a key has to be
+    // created before it can be answered).
+    final c = challenges.issue(
+      purpose: Purposes.rotate,
+      length: 32,
+      ttl: _policy.registrationChallengeTtl,
+      boundTo: _rotationBinding(userId, device.deviceKeyId),
+    );
+    await audit.record(_users[userId]?.username ?? userId, 'rotate.challenge',
+        detail: 'Nonce ${c.id} to replace ${device.alias} '
+            '(${device.deviceKeyId}), valid until '
+            '${c.expiresAt.toIso8601String()}.');
+    return {..._challengeResponse(c), 'nonce': c.base64Value};
+  }
+
+  Future<Map<String, dynamic>> _rotateFinish(Map<String, dynamic> body) async {
+    // The nonce is consumed and the old key's signature verified first; the
+    // signed bytes name the new key. Nothing below changes a record until
+    // every check has passed, so a failure leaves the old key in use.
+    final (user, old, checks, challenge, payload) =
+        _verifySignedChallenge(Purposes.rotate, body);
+    Never fail(String code, String id, String title, String detail) {
+      checks.add(AttestationCheck(
+          id: id, title: title, status: CheckStatus.fail, detail: detail));
+      throw _Rejection(code, detail, checks: checks);
+    }
+
+    // The new key passes the same checks as at registration: algorithm
+    // policy, key reuse, and an attestation made for this nonce.
+    final key = await _evaluateKey(body, challenge);
+    final oldKey = ParsedPublicKey.parse(old.publicKey);
+    final newKey = ParsedPublicKey.parse(key.publicKey);
+    if (keyStrengthRank(newKey) < keyStrengthRank(oldKey)) {
+      fail(
+          ServerErrors.downgrade,
+          'strength',
+          'New key at least as strong',
+          'A ${newKey.description} key (strength rank '
+              '${keyStrengthRank(newKey)}) cannot replace a '
+              '${oldKey.description} key (rank ${keyStrengthRank(oldKey)}).');
+    }
+    checks.add(AttestationCheck(
+      id: 'strength',
+      title: 'New key at least as strong',
+      status: CheckStatus.pass,
+      detail: '${oldKey.description} (rank ${keyStrengthRank(oldKey)}) → '
+          '${newKey.description} (rank ${keyStrengthRank(newKey)}), '
+          '${key.report.trustTier.label}.',
+    ));
+
+    // Proof of possession: the new key signs the same bytes. This also
+    // proves the server can verify the new algorithm before the old key is
+    // retired.
+    final Uint8List proof;
+    try {
+      proof = base64.decode(_string(body, 'newKeySignature'));
+    } on FormatException {
+      fail(
+          ServerErrors.badSignature,
+          'possession',
+          'New key signature verifies',
+          'The new key’s signature is not base64.');
+    }
+    final outcome = verifySignature(
+      publicKey: key.publicKey,
+      message: payload,
+      signature: proof,
+      algorithm: key.algorithm,
+    );
+    if (!outcome.isValid) {
+      fail(
+          ServerErrors.badSignature,
+          'possession',
+          'New key signature verifies',
+          '${outcome.message} (${key.algorithm.label}, new key).');
+    }
+    checks.add(AttestationCheck(
+      id: 'possession',
+      title: 'New key signature verifies',
+      status: CheckStatus.pass,
+      detail: '${key.algorithm.label} over the same ${payload.length} bytes '
+          'the old key signed.',
+    ));
+
+    final now = clock.now();
+    final device = _newDevice(user.userId, body, key, now);
+    _devices[old.deviceKeyId] = old.copyWith(
+      status: DeviceKeyStatus.superseded,
+      statusChangedAt: now,
+      supersededBy: device.deviceKeyId,
+    );
+    _sessions.removeWhere((_, s) => s.deviceKeyId == old.deviceKeyId);
+    await _persist();
+    await audit.record(user.username, 'rotate.accepted',
+        detail: 'New key ${device.alias} (${device.deviceKeyId}, '
+            '${key.report.trustTier.label}, ${key.algorithm.label}) '
+            'authorised by ${old.alias} (${old.deviceKeyId}, '
+            '${old.algorithm.label}), which is now superseded. '
+            '${_authTypeNote(body)}',
+        severity:
+            key.report.passed ? AuditSeverity.success : AuditSeverity.warning);
+    return {
+      'userId': user.userId,
+      'username': user.username,
+      'deviceKeyId': device.deviceKeyId,
+      'trustTier': key.report.trustTier.name,
+      'report': key.report.toJson(),
+      'superseded': [old.deviceKeyId],
+      'checks': [for (final c in checks) c.toJson()],
     };
   }
 

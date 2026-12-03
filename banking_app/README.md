@@ -95,7 +95,10 @@ sequenceDiagram
 
 Keys are ECDSA P-256 with SHA-256. On Windows, Windows Hello keys are
 RSA-2048 (PKCS#1 v1.5, SHA-256). The bank picks the algorithm from the
-registered public key.
+registered public key, so it also verifies the plugin's other key types
+unchanged: RSA-3072, ECDSA P-384 (SHA-384) and ML-DSA-65 / ML-DSA-87. To try
+one, pass `signatureType` to `KeySetup` (`lib/services.dart`) on a device
+where `isSignatureTypeSupported` reports it.
 
 ## Risk tiers
 

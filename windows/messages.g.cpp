@@ -2254,6 +2254,35 @@ void BiometricSignatureApi::SetUp(
       channel.SetMessageHandler(nullptr);
     }
   }
+  {
+    BasicMessageChannel<> channel(binary_messenger, "dev.flutter.pigeon.biometric_signature.BiometricSignatureApi.isSignatureTypeSupported" + prepended_suffix, &GetCodec());
+    if (api != nullptr) {
+      channel.SetMessageHandler([api](const EncodableValue& message, const flutter::MessageReply<EncodableValue>& reply) {
+        try {
+          const auto& args = std::get<EncodableList>(message);
+          const auto& encodable_type_arg = args.at(0);
+          if (encodable_type_arg.IsNull()) {
+            reply(WrapError("type_arg unexpectedly null."));
+            return;
+          }
+          const auto& type_arg = std::any_cast<const SignatureType&>(std::get<CustomEncodableValue>(encodable_type_arg));
+          api->IsSignatureTypeSupported(type_arg, [reply](ErrorOr<bool>&& output) {
+            if (output.has_error()) {
+              reply(WrapError(output.error()));
+              return;
+            }
+            EncodableList wrapped;
+            wrapped.push_back(EncodableValue(std::move(output).TakeValue()));
+            reply(EncodableValue(std::move(wrapped)));
+          });
+        } catch (const std::exception& exception) {
+          reply(WrapError(exception.what()));
+        }
+      });
+    } else {
+      channel.SetMessageHandler(nullptr);
+    }
+  }
 }
 
 EncodableValue BiometricSignatureApi::WrapError(std::string_view error_message) {

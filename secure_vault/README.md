@@ -71,6 +71,12 @@ registration (`EncryptionTarget.resolve` in `examples_shared`).
 `enableDecryption: true` matters only on Android. iOS and macOS keys always
 decrypt and ignore it.
 
+Only these two choices exist because a vault key has to decrypt. The plugin's
+`ecdsaP384`, `mlDsa65` and `mlDsa87` types only sign: `createKeys` returns
+`invalidInput` for `enableDecryption` with them, and `decrypt()` returns
+`notSupported` for an ML-DSA key. (`rsa3072` decrypts exactly like `rsa`; the
+vault keeps RSA-2048 so the 190-byte OAEP limit below holds.)
+
 Prompts at setup: Android hybrid EC shows one prompt during `createKeys`, to
 wrap the decryption key. Android RSA and Apple keys are created without a
 prompt. Every reveal prompts.

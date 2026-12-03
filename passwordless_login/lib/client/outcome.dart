@@ -63,6 +63,11 @@ enum RetryKind {
   /// Re-send the registration: the key exists, only the upload failed. The
   /// chain and public key are read back with `getKeyInfo`.
   reupload,
+
+  /// Ask the server whether a key upgrade went through: the request was
+  /// sent, no answer came back, and its nonce cannot be used twice. Both
+  /// keys are kept until the server says which one it accepts.
+  checkUpgrade,
 }
 
 /// A transient problem: offer to try again.

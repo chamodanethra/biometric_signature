@@ -45,6 +45,14 @@ flutter {
 }
 
 dependencies {
+    // The integration_test plugin puts androidx.test 1.2.x on the app's
+    // classpath, which the instrumentation tests' classpath has to match.
+    constraints {
+        implementation("androidx.test:runner:1.7.0")
+    }
+    // In the app rather than the test APK, so that the activities
+    // ActivityScenario starts are declared and found in the app's process.
+    debugImplementation("androidx.test:core:1.7.0")
     androidTestImplementation("androidx.test:core:1.7.0")
     androidTestImplementation("androidx.test:runner:1.7.0")
     androidTestImplementation("androidx.test.ext:junit:1.3.0")

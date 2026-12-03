@@ -12,8 +12,10 @@ import '../widgets/outcome_view.dart';
 import 'attestation_report_screen.dart';
 import 'login_screen.dart';
 import 'recovery_screen.dart';
+import 'upgrade_key_screen.dart';
 
-/// One account: the key on this device, the server's record, and removal.
+/// One account: the key on this device, the server's record, key upgrade
+/// and removal.
 class AccountDetailScreen extends StatefulWidget {
   /// Creates the screen for the account with [alias].
   const AccountDetailScreen({super.key, required this.alias});
@@ -267,6 +269,15 @@ class _AccountDetailScreenState extends State<AccountDetailScreen> {
                   onPressed: () => _open(LoginScreen(account: account)),
                   icon: const Icon(Icons.fingerprint),
                   label: const Text('Sign in'),
+                ),
+              // The current key has to authorise its replacement, so a key
+              // that can no longer sign needs the recovery code instead.
+              if (!status.needsRebind)
+                OutlinedButton.icon(
+                  key: const Key('upgrade-key'),
+                  onPressed: () => _open(UpgradeKeyScreen(account: account)),
+                  icon: const Icon(Icons.upgrade),
+                  label: const Text('Upgrade key algorithm'),
                 ),
               OutlinedButton.icon(
                 key: const Key('remove-account'),

@@ -75,12 +75,17 @@ void main() {
     expect(certificatesFromPem(leaf.toPem()).single, akita.chain.first);
   });
 
-  test('an ML-DSA key parses as unsupported instead of crashing', () {
+  test('an ML-DSA key from a real device parses', () {
     final leaf =
         AttestationFixture('tokay/sdk37/TEE_MLDSA_RKP').certificates.first;
-    expect(leaf.publicKey, isA<UnsupportedPublicKey>());
-    expect(leaf.publicKey.algorithm, 'ML-DSA-65');
-    expect(leaf.publicKey.description, contains('unsupported'));
+    final key = leaf.publicKey;
+    expect(key, isA<MlDsaPublicKeyInfo>());
+    expect((key as MlDsaPublicKeyInfo).parameterSet, MlDsaParameterSet.mlDsa65);
+    expect(key.rawKey, hasLength(1952));
+    expect(key.algorithm, 'ML-DSA-65');
+    expect(key.keySizeBits, 15616);
+    expect(key.description, 'ML-DSA-65');
+    expect(key.spki, hasLength(1974));
   });
 
   test('an unknown signature algorithm is reported, not thrown', () {

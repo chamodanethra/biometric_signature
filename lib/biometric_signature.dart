@@ -276,4 +276,41 @@ class BiometricSignature {
   Future<bool> isDeviceLockSet() async {
     return BiometricSignaturePlatform.instance.isDeviceLockSet();
   }
+
+  /// Whether [createKeys] can create a key of exactly this [type] on this
+  /// device. Never prompts, and creates nothing that persists.
+  ///
+  /// Support for the newer types depends on the OS version and the device's
+  /// secure hardware, so check before offering one:
+  ///
+  /// ```dart
+  /// final type = await biometricSignature
+  ///         .isSignatureTypeSupported(SignatureType.mlDsa65)
+  ///     ? SignatureType.mlDsa65
+  ///     : SignatureType.ecdsa;
+  /// ```
+  ///
+  /// This is about the algorithm only. It says nothing about biometric
+  /// enrollment or the screen lock: see [biometricAuthAvailable] and
+  /// [isDeviceLockSet] for those.
+  ///
+  /// Platform behavior:
+  /// - **Android**: [SignatureType.mlDsa65] and [SignatureType.mlDsa87] need
+  ///   Android 17+ and a TEE running KeyMint 5 or later. Every other type is
+  ///   supported; [SignatureType.rsa3072] and [SignatureType.ecdsaP384] keys
+  ///   are created in the TEE even on devices that have StrongBox.
+  /// - **iOS/macOS**: every type needs a Secure Enclave, so none is supported
+  ///   on a Mac without one (an Intel Mac with no T2 chip). The ML-DSA types
+  ///   also need iOS 26+ / macOS 26+ and a Secure Enclave that can generate
+  ///   them. [SignatureType.ecdsaP384] is never supported, because the Secure
+  ///   Enclave only holds P-256 keys.
+  /// - **Windows**: only [SignatureType.rsa]. [createKeys] still accepts
+  ///   [SignatureType.ecdsa] there, but creates an RSA-2048 key for it, so
+  ///   this returns `false`.
+  ///
+  /// [createKeys] fails with [BiometricError.notSupported] for a type this
+  /// returns `false` for, and leaves any existing key for the alias in place.
+  Future<bool> isSignatureTypeSupported(SignatureType type) async {
+    return BiometricSignaturePlatform.instance.isSignatureTypeSupported(type);
+  }
 }

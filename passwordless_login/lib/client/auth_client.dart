@@ -8,11 +8,13 @@ import 'package:examples_shared/ui.dart';
 import 'package:flutter/foundation.dart';
 
 import '../server/models.dart';
+import '../server/policy.dart' show keyStrengthRank;
 import 'accounts.dart';
 import 'aliases.dart';
 import 'outcome.dart';
 import 'preflight.dart';
 import 'reconcile.dart';
+import 'signature_types.dart';
 
 /// Reports what a long-running flow is doing (attestation can take seconds).
 typedef ProgressCallback = void Function(String step);
@@ -24,6 +26,7 @@ class KeyOptions {
   const KeyOptions({
     this.allowDeviceCredentials = false,
     this.invalidateOnEnrollment = true,
+    this.signatureType = SignatureType.ecdsa,
   });
 
   /// `useDeviceCredentials`: the PIN / passcode can also unlock the key.
@@ -35,9 +38,15 @@ class KeyOptions {
   /// face permanently invalidates the key. On iOS/macOS a key that also
   /// allows the passcode is never invalidated.
   final bool invalidateOnEnrollment;
+
+  /// `signatureType`: the kind of key. The default, ECDSA P-256, is what
+  /// every platform creates in secure hardware (Windows ignores it and
+  /// creates RSA-2048). Whether a device can create the others is what
+  /// `isSignatureTypeSupported` reports.
+  final SignatureType signatureType;
 }
 
-/// A completed registration or recovery.
+/// A completed registration, recovery or key upgrade.
 class Registration {
   /// Creates a result.
   const Registration({
@@ -45,6 +54,7 @@ class Registration {
     required this.report,
     required this.recoveryCode,
     this.isRecovery = false,
+    this.isUpgrade = false,
     this.superseded = const [],
   });
 
@@ -55,10 +65,15 @@ class Registration {
   final AttestationReport report;
 
   /// The one-time recovery code (shown once, stored only as a hash).
-  final String recoveryCode;
+  /// `null` after a key upgrade, which leaves the code unchanged.
+  final String? recoveryCode;
 
   /// Whether this bound a replacement key to an existing account.
   final bool isRecovery;
+
+  /// Whether this replaced the account's key with one the old key
+  /// authorised ([AuthClient.upgradeKey]).
+  final bool isUpgrade;
 
   /// Device keys the server retired.
   final List<String> superseded;
@@ -200,7 +215,8 @@ class AuthClient {
       return Rejected(problem, code: ServerErrors.badRequest);
     }
     // Starting over abandons an earlier key whose upload never completed.
-    await discardPending();
+    final unsettled = await _startOver<Registration>();
+    if (unsettled != null) return unsettled;
     onProgress?.call('Requesting an attestation challenge…');
     final begin = await _call(
         ApiRoutes.registerBegin, {'username': name, 'platform': platform.name});
@@ -252,7 +268,8 @@ class AuthClient {
     if (problem != null) {
       return Rejected(problem, code: ServerErrors.badRequest);
     }
-    await discardPending();
+    final unsettled = await _startOver<Registration>();
+    if (unsettled != null) return unsettled;
     onProgress?.call('Checking the recovery code…');
     final begin = await _call(ApiRoutes.recoveryBegin, {
       'username': name,
@@ -295,15 +312,203 @@ class AuthClient {
     return _upload(pending, created.value, onProgress);
   }
 
+  /// Replaces [account]'s key with a new key of [signatureType] ("upgrade
+  /// key algorithm"), without the recovery code: the current key authorises
+  /// the new one.
+  ///
+  /// The new key is created under a fresh alias, so the current key stays
+  /// usable throughout. Both keys then sign the server's nonce together
+  /// with the new key's fingerprint (three prompts in all), and only once
+  /// the server has accepted the new key is the old one deleted. If the
+  /// server refuses, the new key is deleted and the old one kept. If no
+  /// answer comes back, both are kept and the result is [Retryable] with
+  /// [RetryKind.checkUpgrade]: [retryUpload] then asks the server which key
+  /// it accepts.
+  ///
+  /// The options of the current key (device credential, invalidation) carry
+  /// over. A type this device cannot create is [Blocked] with
+  /// `notSupported` before anything is sent.
+  Future<AuthOutcome<Registration>> upgradeKey({
+    required LocalAccount account,
+    required SignatureType signatureType,
+    ProgressCallback? onProgress,
+  }) async {
+    final unsettled = await _startOver<Registration>();
+    if (unsettled != null) return unsettled;
+    if (!await api.isSignatureTypeSupported(signatureType)) {
+      return Blocked(guidanceFor(BiometricError.notSupported),
+          rawMessage: 'This device cannot create ${signatureType.label} keys '
+              '(isSignatureTypeSupported).');
+    }
+    onProgress?.call('Requesting a rotation nonce…');
+    final begin = await _call(ApiRoutes.rotateBegin, {
+      'userId': account.userId,
+      'deviceKeyId': account.deviceKeyId,
+      'platform': platform.name,
+    });
+    if (begin is! Success<Map<String, dynamic>>) {
+      if (begin is Rejected<Map<String, dynamic>> &&
+          begin.code == ServerErrors.deviceInactive) {
+        return _serverRetired(account, begin.reason);
+      }
+      return begin.castFailure();
+    }
+    final challenge = begin.value;
+
+    final alias = newAccountAlias();
+    final options = KeyOptions(
+      allowDeviceCredentials: account.allowDeviceCredentials,
+      invalidateOnEnrollment: account.invalidateOnEnrollment,
+      signatureType: signatureType,
+    );
+    final created = await _createKey(
+      alias: alias,
+      promptMessage: 'Create a ${signatureType.label} sign-in key for '
+          '${account.username}',
+      challenge: base64.decode(challenge['challenge'] as String),
+      attestationRequired: challenge['attestation'] == 'required',
+      options: options,
+      replaceExistingKey: false,
+      onProgress: onProgress,
+    );
+    if (created is! Success<_NewKey>) return created.castFailure();
+    final newKey = created.value;
+
+    final pending = PendingUpload(
+      kind: UploadKind.rotation,
+      alias: alias,
+      username: account.username,
+      challengeId: challenge['challengeId'] as String,
+      expiresAt: DateTime.parse(challenge['expiresAt'] as String),
+      allowDeviceCredentials: options.allowDeviceCredentials,
+      invalidateOnEnrollment: options.invalidateOnEnrollment,
+      replacing: account.alias,
+    );
+    await accounts.setPending(pending);
+
+    // Both keys sign the same bytes. They name the new key, so the old
+    // key's signature authorises exactly this key and nothing else.
+    final payload = signedChallengePayload(
+      purpose: Purposes.rotate,
+      rp: challenge['rp'] as String,
+      userId: account.userId,
+      challengeId: pending.challengeId,
+      nonceBase64: challenge['nonce'] as String,
+      deviceKeyId: account.deviceKeyId,
+      newKeyFingerprint: ParsedPublicKey.parse(newKey.publicKey).fingerprint,
+    );
+    Future<SignatureResult> sign(String keyAlias, String prompt) =>
+        api.createSignatureFromBytes(
+          payload: payload,
+          keyAlias: keyAlias,
+          promptMessage: prompt,
+          config: CreateSignatureConfig(
+            promptSubtitle: 'Passwordless Login',
+            promptDescription: 'Signs a one-time request asking the server '
+                'to replace this account’s key with the new one.',
+            cancelButtonText: 'Cancel',
+            allowDeviceCredentials: account.allowDeviceCredentials,
+          ),
+        );
+    // Nothing was sent yet, so a failed signature only costs the new key.
+    Future<void> dropNewKey() async {
+      await api.deleteKeys(keyAlias: alias);
+      await accounts.setPending(null);
+    }
+
+    onProgress?.call('Authorising the new key with the current key…');
+    final authorised = await sign(
+        account.alias, 'Authorise a new key for ${account.username}');
+    final signature = authorised.signature;
+    if (authorised.code != BiometricError.success || signature == null) {
+      await dropNewKey();
+      return _signingFailure(
+          authorised.code, authorised.error, account.alias, account);
+    }
+    onProgress?.call('Proving possession of the new key…');
+    final proof = await sign(alias, 'Confirm the new key');
+    final newKeySignature = proof.signature;
+    if (proof.code != BiometricError.success || newKeySignature == null) {
+      await dropNewKey();
+      return _pluginFailure(proof.code, proof.error);
+    }
+    return _upload(pending, newKey, onProgress, rotation: {
+      'userId': account.userId,
+      'deviceKeyId': account.deviceKeyId,
+      'signature': signature,
+      'newKeySignature': newKeySignature,
+    });
+  }
+
+  /// The signature types [account]'s key can be upgraded to: those this
+  /// device can create (`isSignatureTypeSupported`), the server's algorithm
+  /// policy accepts, and that are not weaker than the current key (an equal
+  /// strength is a plain re-enrollment). In [SignatureType] order.
+  Future<AuthOutcome<List<SignatureType>>> upgradeTargets(
+      LocalAccount account) async {
+    final response = await _call(ApiRoutes.deviceStatus, {
+      'userId': account.userId,
+      'deviceKeyId': account.deviceKeyId,
+    });
+    if (response is! Success<Map<String, dynamic>>) {
+      return response.castFailure();
+    }
+    final status = response.value;
+    final current = keyStrengthRank(ParsedPublicKey.parse(
+        DeviceKeyRecord.fromJson(status['device'] as Map<String, dynamic>)
+            .publicKey));
+    final allowed = (status['allowedAlgorithms'] as List).toSet();
+    final minimumRsaBits = status['minimumRsaBits'] as int;
+    return Success([
+      for (final type in SignatureType.values)
+        if (allowed.contains(type.algorithm.name) &&
+            (type.rsaBits ?? minimumRsaBits) >= minimumRsaBits &&
+            type.strengthRank >= current &&
+            await api.isSignatureTypeSupported(type))
+          type,
+    ]);
+  }
+
   /// Re-sends a registration whose upload failed. The public key and the
   /// attestation chain are read back from the device with `getKeyInfo`;
   /// the server kept the challenge, because it only consumes it once a
   /// registration succeeds.
+  ///
+  /// A key upgrade is not re-sent, because its nonce is single use: the
+  /// server is asked which key it accepts instead ([settleRotation]).
   Future<AuthOutcome<Registration>> retryUpload(
       {ProgressCallback? onProgress}) async {
     final pending = accounts.pending;
     if (pending == null) {
       return const Rejected('There is no registration waiting to be sent.');
+    }
+    if (pending.kind == UploadKind.rotation) {
+      onProgress?.call('Asking the server which key it accepts…');
+      final replaced = accounts.byAlias(pending.replacing ?? '')?.deviceKeyId;
+      final (LocalAccount, AttestationReport)? upgraded;
+      try {
+        upgraded = await settleRotation(
+            api: api,
+            transport: transport,
+            accounts: accounts,
+            pending: pending);
+      } on TransportException catch (e) {
+        return Retryable(null,
+            rawMessage: e.message, retry: RetryKind.checkUpgrade);
+      }
+      if (upgraded == null) {
+        return const Retryable(null,
+            rawMessage: 'The server never applied the key upgrade, so the '
+                'unused new key was deleted. The current key still works; '
+                'start the upgrade again.');
+      }
+      return Success(Registration(
+        account: upgraded.$1,
+        report: upgraded.$2,
+        recoveryCode: null,
+        isUpgrade: true,
+        superseded: [if (replaced != null) replaced],
+      ));
     }
     if (pending.kind == UploadKind.recovery && pending.recoveryCode == null) {
       await discardPending();
@@ -331,18 +536,46 @@ class AuthClient {
   }
 
   /// Deletes the key of a pending upload and forgets it.
+  ///
+  /// The new key of a pending key upgrade may already be the one the
+  /// server accepts, so that is settled with the server instead
+  /// ([settleRotation]); if the server cannot be reached, it stays pending.
   Future<void> discardPending() async {
     final pending = accounts.pending;
     if (pending == null) return;
+    if (pending.kind == UploadKind.rotation) {
+      try {
+        await settleRotation(
+            api: api,
+            transport: transport,
+            accounts: accounts,
+            pending: pending);
+      } on TransportException {
+        // Still unknown: keep both keys.
+      }
+      return;
+    }
     await api.deleteKeys(keyAlias: pending.alias);
     await accounts.setPending(null);
     _markMissing(pending.alias, 'The replacement key was discarded.');
   }
 
+  /// [discardPending], for a flow that is about to create a key. Returns a
+  /// failure when a key upgrade is still unsettled: the one pending slot
+  /// must not lose track of a key the server may have accepted.
+  Future<AuthOutcome<T>?> _startOver<T>() async {
+    await discardPending();
+    if (accounts.pending == null) return null;
+    return Retryable<T>(null,
+        rawMessage: 'An earlier key upgrade is still waiting for the '
+            'server’s answer, and the server could not be reached.',
+        retry: RetryKind.checkUpgrade);
+  }
+
   CreateKeysConfig _keysConfig(KeyOptions options, Uint8List? challenge) =>
       CreateKeysConfig(
-        // Windows ignores this and creates an RSA-2048 Windows Hello key.
-        signatureType: SignatureType.ecdsa,
+        // Windows turns ecdsa into an RSA-2048 Windows Hello key.
+        signatureType: options.signatureType,
         enforceBiometric: true,
         // Never silently overwrite a key another flow still relies on.
         failIfExists: true,
@@ -410,21 +643,31 @@ class AuthClient {
     ));
   }
 
+  /// Sends the finish request of [pending] and applies the answer.
+  /// [rotation] holds what only `/devices/rotate/finish` takes: the ids of
+  /// the user and the old key, and both signatures.
   Future<AuthOutcome<Registration>> _upload(
     PendingUpload pending,
     _NewKey key,
-    ProgressCallback? onProgress,
-  ) async {
+    ProgressCallback? onProgress, {
+    Map<String, dynamic> rotation = const {},
+  }) async {
     onProgress?.call(key.chain.isEmpty
         ? 'Registering the public key…'
         : 'Uploading the key and its attestation; the server is verifying '
             'the chain…');
     final isRecovery = pending.kind == UploadKind.recovery;
+    final isRotation = pending.kind == UploadKind.rotation;
     final response = await _call(
-      isRecovery ? ApiRoutes.recoveryFinish : ApiRoutes.registerFinish,
+      switch (pending.kind) {
+        UploadKind.register => ApiRoutes.registerFinish,
+        UploadKind.recovery => ApiRoutes.recoveryFinish,
+        UploadKind.rotation => ApiRoutes.rotateFinish,
+      },
       {
-        'username': pending.username,
+        if (!isRotation) 'username': pending.username,
         if (isRecovery) 'recoveryCode': pending.recoveryCode,
+        ...rotation,
         'challengeId': pending.challengeId,
         'alias': pending.alias,
         'platform': platform.name,
@@ -439,9 +682,12 @@ class AuthClient {
     );
     switch (response) {
       case Retryable(:final rawMessage):
-        // The key exists; only the upload failed. Keep both.
+        // The key exists; only the upload failed. Keep both. A rotation's
+        // nonce is single use, so it is not re-sent: the old key is kept
+        // as well until the server says which one it accepts.
         return Retryable(null,
-            rawMessage: rawMessage, retry: RetryKind.reupload);
+            rawMessage: rawMessage,
+            retry: isRotation ? RetryKind.checkUpgrade : RetryKind.reupload);
       case Success(:final value):
         final account = LocalAccount(
           alias: pending.alias,
@@ -468,8 +714,9 @@ class AuthClient {
           account: account,
           report: AttestationReport.fromJson(
               value['report'] as Map<String, dynamic>),
-          recoveryCode: value['recoveryCode'] as String,
+          recoveryCode: value['recoveryCode'] as String?,
           isRecovery: isRecovery,
+          isUpgrade: isRotation,
           superseded: [
             for (final s in value['superseded'] as List? ?? const [])
               s as String,
@@ -477,6 +724,7 @@ class AuthClient {
         ));
       case NeedsRebind() || Blocked() || Rejected():
         // The server refused this key for good: it is useless, delete it.
+        // (After a refused rotation the old key is still the account's.)
         await api.deleteKeys(keyAlias: pending.alias);
         await accounts.setPending(null);
         _markMissing(pending.alias,
@@ -653,7 +901,7 @@ class AuthClient {
   Future<AuthOutcome<T>> _serverRetired<T>(
       LocalAccount account, String reason) async {
     final status = AccountStatus(AccountState.serverInactive,
-        '$reason It was replaced with the recovery code or unbound.');
+        '$reason It was replaced (recovery code or key upgrade) or unbound.');
     accounts.setStatus(account.alias, status);
     return NeedsRebind(status.message, account: account);
   }

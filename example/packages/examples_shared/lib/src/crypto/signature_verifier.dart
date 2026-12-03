@@ -7,6 +7,7 @@ import 'package:pointycastle/signers/ecdsa_signer.dart';
 import '../encoding/bytes.dart';
 import '../encoding/der.dart';
 import 'hash.dart';
+import 'ml_dsa.dart';
 import 'public_key.dart';
 
 /// Signature algorithms the verifier implements.
@@ -32,7 +33,14 @@ enum SignatureAlgorithm {
   ecdsaSha384('SHA384withECDSA', '1.2.840.10045.4.3.3', HashAlgorithm.sha384),
 
   /// ECDSA with SHA-512.
-  ecdsaSha512('SHA512withECDSA', '1.2.840.10045.4.3.4', HashAlgorithm.sha512);
+  ecdsaSha512('SHA512withECDSA', '1.2.840.10045.4.3.4', HashAlgorithm.sha512),
+
+  /// ML-DSA-65 (FIPS 204), pure variant with an empty context string
+  /// (Android `ML-DSA`, CryptoKit `MLDSA65`).
+  mlDsa65('ML-DSA-65', KeyOids.mlDsa65, null),
+
+  /// ML-DSA-87 (FIPS 204), pure variant with an empty context string.
+  mlDsa87('ML-DSA-87', KeyOids.mlDsa87, null);
 
   const SignatureAlgorithm(this.label, this.oid, this.hash);
 
@@ -42,14 +50,24 @@ enum SignatureAlgorithm {
   /// X.509 AlgorithmIdentifier OID.
   final String oid;
 
-  /// The message digest.
-  final HashAlgorithm hash;
+  /// The message digest. Null for ML-DSA, which hashes the message itself.
+  final HashAlgorithm? hash;
 
   /// Whether this is an RSA algorithm.
   bool get isRsa => name.startsWith('rsa');
 
   /// Whether this is an ECDSA algorithm.
   bool get isEcdsa => name.startsWith('ecdsa');
+
+  /// Whether this is an ML-DSA algorithm.
+  bool get isMlDsa => mlDsaParameterSet != null;
+
+  /// The ML-DSA parameter set, or null for RSA and ECDSA.
+  MlDsaParameterSet? get mlDsaParameterSet => switch (this) {
+        mlDsa65 => MlDsaParameterSet.mlDsa65,
+        mlDsa87 => MlDsaParameterSet.mlDsa87,
+        _ => null,
+      };
 
   /// Looks an algorithm up by OID; `null` when unsupported.
   static SignatureAlgorithm? fromOid(String oid) {
@@ -63,12 +81,15 @@ enum SignatureAlgorithm {
   static String nameForOid(String oid) =>
       fromOid(oid)?.label ?? _otherSignatureOids[oid] ?? oid;
 
-  /// The algorithm the plugin uses for [key]: SHA-256 with RSA PKCS#1 v1.5
-  /// or ECDSA. P-384 keys default to SHA-384.
+  /// The algorithm the plugin uses for [key]: RSA PKCS#1 v1.5 with SHA-256
+  /// (for every RSA key size), ECDSA with SHA-256 for P-256 and SHA-384 for
+  /// P-384, and the key's own parameter set for ML-DSA.
   static SignatureAlgorithm? defaultFor(ParsedPublicKey key) => switch (key) {
         RsaPublicKeyInfo() => rsaPkcs1Sha256,
         EcPublicKeyInfo(curve: EcCurve.p256) => ecdsaSha256,
         EcPublicKeyInfo(curve: EcCurve.p384) => ecdsaSha384,
+        MlDsaPublicKeyInfo(parameterSet: MlDsaParameterSet.mlDsa65) => mlDsa65,
+        MlDsaPublicKeyInfo(parameterSet: MlDsaParameterSet.mlDsa87) => mlDsa87,
         UnsupportedPublicKey() => null,
       };
 }
@@ -78,8 +99,6 @@ const Map<String, String> _otherSignatureOids = {
   '1.2.840.113549.1.1.10': 'RSASSA-PSS',
   '1.2.840.10045.4.1': 'SHA1withECDSA',
   '2.16.840.1.101.3.4.3.17': 'ML-DSA-44',
-  '2.16.840.1.101.3.4.3.18': 'ML-DSA-65',
-  '2.16.840.1.101.3.4.3.19': 'ML-DSA-87',
   '1.3.101.112': 'Ed25519',
 };
 
@@ -193,6 +212,8 @@ VerifyOutcome verifySignatureWithKey(
     return switch (key) {
       RsaPublicKeyInfo() when alg.isRsa => _verifyRsa(key, alg, msg, sig),
       EcPublicKeyInfo() when alg.isEcdsa => _verifyEcdsa(key, alg, msg, sig),
+      MlDsaPublicKeyInfo() when alg.mlDsaParameterSet == key.parameterSet =>
+        _verifyMlDsa(key, msg, sig),
       _ => VerifyOutcome.invalid(
           'Key type ${key.description} does not match ${alg.label}'),
     };
@@ -217,11 +238,12 @@ VerifyOutcome _verifyRsa(
     return const VerifyOutcome.invalid('RSA signature out of range');
   }
   final em = bigIntToBytes(s.modPow(key.exponent, key.modulus), length: k);
-  final digest = alg.hash.hash(message);
+  final hash = alg.hash!;
+  final digest = hash.hash(message);
   // RFC 8017 §9.2: accept DigestInfo with NULL parameters (the standard
   // encoding) or with parameters omitted.
   for (final withNull in const [true, false]) {
-    final expected = _emsaPkcs1v15(alg.hash, digest, k, withNull: withNull);
+    final expected = _emsaPkcs1v15(hash, digest, k, withNull: withNull);
     if (expected != null && constantTimeEquals(em, expected)) {
       return const VerifyOutcome.valid();
     }
@@ -273,7 +295,7 @@ VerifyOutcome _verifyEcdsa(
   }
   // The digest is computed here; pointycastle truncates it to the curve
   // order's bit length (needed for e.g. P-256 keys signing with SHA-384).
-  final digest = alg.hash.hash(message);
+  final digest = alg.hash!.hash(message);
   final signer = ECDSASigner()
     ..init(false, PublicKeyParameter<ECPublicKey>(key.toPointyCastle()));
   // High-S signatures are accepted: neither Android nor Apple normalizes S.
@@ -281,6 +303,21 @@ VerifyOutcome _verifyEcdsa(
   return ok
       ? const VerifyOutcome.valid()
       : const VerifyOutcome.invalid('ECDSA signature mismatch');
+}
+
+VerifyOutcome _verifyMlDsa(
+  MlDsaPublicKeyInfo key,
+  Uint8List message,
+  Uint8List signature,
+) {
+  final set = key.parameterSet;
+  if (signature.length != set.signatureLength) {
+    return VerifyOutcome.invalid('${set.label} signature must be '
+        '${set.signatureLength} bytes, got ${signature.length}');
+  }
+  return MlDsa.verify(set, key.rawKey, message, signature)
+      ? const VerifyOutcome.valid()
+      : VerifyOutcome.invalid('${set.label} signature mismatch');
 }
 
 /// The (r, s) pair of an ECDSA signature.

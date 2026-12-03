@@ -20,7 +20,7 @@ The subset kept here: `akita/sdk34` (TEE EC, StrongBox RSA, user-auth RSA),
 `blueline/sdk28`, `walleye/sdk27` (old attestation versions, factory
 provisioned), `caiman/sdk36` (remote key provisioning), `frankel/sdk37` and
 `tegu/sdk36` (the 2025 ECDSA P-384 root), `tokay/sdk37/TEE_MLDSA_RKP` (an
-ML-DSA key the verifier must reject cleanly), and `invalid/`.
+attested ML-DSA-65 key), and `invalid/`.
 
 ## `vectors/`
 
@@ -33,3 +33,52 @@ test data only):
   `rsaEncryptionOAEPSHA256`).
 - `android_vectors.json` — `tool/AndroidVectors.java` (JCA, mirroring the
   plugin's `CryptoOperations.kt` and OAEP parameters).
+
+## `ml_dsa/`
+
+ML-DSA (FIPS 204) vectors for `test/ml_dsa_test.dart`: parameter sets
+ML-DSA-65 and ML-DSA-87, pure (not pre-hash) signing with a context string.
+All keys are throwaway test data.
+
+- `openssl_vectors.json` — `python3 tool/gen_vectors.py ml-dsa` (OpenSSL
+  4.1.1). Keys come from fixed seeds (`-pkeyopt hexseed:`) and signatures use
+  `deterministic:1` or a fixed `test-entropy`, so regenerating gives the same
+  file. Per parameter set: two keys in full (seed, raw public key, expanded
+  private key, SPKI), six signatures, and SHA-256 digests of eight more keys
+  and 31 more deterministic signatures. Seven of those 31 have an `exercises`
+  label: their messages were picked because signing them takes a rare path
+  (a rejection exactly at a bound, a hint with exactly ω ones, a hint
+  polynomial without ones, …; see `ML_DSA_EDGE_MESSAGES` in the script).
+- `apple_vectors.json` — `swift tool/gen_apple_vectors.swift ml-dsa`
+  (CryptoKit `MLDSA65` / `MLDSA87`, macOS 27.2). Three public keys per
+  parameter set from fixed seeds, and four signatures. CryptoKit always signs
+  with fresh randomness, so regenerating changes the signatures (not the
+  keys); they are verify-only vectors.
+- `acvp_vectors.json` — a subset of NIST's ACVP sample vectors from
+  [usnistgov/ACVP-Server](https://github.com/usnistgov/ACVP-Server),
+  `gen-val/json-files/ML-DSA-{keyGen,sigGen,sigVer}-FIPS204/internalProjection.json`
+  at commit `c719d09ba78c58c8a2083f0967c23fafb2e088bc` (December 2026), made
+  by `python3 -I tool/gen_vectors.py ml-dsa-acvp <json-files dir> <commit>`.
+  The file records the commit and the SHA-256 of each source file. Only the
+  ML-DSA-65 / ML-DSA-87 groups with the external interface and pure signing
+  are kept, with upstream field names, hex encoding and `tgId` / `tcId`:
+  two keyGen cases per set; for sigGen the empty-context case and the two
+  shortest messages of each deterministic group plus the shortest message of
+  each group with explicit `rnd`; for sigVer the shortest message for every
+  distinct `reason` (one valid signature, a modified message, and a modified
+  commitment, z and hint). NIST's terms are in the "License" section of the
+  upstream `README.md`.
+- `edge_cases.json` — one signature per parameter set that is valid except
+  for ‖z‖∞ < γ1 − β, so that only that check in ML-DSA.Verify rejects it. No
+  honest signer produces one: they were made once with a copy of
+  `lib/src/crypto/ml_dsa.dart` whose `sign` had the ‖z‖∞ rejection removed,
+  signing the recorded message deterministically with the key from the seed
+  `00 01 … 1f`, and kept because a verifier without the check accepts them.
+  `dart run tool/cross_check_ml_dsa.dart` replays them against OpenSSL and
+  CryptoKit, which both reject them.
+- `secure_enclave_vectors.json` — one public key and signature per parameter
+  set from keys generated in the Secure Enclave of an Apple silicon Mac
+  (CryptoKit `SecureEnclave.MLDSA65` / `MLDSA87`, macOS 27.2): what the
+  plugin's iOS and macOS ML-DSA keys produce. The keys can't leave that
+  device and its signatures are randomized, so the file can't be regenerated;
+  `test/signature_verifier_test.dart` only verifies with it.
