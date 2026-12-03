@@ -299,9 +299,11 @@ class BiometricSignature {
   ///   Android 17+ and a TEE running KeyMint 5 or later. Every other type is
   ///   supported; [SignatureType.rsa3072] and [SignatureType.ecdsaP384] keys
   ///   are created in the TEE even on devices that have StrongBox.
-  /// - **iOS/macOS**: the ML-DSA types need iOS 26+ / macOS 26+ and a Secure
-  ///   Enclave that can generate them. [SignatureType.ecdsaP384] is never
-  ///   supported, because the Secure Enclave only holds P-256 keys.
+  /// - **iOS/macOS**: every type needs a Secure Enclave, so none is supported
+  ///   on a Mac without one (an Intel Mac with no T2 chip). The ML-DSA types
+  ///   also need iOS 26+ / macOS 26+ and a Secure Enclave that can generate
+  ///   them. [SignatureType.ecdsaP384] is never supported, because the Secure
+  ///   Enclave only holds P-256 keys.
   /// - **Windows**: only [SignatureType.rsa]. [createKeys] still accepts
   ///   [SignatureType.ecdsa] there, but creates an RSA-2048 key for it, so
   ///   this returns `false`.

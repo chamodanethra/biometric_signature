@@ -5,6 +5,7 @@ import Cocoa
 import Flutter
 import UIKit
 #endif
+import CryptoKit
 import LocalAuthentication
 import Security
 
@@ -1170,7 +1171,10 @@ public class BiometricSignaturePlugin: NSObject, FlutterPlugin, BiometricSignatu
     private static func isSupported(_ type: SignatureType) -> Bool {
         switch type {
         case .rsa, .ecdsa, .rsa3072:
-            return true
+            // Each of these needs a Secure Enclave P-256 key: the signing key
+            // itself, or the key that wraps the RSA key. Macs without a T2
+            // chip or Apple silicon have no Secure Enclave.
+            return SecureEnclave.isAvailable
         case .ecdsaP384:
             // The Secure Enclave only holds P-256 keys.
             return false
@@ -1186,7 +1190,7 @@ public class BiometricSignaturePlugin: NSObject, FlutterPlugin, BiometricSignatu
         case .mlDsa65, .mlDsa87:
             return "\(MLDSAUnavailableError())"
         case .rsa, .ecdsa, .rsa3072:
-            return "Signature type \(type) is not supported"
+            return "This device has no Secure Enclave, which every key on iOS and macOS needs"
         }
     }
 
