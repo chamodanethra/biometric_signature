@@ -9,7 +9,7 @@ and what the server has to check for it to hold.
 | App | Story | What it shows | Platforms |
 |-----|-------|---------------|-----------|
 | [`example/`](example/) — API Explorer | Every method, option, format and error code, one screen per area | All of the plugin's API; local signature verification; attestation-chain inspection; a call log with "Copy as Dart" | Android, iOS, macOS, Windows |
-| [`passwordless_login/`](passwordless_login/) | Sign in without a password: each account gets its own device-bound key | Android key attestation verified by the server, per-account aliases, single-use challenge-response with `createSignatureFromBytes`, re-binding after `keyInvalidated` | Android (attested); iOS, macOS, Windows with attestation turned off |
+| [`passwordless_login/`](passwordless_login/) | Sign in without a password: each account gets its own device-bound key | Android key attestation verified by the server, per-account aliases, single-use challenge-response with `createSignatureFromBytes`, re-binding after `keyInvalidated`, a server algorithm policy and upgrading a key to a stronger type | Android (attested); iOS, macOS, Windows with attestation turned off |
 | [`banking_app/`](banking_app/) | Step-up transaction signing | A silent key (`requireAuthentication: false`) signs every API request; a biometric key approves transfers by signing the exact bytes the bank issued; risk tiers, where the largest transfers need a key *attested* as biometric-only | Android (all tiers); iOS, macOS, Windows capped below the top tier |
 | [`secure_vault/`](secure_vault/) | Secrets only the enrolled user can reveal | `decrypt` with the right scheme per platform (Android hybrid ECIES, Android RSA-OAEP, Apple Secure Enclave ECIES, Apple RSA-OAEP), envelopes for large items, sharing between devices, what an enrollment change does to sealed data | Android, iOS, macOS (Windows can't decrypt) |
 
@@ -45,8 +45,9 @@ catches.
 
 The shared code lives in [`example/packages/examples_shared`](example/packages/examples_shared):
 
-- `crypto.dart` — signature verification (RSA PKCS#1 v1.5 and ECDSA P-256 over SHA-256),
-  RSA-OAEP with the per-platform MGF1 digest, both ECIES variants, and which one a key needs.
+- `crypto.dart` — signature verification for every key type the plugin creates (RSA PKCS#1
+  v1.5, ECDSA P-256 and P-384, and ML-DSA through a pure-Dart implementation), RSA-OAEP with
+  the per-platform MGF1 digest, both ECIES variants, and which one a key needs.
 - `attestation.dart` — X.509 and Android key-description parsing, and chain verification up to
   Google's attestation roots.
 - `server.dart` — the mock transport, single-use challenges, a replay cache, storage and an
@@ -69,7 +70,9 @@ Try this:
 
 1. **Keys**: create an EC key under `explorer_a`, then create it again with *failIfExists* to
    get `keyAlreadyExists`. On Android, add a 32-byte attestation challenge and open the
-   attestation report; a 129-byte challenge gives `invalidInput`.
+   attestation report; a 129-byte challenge gives `invalidInput`. The Device screen lists
+   the signature types this device can create (`isSignatureTypeSupported`); pick one it
+   can't to get `notSupported`, or the *Post-quantum* preset where it can.
 2. **Sign**: sign a random nonce with `createSignatureFromBytes`, then *Verify locally*. The
    same check rejects a message with one flipped bit.
 3. **Decrypt**: the Explorer picks the encryption scheme from the key it finds, encrypts
@@ -95,6 +98,9 @@ Try this:
    chain with `getKeyInfo`.
 4. Enroll a new fingerprint or face in system settings and sign in again: `keyInvalidated`,
    then re-bind with the recovery code.
+5. Open the account and *Upgrade key algorithm*: a new key of a stronger type is created
+   under a fresh alias, the old key authorizes it, and the server retires the old one. Switch
+   the old algorithm off in the console's policy to see a device being told to upgrade.
 
 This sign-in is replay-resistant, but it is **not** phishing-resistant: the app chooses the
 relying-party string it signs, and the OS doesn't bind it to a web origin. Use platform
@@ -173,6 +179,8 @@ re-provisioning. [More](secure_vault/README.md)
 | `deleteKeys` / `deleteAllKeys` | ✓ | ✓ | ✓ | ✓ |
 | `simplePrompt` | ✓ | ✓ | | ✓ |
 | `biometricAuthAvailable`, `isDeviceLockSet` | ✓ | ✓ | ✓ | ✓ |
+| `isSignatureTypeSupported` | ✓ | ✓ | | |
+| `signatureType` beyond `rsa` / `ecdsa` (RSA-3072, P-384, ML-DSA) | ✓ | ✓ | ✓ | |
 | Prompt texts (`promptSubtitle`, `promptDescription`, `cancelButtonText`) | ✓ | ✓ | ✓ | ✓ |
 | `keyInvalidated` / `keyNotFound` recovery | ✓ | ✓ | ✓ | ✓ |
 | `authenticationType` | ✓ | ✓ | ✓ | ✓ |
