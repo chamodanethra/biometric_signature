@@ -59,17 +59,13 @@ class CryptoOperations(
         }
     }
 
-    fun prepareSignature(keyAlias: String?, mode: KeyMode): Pair<Signature, BiometricPrompt.CryptoObject> {
+    fun prepareSignature(keyAlias: String?): Pair<Signature, BiometricPrompt.CryptoObject> {
         val keyStore = KeyStore.getInstance(Constants.KEYSTORE_PROVIDER).apply { load(null) }
         val alias = Constants.biometricKeyAlias(keyAlias)
         val entry = keyStore.getEntry(alias, null) as? KeyStore.PrivateKeyEntry
             ?: throw KeyNotFoundException("Signing key not found")
 
-        val algorithm = when (mode) {
-            KeyMode.RSA -> "SHA256withRSA"
-            else -> "SHA256withECDSA"
-        }
-
+        val algorithm = jcaSignatureAlgorithmFor(describePublicKey(entry.certificate.publicKey))
         val signature = Signature.getInstance(algorithm)
         signature.initSign(entry.privateKey)
         return Pair(signature, BiometricPrompt.CryptoObject(signature))

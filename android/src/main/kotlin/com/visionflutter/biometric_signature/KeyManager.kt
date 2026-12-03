@@ -12,10 +12,9 @@ import java.security.KeyPairGenerator
 import java.security.KeyStore
 import java.security.PrivateKey
 import java.security.ProviderException
+import java.security.Security
 import java.security.cert.Certificate
 import java.security.cert.X509Certificate
-import java.security.interfaces.ECPublicKey
-import java.security.interfaces.RSAPublicKey
 import java.security.spec.ECGenParameterSpec
 import java.security.spec.RSAKeyGenParameterSpec
 import javax.crypto.KeyGenerator
@@ -196,7 +195,18 @@ internal fun userAliasesFrom(keystoreAliases: Iterable<String>): List<String?> {
 
 class KeyManager(private val appContext: Context, private val fileIO: FileIOHelper) {
 
-    fun generateRsaKeyInKeyStore(
+    /**
+     * Generates the signing key for [keyAlias] in the keystore as [spec]
+     * describes it. [enableDecryption] only applies to RSA keys, which then
+     * also decrypt with OAEP; an EC key gets its decryption key separately
+     * (hybrid mode).
+     *
+     * StrongBox is requested only for the algorithms it implements
+     * ([KeyAlgorithmSpec.strongBoxEligible]); every other key is generated in
+     * the TEE.
+     */
+    internal fun generateSigningKeyInKeyStore(
+        spec: KeyAlgorithmSpec,
         keyAlias: String?,
         useDeviceCredentials: Boolean,
         invalidateOnEnrollment: Boolean,
@@ -205,7 +215,8 @@ class KeyManager(private val appContext: Context, private val fileIO: FileIOHelp
         attestationChallenge: ByteArray? = null,
         attestationMode: AttestationMode = AttestationMode.ENFORCE_ON_CHALLENGE
     ): GeneratedKey {
-        val purposes = if (enableDecryption) {
+        val decrypts = enableDecryption && spec.isRsa
+        val purposes = if (decrypts) {
             KeyProperties.PURPOSE_SIGN or KeyProperties.PURPOSE_DECRYPT
         } else {
             KeyProperties.PURPOSE_SIGN
@@ -215,12 +226,18 @@ class KeyManager(private val appContext: Context, private val fileIO: FileIOHelp
 
         fun specFor(useStrongBox: Boolean, challenge: ByteArray?): KeyGenParameterSpec {
             val builder = KeyGenParameterSpec.Builder(alias, purposes)
-                .setDigests(KeyProperties.DIGEST_SHA256)
-                .setSignaturePaddings(KeyProperties.SIGNATURE_PADDING_RSA_PKCS1)
-                .setAlgorithmParameterSpec(RSAKeyGenParameterSpec(2048, RSAKeyGenParameterSpec.F4))
                 .setUserAuthenticationRequired(requireAuthentication)
 
-            if (enableDecryption) {
+            // ML-DSA hashes internally and takes its parameter set from the
+            // generator's algorithm name, so it has neither.
+            spec.digest?.let { builder.setDigests(it) }
+            spec.rsaKeySizeBits?.let {
+                builder.setSignaturePaddings(KeyProperties.SIGNATURE_PADDING_RSA_PKCS1)
+                    .setAlgorithmParameterSpec(RSAKeyGenParameterSpec(it, RSAKeyGenParameterSpec.F4))
+            }
+            spec.ecCurve?.let { builder.setAlgorithmParameterSpec(ECGenParameterSpec(it)) }
+
+            if (decrypts) {
                 builder.setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_RSA_OAEP)
                 tryPinOaepMgf1Digest(builder)
             }
@@ -229,43 +246,35 @@ class KeyManager(private val appContext: Context, private val fileIO: FileIOHelp
                 configurePerOperationAuth(builder, useDeviceCredentials)
                 configureInvalidation(builder, invalidateOnEnrollment)
             }
-            if (useStrongBox) tryEnableStrongBox(builder)
+            if (useStrongBox && spec.strongBoxEligible) tryEnableStrongBox(builder)
             applyAttestationChallenge(builder, challenge)
             return builder.build()
         }
 
         return generateKeyPairWithOptionalAttestation(
-            KeyProperties.KEY_ALGORITHM_RSA, alias, attestationChallenge, attestationMode, ::specFor
+            spec.keystoreAlgorithm, alias, attestationChallenge, attestationMode, ::specFor
         )
     }
 
-    fun generateEcKeyInKeyStore(
-        keyAlias: String?,
-        useDeviceCredentials: Boolean,
-        invalidateOnEnrollment: Boolean,
-        requireAuthentication: Boolean,
-        attestationChallenge: ByteArray? = null,
-        attestationMode: AttestationMode = AttestationMode.ENFORCE_ON_CHALLENGE
-    ): GeneratedKey {
-        val alias = Constants.biometricKeyAlias(keyAlias)
-
-        fun specFor(useStrongBox: Boolean, challenge: ByteArray?): KeyGenParameterSpec {
-            val builder = KeyGenParameterSpec.Builder(alias, KeyProperties.PURPOSE_SIGN)
-                .setDigests(KeyProperties.DIGEST_SHA256)
-                .setAlgorithmParameterSpec(ECGenParameterSpec("secp256r1"))
-                .setUserAuthenticationRequired(requireAuthentication)
-
-            if (requireAuthentication) {
-                configurePerOperationAuth(builder, useDeviceCredentials)
-                configureInvalidation(builder, invalidateOnEnrollment)
-            }
-            if (useStrongBox) tryEnableStrongBox(builder)
-            applyAttestationChallenge(builder, challenge)
-            return builder.build()
-        }
-
-        return generateKeyPairWithOptionalAttestation(
-            KeyProperties.KEY_ALGORITHM_EC, alias, attestationChallenge, attestationMode, ::specFor
+    /**
+     * Whether this device can generate a signing key of [type]. Only the
+     * ML-DSA types depend on the device; see [mlDsaSupported].
+     */
+    fun isSignatureTypeSupported(type: SignatureType): Boolean {
+        val spec = keyAlgorithmSpecFor(type)
+        val sdkInt = Build.VERSION.SDK_INT
+        if (sdkInt < spec.minSdk) return false
+        if (!spec.isMlDsa) return true
+        return mlDsaSupported(
+            sdkInt,
+            keystoreFeatureOk = appContext.packageManager.hasSystemFeature(
+                PackageManager.FEATURE_HARDWARE_KEYSTORE,
+                ML_DSA_KEYSTORE_FEATURE_VERSION
+            ),
+            providerHasGenerator = runCatching {
+                Security.getProvider(Constants.KEYSTORE_PROVIDER)
+                    ?.getService("KeyPairGenerator", spec.keystoreAlgorithm) != null
+            }.getOrDefault(false)
         )
     }
 
@@ -574,15 +583,8 @@ class KeyManager(private val appContext: Context, private val fileIO: FileIOHelp
         val alias = Constants.biometricKeyAlias(keyAlias)
         if (!keyStore.containsAlias(alias)) return null
         val entry = keyStore.getEntry(alias, null) as? KeyStore.PrivateKeyEntry ?: return null
-        val pub = entry.certificate.publicKey
-        return when (pub) {
-            is RSAPublicKey -> KeyMode.RSA
-            is ECPublicKey -> {
-                val wrappedExists = File(appContext.filesDir, Constants.ecWrappedFilename(keyAlias)).exists()
-                if (wrappedExists) KeyMode.HYBRID_EC else KeyMode.EC_SIGN_ONLY
-            }
-            else -> null
-        }
+        val wrappedExists = File(appContext.filesDir, Constants.ecWrappedFilename(keyAlias)).exists()
+        return keyModeFor(entry.certificate.publicKey.algorithm, wrappedExists)
     }
 
     private fun configurePerOperationAuth(
