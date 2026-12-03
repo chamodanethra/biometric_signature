@@ -172,6 +172,11 @@ enum UploadKind {
 
   /// `/recovery/finish`.
   recovery,
+
+  /// `/devices/rotate/finish` (a key upgrade). Its nonce is single use, so
+  /// it is never re-sent: the server is asked which key it accepts instead
+  /// (see `settleRotation`).
+  rotation,
 }
 
 /// A key that was created but whose registration upload did not complete.
@@ -205,7 +210,7 @@ class PendingUpload {
         replacing: json['replacing'] as String?,
       );
 
-  /// Registration or recovery.
+  /// Registration, recovery or rotation.
   final UploadKind kind;
 
   /// Alias of the created key.
@@ -229,7 +234,8 @@ class PendingUpload {
   /// The recovery code (memory only).
   final String? recoveryCode;
 
-  /// Alias of the local account this recovery replaces, if any.
+  /// Alias of the local account this recovery or rotation replaces, if
+  /// any. A rotation always has one, under a different alias than [alias].
   final String? replacing;
 
   /// JSON form, without [recoveryCode].

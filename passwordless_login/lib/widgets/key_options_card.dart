@@ -47,6 +47,7 @@ class KeyOptionsCard extends StatelessWidget {
                 : (v) => onChanged(KeyOptions(
                       allowDeviceCredentials: v,
                       invalidateOnEnrollment: options.invalidateOnEnrollment,
+                      signatureType: options.signatureType,
                     )),
             title: const Text('Allow device PIN / passcode'),
             subtitle: const Text(
@@ -65,6 +66,7 @@ class KeyOptionsCard extends StatelessWidget {
                 : (v) => onChanged(KeyOptions(
                       allowDeviceCredentials: options.allowDeviceCredentials,
                       invalidateOnEnrollment: v,
+                      signatureType: options.signatureType,
                     )),
             title: const Text('Invalidate when biometrics change'),
             subtitle: Text(

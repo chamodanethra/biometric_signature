@@ -1,4 +1,5 @@
 import 'package:biometric_signature/biometric_signature_platform_interface.dart';
+import 'package:examples_shared/crypto.dart';
 import 'package:examples_shared/server.dart';
 import 'package:examples_shared/testing.dart';
 import 'package:examples_shared/ui.dart';
@@ -7,6 +8,8 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:passwordless_login_example/app.dart';
 import 'package:passwordless_login_example/app_scope.dart';
 import 'package:passwordless_login_example/client/accounts.dart';
+import 'package:passwordless_login_example/client/auth_client.dart';
+import 'package:passwordless_login_example/client/outcome.dart';
 import 'package:passwordless_login_example/server/models.dart';
 import 'package:passwordless_login_example/server/policy.dart';
 
@@ -134,6 +137,85 @@ void main() {
         DeviceKeyStatus.superseded);
     await signIn(tester, 'alice');
     expect(find.text('ACCEPTED'), findsOneWidget);
+  });
+
+  testWidgets('upgrade key algorithm: the old key authorises an ML-DSA key',
+      (tester) async {
+    final services = await pumpApp(tester);
+    await register(tester, 'alice');
+    final before = services.accounts.accounts.single;
+    expect(fake.keyFor(before.alias)!.algorithm, 'EC');
+
+    await tapKey(tester, 'account-alice');
+    await tapKey(tester, 'upgrade-key');
+    // Offered: what the device creates, the server accepts and is not
+    // weaker than the current P-256 key. RSA-2048 is weaker.
+    expect(find.byKey(const Key('upgrade-to-rsa')), findsNothing);
+    expect(find.byKey(const Key('upgrade-to-ecdsaP384')), findsOneWidget);
+    expect(find.byKey(const Key('upgrade-to-mlDsa87')), findsOneWidget);
+    await tapKey(tester, 'upgrade-to-mlDsa65');
+    expect(find.text('Key upgraded'), findsOneWidget);
+    // The recovery code is unchanged, so none is shown.
+    expect(find.byKey(const Key('recovery-code')), findsNothing);
+    await tapKey(tester, 'report-done');
+
+    // A new alias holds the new key; the old key is gone on both sides.
+    final after = services.accounts.accounts.single;
+    expect(after.alias, isNot(before.alias));
+    expect(after.userId, before.userId);
+    expect(fake.keyFor(after.alias)!.algorithm, 'ML-DSA-65');
+    expect(fake.keyFor(before.alias), isNull);
+    expect(services.server.deviceKey(before.deviceKeyId)!.status,
+        DeviceKeyStatus.superseded);
+    expect(services.server.deviceKey(after.deviceKeyId)!.algorithm,
+        SignatureAlgorithm.mlDsa65);
+    expect(services.accounts.pending, isNull);
+
+    await signIn(tester, 'alice');
+    expect(find.text('ACCEPTED'), findsOneWidget);
+  });
+
+  testWidgets('a refused upgrade deletes the new key and keeps the old one',
+      (tester) async {
+    final services = await pumpApp(tester);
+    await register(tester, 'alice');
+    final account = services.accounts.accounts.single;
+
+    // The screen never offers a weaker key; the server refuses one anyway.
+    final outcome = await tester.runAsync(() => services.client
+        .upgradeKey(account: account, signatureType: SignatureType.rsa));
+    expect(outcome, isA<Rejected<Registration>>());
+    expect((outcome! as Rejected<Registration>).code, ServerErrors.downgrade);
+
+    expect(services.accounts.accounts.single.alias, account.alias);
+    expect(fake.aliases, [account.alias]);
+    expect(services.accounts.pending, isNull);
+    expect(services.server.deviceKey(account.deviceKeyId)!.status,
+        DeviceKeyStatus.active);
+  });
+
+  testWidgets('a device without ML-DSA is not offered it, nor sends anything',
+      (tester) async {
+    final services = await pumpApp(tester);
+    await register(tester, 'alice');
+    final account = services.accounts.accounts.single;
+    fake.mlDsaSupported = false;
+
+    final targets =
+        await tester.runAsync(() => services.client.upgradeTargets(account));
+    expect((targets! as Success<List<SignatureType>>).value, [
+      SignatureType.ecdsa,
+      SignatureType.rsa3072,
+      SignatureType.ecdsaP384,
+    ]);
+
+    final keysBefore = fake.calls.where((c) => c.method == 'createKeys').length;
+    final outcome = await tester.runAsync(() => services.client
+        .upgradeKey(account: account, signatureType: SignatureType.mlDsa65));
+    expect(outcome, isA<Blocked<Registration>>());
+    expect(fake.calls.where((c) => c.method == 'createKeys'),
+        hasLength(keysBefore));
+    expect(fake.aliases, [account.alias]);
   });
 
   testWidgets('several accounts on one device use separate keys',

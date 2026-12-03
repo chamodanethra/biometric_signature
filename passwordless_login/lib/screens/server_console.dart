@@ -254,6 +254,49 @@ class _PolicyTab extends StatelessWidget {
             const Text('Software keys are always rejected. Deselect TEE to '
                 'accept StrongBox keys only.'),
             const Divider(),
+            Text('Accepted signature algorithms',
+                style: Theme.of(context).textTheme.titleSmall),
+            const SizedBox(height: 8),
+            Wrap(spacing: 8, children: [
+              for (final algorithm in const ServerPolicy().allowedAlgorithms)
+                FilterChip(
+                  key: Key('policy-algorithm-${algorithm.name}'),
+                  label: Text(algorithm.label),
+                  selected: p.allowedAlgorithms.contains(algorithm),
+                  onSelected: (on) {
+                    final next = {...p.allowedAlgorithms};
+                    if (on) {
+                      next.add(algorithm);
+                    } else {
+                      next.remove(algorithm);
+                    }
+                    if (next.isNotEmpty) {
+                      update(p.copyWith(allowedAlgorithms: next));
+                    }
+                  },
+                ),
+            ]),
+            const SizedBox(height: 4),
+            const Text('Deselect one to retire it: new keys that use it are '
+                'rejected, and a device that still does is told to upgrade '
+                'its key at the next sign-in.'),
+            const SizedBox(height: 12),
+            Text('Minimum RSA key size',
+                style: Theme.of(context).textTheme.titleSmall),
+            const SizedBox(height: 8),
+            SegmentedButton<int>(
+              segments: const [
+                ButtonSegment(value: 2048, label: Text('2048 bits')),
+                ButtonSegment(value: 3072, label: Text('3072 bits')),
+              ],
+              selected: {p.minimumRsaBits},
+              emptySelectionAllowed: true,
+              onSelectionChanged: (s) {
+                if (s.isEmpty) return;
+                update(p.copyWith(minimumRsaBits: s.first));
+              },
+            ),
+            const Divider(),
             SwitchListTile(
               contentPadding: EdgeInsets.zero,
               value: p.expectedPackage != null,
