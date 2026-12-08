@@ -5,6 +5,7 @@ import 'package:biometric_signature/biometric_signature_platform_interface.dart'
 import 'package:pointycastle/api.dart' show SecureRandom;
 
 import '../crypto/ecies.dart';
+import '../crypto/hpke.dart';
 import '../crypto/ml_dsa.dart';
 import '../crypto/oaep.dart';
 import '../crypto/public_key.dart';
@@ -15,6 +16,9 @@ import '../encoding/pem.dart';
 import '../platform/device_platform.dart';
 import 'rsa_test_keys.dart';
 import 'synthetic_attestation.dart';
+
+/// The longest HPKE `info` value the plugin's `decrypt` accepts.
+const int _maxHpkeInfoBytes = 65535;
 
 /// Operations whose result can be scripted with
 /// [SoftwareBiometricPlatform.enqueueResult].
@@ -79,6 +83,7 @@ class FakeKey {
     this.rsaKey,
     this.mlDsaKey,
     this.decryptingKey,
+    this.xWingKey,
     this.attestationChain,
   });
 
@@ -105,8 +110,8 @@ class FakeKey {
   final bool invalidatedByEnrollment;
 
   /// Whether the signing key decrypts RSA-OAEP or ECIES payloads, itself or
-  /// through [decryptingKey]: when asked to at creation on Android, and
-  /// always for RSA and P-256 keys on iOS and macOS.
+  /// through [decryptingKey]: when asked to at creation on Android, always
+  /// for RSA and P-256 keys on iOS and macOS, and never beside an X-Wing key.
   final bool decryptsClassically;
 
   /// EC signing key (and Apple decryption key).
@@ -120,6 +125,10 @@ class FakeKey {
 
   /// Android hybrid-mode decryption key.
   final SoftwareEcKeyPair? decryptingKey;
+
+  /// X-Wing decryption key (`DecryptionAlgorithm.xWing`). An alias that has
+  /// one decrypts HPKE payloads for it and nothing else.
+  final SoftwareXWingKeyPair? xWingKey;
 
   /// Attestation chain returned at creation (Android only).
   final List<Uint8List>? attestationChain;
@@ -143,8 +152,11 @@ class FakeKey {
 
   /// The `decryptionAlgorithm` the plugin reports: what the alias decrypts
   /// with, or `null` if it can't decrypt.
-  DecryptionAlgorithm? get decryptionAlgorithm =>
-      decryptsClassically ? DecryptionAlgorithm.classical : null;
+  DecryptionAlgorithm? get decryptionAlgorithm => xWingKey != null
+      ? DecryptionAlgorithm.xWing
+      : decryptsClassically
+          ? DecryptionAlgorithm.classical
+          : null;
 }
 
 /// A software implementation of [BiometricSignaturePlatform] with real
@@ -175,6 +187,7 @@ class SoftwareBiometricPlatform extends BiometricSignaturePlatform {
     this.random,
     this.androidSecurityLevel = KeySecurityLevel.trustedEnvironment,
     this.mlDsaSupported = true,
+    this.xWingSupported = true,
   })  : availability = availability ??
             BiometricAvailability(
               canAuthenticate: true,
@@ -230,6 +243,11 @@ class SoftwareBiometricPlatform extends BiometricSignaturePlatform {
   /// keys: Android 17 with a KeyMint 5 TEE, or iOS 26 / macOS 26. Set it to
   /// `false` to mirror an older device.
   bool mlDsaSupported;
+
+  /// Whether the simulated Android, iOS or macOS device can create X-Wing
+  /// decryption keys. Set it to `false` to mirror an app built without the
+  /// plugin's native library, or a device where its self-test fails.
+  bool xWingSupported;
 
   /// The strength of the last `biometricAuthAvailable` check.
   BiometricStrength? lastBiometricStrength;
@@ -425,6 +443,7 @@ class SoftwareBiometricPlatform extends BiometricSignaturePlatform {
         DevicePlatform.macos =>
           switch (algorithm) {
             DecryptionAlgorithm.classical => true,
+            DecryptionAlgorithm.xWing => xWingSupported,
           },
         // Windows Hello keys only sign.
         DevicePlatform.windows || DevicePlatform.other => false,
@@ -526,6 +545,8 @@ class SoftwareBiometricPlatform extends BiometricSignaturePlatform {
       for (final algorithm in decryptionAlgorithms) {
         final works = supportsDecryptionAlgorithm(algorithm) &&
             switch (algorithm) {
+              // A second key, beside any signing key.
+              DecryptionAlgorithm.xWing => true,
               DecryptionAlgorithm.classical => _canDecrypt(candidate),
             };
         if (works) {
@@ -547,8 +568,9 @@ class SoftwareBiometricPlatform extends BiometricSignaturePlatform {
                   '(${decryptionAlgorithms.map((a) => a.name).join(', ')})');
     }
     final type = selectedType;
+    final xWing = selectedDecryption == DecryptionAlgorithm.xWing;
     // Whether the signing key decrypts, itself (RSA) or through a software
-    // ECIES key beside it (P-256 on Android).
+    // ECIES key beside it (P-256 on Android). Never with an X-Wing key.
     final enableDecryption =
         selectedDecryption == DecryptionAlgorithm.classical;
 
@@ -596,6 +618,8 @@ class SoftwareBiometricPlatform extends BiometricSignaturePlatform {
             enableDecryption
         ? SoftwareEcKeyPair.generate(random: random)
         : null;
+    final xWingKey =
+        xWing ? SoftwareXWingKeyPair.generate(random: random) : null;
     final signingSpki = (rsaKey?.spki ?? ecKey?.spki ?? mlDsaKey?.spki)!;
 
     List<Uint8List>? chain;
@@ -641,14 +665,17 @@ class SoftwareBiometricPlatform extends BiometricSignaturePlatform {
       invalidatedByEnrollment:
           config?.setInvalidatedByBiometricEnrollment ?? true,
       decryptsClassically:
-          (enableDecryption || platform.isApple) && _canDecrypt(type),
+          !xWing && (enableDecryption || platform.isApple) && _canDecrypt(type),
       ecKey: ecKey,
       rsaKey: rsaKey,
       mlDsaKey: mlDsaKey,
       decryptingKey: decryptingKey,
+      xWingKey: xWingKey,
       attestationChain: chain,
     );
     _keys[_k(keyAlias)] = key;
+    // Either way, a second key next to the signing key.
+    final secondSpki = xWingKey?.spki ?? decryptingKey?.spki;
 
     final prompted =
         platform == DevicePlatform.windows || config?.enforceBiometric == true;
@@ -657,11 +684,10 @@ class SoftwareBiometricPlatform extends BiometricSignaturePlatform {
       publicKeyBytes: _publicKeyBytes(key),
       code: BiometricError.success,
       keyType: key.keyType,
-      decryptingPublicKey: decryptingKey == null
-          ? null
-          : _formatKey(decryptingKey.spki, keyFormat),
+      decryptingPublicKey:
+          secondSpki == null ? null : _formatKey(secondSpki, keyFormat),
       decryptionAlgorithm: key.decryptionAlgorithm,
-      isHybridMode: decryptingKey != null,
+      isHybridMode: secondSpki != null,
       authenticationType: prompted ? _authTypeFor(key) : null,
       attestationCertificateChain: chain,
       attestationErrorCode: attestationFailure?.$1,
@@ -770,6 +796,53 @@ class SoftwareBiometricPlatform extends BiometricSignaturePlatform {
       'config': config,
       'promptMessage': promptMessage,
     }));
+    return _decrypt(keyAlias, asText: true, info: config?.info,
+        decodePayload: () {
+      if (payload.trim().isEmpty) return (null, 'Payload is required');
+      // Like the plugin, decode before touching the key, so malformed input,
+      // or input that decodes to nothing, is invalidInput before any prompt.
+      try {
+        final data = payloadFormat == PayloadFormat.hex
+            ? fromHex(payload)
+            : _decodeBase64(payload);
+        return data.isEmpty ? (null, 'Invalid payload') : (data, null);
+      } on FormatException {
+        return (null, 'Invalid payload');
+      }
+    });
+  }
+
+  @override
+  Future<DecryptResult> decryptBytes(
+    Uint8List payload,
+    String? keyAlias,
+    DecryptConfig? config,
+    String? promptMessage,
+  ) async {
+    calls.add(FakeCall('decryptBytes', keyAlias: keyAlias, arguments: {
+      'payload': payload,
+      'config': config,
+      'promptMessage': promptMessage,
+    }));
+    return _decrypt(
+      keyAlias,
+      asText: false,
+      info: config?.info,
+      decodePayload: () => payload.isEmpty
+          ? (null, 'Payload is required')
+          : (Uint8List.fromList(payload), null),
+    );
+  }
+
+  /// What `decrypt` and `decryptBytes` share. [decodePayload] returns the
+  /// ciphertext, or why the payload is invalid; [asText] says whether the
+  /// plaintext is returned as text (and must then be UTF-8) or as bytes.
+  Future<DecryptResult> _decrypt(
+    String? keyAlias, {
+    required bool asText,
+    required Uint8List? info,
+    required (Uint8List?, String?) Function() decodePayload,
+  }) async {
     await _delay();
     DecryptResult error(BiometricError code, String message) =>
         DecryptResult(code: code, error: message);
@@ -783,25 +856,61 @@ class SoftwareBiometricPlatform extends BiometricSignaturePlatform {
     if (scripted != null) {
       return error(scripted.$1, scripted.$2 ?? 'Scripted ${scripted.$1.name}');
     }
-    if (payload.trim().isEmpty) {
-      return error(BiometricError.invalidInput, 'Payload is required');
+    final (data, problem) = decodePayload();
+    if (data == null) {
+      return error(BiometricError.invalidInput, problem ?? 'Invalid payload');
     }
-    // Like the plugin, decode before touching the key, so malformed input, or
-    // input that decodes to nothing, is invalidInput before any prompt.
-    final Uint8List data;
-    try {
-      data = payloadFormat == PayloadFormat.hex
-          ? fromHex(payload)
-          : _decodeBase64(payload);
-    } on FormatException {
-      return error(BiometricError.invalidInput, 'Invalid payload');
-    }
-    if (data.isEmpty) {
-      return error(BiometricError.invalidInput, 'Invalid payload');
+    if (info != null && info.length > _maxHpkeInfoBytes) {
+      return error(BiometricError.invalidInput,
+          'info must be at most $_maxHpkeInfoBytes bytes');
     }
     final key = _keys[_k(keyAlias)];
     if (key == null) {
       return error(BiometricError.keyNotFound, 'Keys not found');
+    }
+    // An X-Wing key is the alias's decryption key, whatever signs for it,
+    // and its only one.
+    final xWingKey = key.xWingKey;
+    if (xWingKey != null) {
+      // Like the plugin: too short to be an HPKE payload is settled before
+      // the prompt, a payload that doesn't open after it. Both are the
+      // caller's input, not the key's fault.
+      if (data.length < HpkeXWing.minimumPayloadLength) {
+        return error(
+            BiometricError.invalidInput,
+            'Invalid X-Wing payload: too short (${data.length} bytes, at '
+            'least ${HpkeXWing.minimumPayloadLength})');
+      }
+      if (key.invalidated) {
+        return error(BiometricError.keyInvalidated,
+            'Biometric key has been invalidated');
+      }
+      final Uint8List opened;
+      try {
+        opened = xWingKey.open(data, info: info);
+      } on HpkeOpenException catch (e) {
+        return error(BiometricError.invalidInput, e.message);
+      }
+      if (!asText) {
+        return DecryptResult(
+          decryptedBytes: opened,
+          code: BiometricError.success,
+          authenticationType: _authTypeFor(key),
+        );
+      }
+      // HPKE plaintexts are bytes; `decrypt` returns text.
+      final String text;
+      try {
+        text = utf8.decode(opened);
+      } on FormatException {
+        return error(BiometricError.invalidInput,
+            'The decrypted data is not valid UTF-8 text: use decryptBytes');
+      }
+      return DecryptResult(
+        decryptedData: text,
+        code: BiometricError.success,
+        authenticationType: _authTypeFor(key),
+      );
     }
     if (key.isMlDsa) {
       return error(BiometricError.notSupported, 'ML-DSA keys can only sign');
@@ -809,6 +918,11 @@ class SoftwareBiometricPlatform extends BiometricSignaturePlatform {
     if (key.invalidated) {
       return error(
           BiometricError.keyInvalidated, 'Biometric key has been invalidated');
+    }
+    // `info` is an HPKE input: RSA-OAEP and ECIES have nothing to bind it to.
+    if (info != null && info.isNotEmpty) {
+      return error(BiometricError.invalidInput,
+          'info is only supported for X-Wing keys');
     }
     // Also like the plugin: after the key checks but before the prompt, reject
     // input too short to be ECIES (65-byte ephemeral key + 16-byte tag).
@@ -848,6 +962,13 @@ class SoftwareBiometricPlatform extends BiometricSignaturePlatform {
       }
     } catch (e) {
       return error(BiometricError.unknown, 'Decryption Error: $e');
+    }
+    if (!asText) {
+      return DecryptResult(
+        decryptedBytes: plain,
+        code: BiometricError.success,
+        authenticationType: _authTypeFor(key),
+      );
     }
     final String text;
     try {
@@ -898,7 +1019,7 @@ class SoftwareBiometricPlatform extends BiometricSignaturePlatform {
     }));
     final key = _keys[_k(keyAlias)];
     if (key == null) return KeyInfo(exists: false);
-    final dk = key.decryptingKey;
+    final secondSpki = key.xWingKey?.spki ?? key.decryptingKey?.spki;
     // The effective policy each platform reports: Windows always
     // authenticates and reports nothing more, and on iOS/macOS a key that
     // accepts the passcode is never invalidated by enrollment changes.
@@ -908,9 +1029,10 @@ class SoftwareBiometricPlatform extends BiometricSignaturePlatform {
       exists: true,
       isValid: checkValidity ? !key.invalidated : null,
       keyType: key.keyType,
-      isHybridMode: dk != null,
+      isHybridMode: secondSpki != null,
       publicKey: _formatKey(key.signingSpki, keyFormat),
-      decryptingPublicKey: dk == null ? null : _formatKey(dk.spki, keyFormat),
+      decryptingPublicKey:
+          secondSpki == null ? null : _formatKey(secondSpki, keyFormat),
       decryptionAlgorithm: key.decryptionAlgorithm,
       attestationCertificateChain: key.attestationChain,
       securityLevel: _securityLevelFor(key),

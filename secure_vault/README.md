@@ -2,14 +2,19 @@
 
 An example app for [`biometric_signature`](../README.md): secrets are sealed to
 a hardware-backed key, and the only way to read one is the plugin's `decrypt()`
-behind a biometric prompt.
+(or `decryptBytes()`) behind a biometric prompt.
 
 - A **provisioning server** seals secrets (a Wi-Fi password, an API token,
   recovery codes) to the device's vault key. The device stores **ciphertext
   only**.
-- **Reveal** calls `decrypt()`. The private key never leaves the TEE, StrongBox
-  or Secure Enclave. The plaintext appears for 30 seconds and lives only in
-  Dart memory.
+- **Reveal** calls `decrypt()`. A hardware key (Android RSA, Apple P-256) never
+  leaves the TEE, StrongBox or Secure Enclave; a software key (Android hybrid
+  EC, Apple RSA, X-Wing) is released by it for that one operation. The
+  plaintext appears for 30 seconds and lives only in Dart memory.
+- **Post-quantum option**: the vault key can be an X-Wing key (ML-KEM-768 +
+  X25519). Items are then sealed with standard HPKE and stay confidential even
+  if a quantum computer later breaks RSA and elliptic curves. An existing vault
+  can be moved to one.
 - **Add note** seals a note to the vault's own public key with **no prompt**:
   the vault is write-only until you authenticate.
 - **Enrolling a new fingerprint or face invalidates the key.** Everything
@@ -54,7 +59,11 @@ Items up to 190 bytes are sealed directly. Longer ones use an envelope: the
 text is encrypted with AES-256-GCM under a random data key, and only that data
 key is sealed to the vault key. `decrypt()` returns the data key and the app
 opens the content in Dart. 190 bytes is the RSA-2048 OAEP limit; the app uses
-the same rule for every scheme.
+the same rule for both classical schemes.
+
+An X-Wing vault needs neither: HPKE is itself a KEM plus AES-256-GCM, so every
+item is one payload of any length, opened with `decryptBytes()`, and no data
+key ever reaches Dart.
 
 ## Encryption scheme per platform
 
@@ -67,27 +76,70 @@ registration (`EncryptionTarget.resolve` in `examples_shared`).
 | Android | **RSA-OAEP** | Hardware RSA-2048 keystore key with the decrypt purpose | `publicKey` | RSA-OAEP, SHA-256, MGF1-SHA-1 |
 | iOS, macOS | **EC** (default) | One Secure Enclave P-256 key that signs and decrypts | `publicKey` | ECIES, Apple variant (`eciesEncryptionStandardX963SHA256AESGCM`) |
 | iOS, macOS | **RSA-OAEP** | An RSA-2048 key, stored wrapped by a Secure Enclave key; it signs and decrypts (`isHybridMode: false`) | `publicKey` | RSA-OAEP, SHA-256, MGF1-SHA-256 |
+| Android, iOS, macOS | **X-Wing (post-quantum)** | `decryptionAlgorithms: [xWing]`: a P-256 signing key, plus an X-Wing decryption key (`isHybridMode: true`, `decryptionAlgorithm: xWing`). A software key whose seed secure hardware releases only after authentication | `decryptingPublicKey` | HPKE: X-Wing, HKDF-SHA256, AES-256-GCM, with the info `secure-vault/item/v1` |
 | Windows | — | None: Windows Hello keys only sign, so `createKeys` returns `notSupported` for a key that decrypts | — | None: `decrypt()` returns `notAvailable` |
 
 The vault asks for the key with one entry in each list: `keyTypes` is
-`[ecdsaP256]` or `[rsa2048]`, and `decryptionAlgorithms` is `[classical]`.
-The user chose a key type, so nothing else may be created in its place. (An
-app that just wants the best key a device has would list several key types,
-in order of preference, and read what it got from `keyType`.)
+`[ecdsaP256]` or `[rsa2048]`, and `decryptionAlgorithms` is `[classical]` or
+`[xWing]`. The user chose a key type, so nothing else may be created in its
+place. (An app that just wants the best key a device has would list several of
+each, in order of preference, and read what it got from `keyType` and
+`decryptionAlgorithm`.)
 
 `[classical]` changes what is created only on Android, where a key doesn't
 decrypt unless it is created to: an EC key becomes a hybrid key and an RSA key
 gets the decrypt purpose. iOS and macOS RSA and P-256 keys always decrypt.
 
-Only these two choices exist because a vault key has to decrypt. The plugin's
-`ecdsaP384`, `mlDsa65` and `mlDsa87` types only sign: `createKeys` passes over
-them when `classical` is asked for, and `decrypt()` returns `notSupported` for
-an ML-DSA key. (`rsa3072` decrypts exactly like `rsa2048`; the vault keeps
-RSA-2048 so the 190-byte OAEP limit below holds.)
+A vault key has to decrypt. The plugin's `ecdsaP384`, `mlDsa65` and `mlDsa87`
+types only sign on their own: `createKeys` passes over them when `classical`
+is asked for, and `decrypt()` returns `notSupported` for an ML-DSA key. Any of
+them could have an X-Wing key beside it, though; the vault pairs X-Wing with
+P-256 because every device has that. (`rsa3072` decrypts exactly like
+`rsa2048`; the vault keeps RSA-2048 so the 190-byte OAEP limit below holds.)
+
+The X-Wing choice is offered only where `supportedDecryptionAlgorithms()`
+includes `DecryptionAlgorithm.xWing`. Where it doesn't, `createKeys` with
+`[xWing]` returns `notSupported` rather than a classical key.
 
 Prompts at setup: Android hybrid EC shows one prompt during `createKeys`, to
 wrap the decryption key. Android RSA and Apple keys are created without a
-prompt. Every reveal prompts.
+prompt. An X-Wing key is created without one too, then the app shows one to
+sign the key binding (see below). Every reveal prompts.
+
+### The X-Wing key binding
+
+An X-Wing key is a second key, reported next to the signing key. Nothing ties
+the two together on the wire, so whoever can alter a registration could swap
+in a decryption key of their own. The app therefore has the signing key sign a
+statement naming both keys and the device (`lib/models/key_binding.dart`), and
+the server registers an X-Wing key only if that signature verifies:
+
+```json
+{"decryptionKey":"<sha256 of the X-Wing SPKI>","deviceId":"…","signingKey":"<sha256 of the signing SPKI>","type":"secure-vault/key-binding","v":1}
+```
+
+This moves the question to the signing key. In this demo that key arrives in
+the same unauthenticated request, so the binding shows the mechanism; it adds
+security once the server has its own reason to trust the signing key (an
+attested key, or one bound to an account). A real server would also put its
+own challenge in the statement.
+
+The server also **never goes back**: once a device has registered an X-Wing
+key, a classical key for it is refused (`downgrade_refused`).
+
+### Moving a vault to X-Wing
+
+Key status → **Move to a post-quantum key** deletes the vault key, creates an
+X-Wing one and registers it; the server seals its secrets again with HPKE.
+There is no conversion, and nothing sealed to the old key can be carried over
+without opening it first:
+
+- Notes and shared items that exist only on the device become unreadable for
+  good, exactly as after any re-provisioning. Reveal and save what you need
+  first.
+- Whatever was already delivered under the old key stays exposed to anyone who
+  recorded it. A real deployment rotates those secrets at their source; sealing
+  the same value again protects only the new copy.
 
 On Windows, setup shows a banner instead of a create button, because there is
 nothing to reveal. You can still use **Seal a secret for another vault**.
@@ -97,12 +149,15 @@ nothing to reveal. You can still use **Seal a secret for another vault**.
 | API / option | Where | Why |
 |---|---|---|
 | `biometricAuthAvailable()`, `isDeviceLockSet()` | Setup preflight | Shows `passcodeNotSet` / `notEnrolled` guidance before key creation |
-| `createKeys(keyAlias: 'vault', ...)` with `CreateKeysConfig(keyTypes: [ecdsaP256] \| [rsa2048], decryptionAlgorithms: [classical], setInvalidatedByBiometricEnrollment: true, useDeviceCredentials, failIfExists: true, promptSubtitle, promptDescription, cancelButtonText)` | Setup, re-provision | The vault key. `failIfExists` never silently overwrites a key that survived a reinstall |
+| `supportedDecryptionAlgorithms({DecryptionAlgorithm.xWing})` | Setup preflight, key status | Whether to offer the X-Wing key |
+| `createKeys(keyAlias: 'vault', ...)` with `CreateKeysConfig(keyTypes: [ecdsaP256] \| [rsa2048], decryptionAlgorithms: [classical] \| [xWing], setInvalidatedByBiometricEnrollment: true, useDeviceCredentials, failIfExists: true, promptSubtitle, promptDescription, cancelButtonText)` | Setup, re-provision | The vault key. `failIfExists` never silently overwrites a key that survived a reinstall |
 | `KeyCreationResult.publicKey`, `decryptingPublicKey`, `keyType`, `decryptionAlgorithm`, `isHybridMode` | Registration | The server resolves the scheme from these |
+| `createSignature(payload, keyAlias: 'vault', ...)` | Registration of an X-Wing key | Signs the key binding |
 | `getKeyInfo(keyAlias: 'vault', checkValidity: true)` (via `probeKey`) | Launch, key status, after an unexpected `decrypt` failure, "register the existing key" | Tells an invalidated or missing key from a damaged ciphertext |
 | `getKeyInfo(keyFormat: KeyFormat.pem)` | Share → My address | The address carries the PEM public key |
 | `biometricKeyExists(checkValidity: true)` | Key status | |
 | `decrypt(payload, payloadFormat: base64 \| hex, keyAlias: 'vault', promptMessage, config: DecryptConfig(promptSubtitle, promptDescription, cancelButtonText, allowDeviceCredentials))` | Reveal | The cryptographic gate. The item ciphertext has a base64 / hex toggle |
+| `decryptBytes(payload, keyAlias: 'vault', promptMessage, config: DecryptConfig(info, ...))` | Reveal, X-Wing vault | The same gate for HPKE payloads: bytes in, bytes out, bound to the vault's `info` |
 | `DecryptResult.authenticationType` | Reveal | Biometric or PIN / passcode. Reported by Android, inferred on Apple |
 | `simplePrompt(promptMessage, config: SimplePromptConfig(...))` | "Hide titles until unlocked" | A UI gate, shown next to Reveal for contrast |
 | `deleteKeys(keyAlias: 'vault')` | Re-provision, replace an existing key | |
@@ -110,8 +165,9 @@ nothing to reveal. You can still use **Seal a secret for another vault**.
 
 Error codes handled: `keyInvalidated` (crypto-shredding), `keyNotFound` (key
 lost), `keyAlreadyExists` (register or replace), `passcodeNotSet`,
-`notEnrolled`, `notAvailable` (Windows), `userCanceled`, and `unknown` and
-`invalidInput` (both with a key health check). Every other code gets the shared `guidanceFor` message.
+`notEnrolled`, `notAvailable` (Windows), `notSupported` (no X-Wing here),
+`userCanceled`, and `unknown` and `invalidInput` (both with a key health
+check). Every other code gets the shared `guidanceFor` message.
 
 Prompt texts: `promptSubtitle`, `promptDescription`, `cancelButtonText` and
 `allowDeviceCredentials` apply on Android only. iOS and macOS show only
@@ -159,7 +215,13 @@ fingerprint works, with a software-backed keystore.
    **Create vault key**. The key now exists on the device but the server never
    heard of it; **Retry registration** re-reads it with `getKeyInfo`, with no
    new key and no prompt.
-10. **Reset demo** when done (`deleteAllKeys()` and both stores cleared).
+10. Key status → **Move to a post-quantum key** (where X-Wing is supported).
+    Read what the dialog says is lost, confirm, and approve the prompt that
+    signs the key binding. The vault card now says *HPKE (X-Wing)*; open
+    **Account recovery codes** again: one HPKE payload, no envelope. From here
+    the app only ever asks for another X-Wing key; the server's refusal of a
+    classical one is exercised by `test/xwing_test.dart`.
+11. **Reset demo** when done (`deleteAllKeys()` and both stores cleared).
 
 ## What this does and does not protect
 
@@ -171,6 +233,13 @@ fingerprint works, with a software-backed keystore.
   make it selectable (so it does not end up on the clipboard), and hides it
   after 30 seconds or when the app leaves the foreground.
 - **Envelopes put the data key in Dart memory** for a moment, the same way.
+  HPKE items don't: the plugin derives and uses their key natively.
+- **An X-Wing key is a software key.** No secure hardware holds one today. Its
+  seed is encrypted at rest under a hardware-held key and released only after
+  the biometric check, but while an item is being opened it is in the app's
+  process, where a Secure Enclave or StrongBox key never is. What it adds is
+  that a ciphertext recorded today can't be opened later by breaking RSA or
+  P-256.
 - **Notes are write-only without authentication.** Anyone who can run the app
   can add a note; nobody can read one without the key and the prompt.
 - **A new fingerprint or face permanently locks device-only items**, with
@@ -198,8 +267,10 @@ fingerprint works, with a software-backed keystore.
   attacker who controls the connection.
 - **Android key attestation.** Pass an `attestationChallenge` and verify the
   chain before sealing anything. In hybrid EC mode only the hardware *signing*
-  key is attested; the software decryption key cannot be. In RSA mode the
-  attested RSA key is the one that decrypts. Apple platforms have no per-key
+  key is attested; the software decryption key cannot be. The same holds for an
+  X-Wing key, which is why the attested signing key should sign for it (the
+  key binding above, with a server challenge in it). In RSA mode the attested
+  RSA key is the one that decrypts. Apple platforms have no per-key
   attestation.
 - **TLS**, rate limits and access control on every endpoint.
 - **Secret storage in a KMS or HSM**, with an audit trail of every seal. This
@@ -216,9 +287,17 @@ This is for a backend that seals to a device. The Dart reference is in
 `eciesEncrypt`, `rsaOaepEncrypt` and `sealEnvelope`.
 
 `decrypt()` returns the plaintext as **UTF-8 text**, so only encrypt UTF-8.
-Base64 binary data (such as a data key) first. Send the ciphertext as base64
+Base64 binary data (such as a data key) first, or use `decryptBytes()`, which
+takes and returns bytes. Send the ciphertext as base64
 (`payloadFormat: base64`) or hex (`payloadFormat: hex`). Every `publicKey`
 string the plugin returns is SubjectPublicKeyInfo DER, in base64, PEM or hex.
+
+**HPKE to an X-Wing key** is the same on every platform: RFC 9180 base mode,
+KEM X-Wing (`0x647a`), HKDF-SHA256, AES-256-GCM, no AAD, and this app's info
+`secure-vault/item/v1`. The payload is the 1120-byte encapsulated key followed
+by the ciphertext and its 16-byte tag, sealed to `decryptingPublicKey` (whose
+last 1216 bytes are the raw key). The plugin's README shows how to seal one
+from Go, Swift and Java; the Dart reference here is `HpkeXWing.seal`.
 
 **ECIES wire format (both variants):** `ephemeral public key (65 bytes, 04‖X‖Y)
 ‖ AES-GCM ciphertext ‖ 16-byte tag`. Z is the x-coordinate of
@@ -283,7 +362,9 @@ base64-decodes the returned text and opens `ciphertext` with it.
 ```
 
 A sender re-derives the scheme from `platform`, `isHybridMode` and
-`publicKeyPem`, and rejects the address if `scheme` disagrees.
+`publicKeyPem`, and rejects the address if `scheme` disagrees. For an X-Wing
+vault, `isHybridMode` is `true`, `publicKeyPem` is the X-Wing key and `scheme`
+is `{ "type": "hpkeXWing", "info": "<base64>", "publicKeySpki": "<base64>" }`.
 
 ## Code map
 
@@ -292,11 +373,11 @@ A sender re-derives the scheme from `platform`, `isHybridMode` and
 | `lib/server/provisioning_server.dart` | `/vault/register` (resolves the scheme) and `/vault/sync` (seals the secrets); audit log |
 | `lib/server/in_transit_tamper.dart` | Simulated attacker that flips a bit in a delivered item |
 | `lib/client/vault_key_manager.dart` | Preflight, `createKeys`, `getKeyInfo`, `probeKey`, `deleteKeys` for alias `vault` |
-| `lib/client/reveal_service.dart` | `decrypt()` + envelope opening; classifies failures |
+| `lib/client/reveal_service.dart` | `decrypt()` + envelope opening, or `decryptBytes()` for HPKE items; classifies failures |
 | `lib/client/sharing.dart` | Vault address, seal for a recipient, import |
 | `lib/client/vault_repository.dart` | Device storage (`client.` prefix) |
 | `lib/client/vault_controller.dart` | Use cases: provision, reconcile, reveal, re-provision, reset |
-| `lib/models/` | `SealedItem` (the stored and shared item format), `VaultKeyRecord` |
+| `lib/models/` | `SealedItem` (the stored and shared item format), `VaultKeyRecord`, the X-Wing key-binding statement |
 | `lib/screens/` | setup, vault, item, add note, share, key status, server console |
 
 ## Tests
@@ -311,6 +392,10 @@ plugin with real cryptography. They cover:
 - each scheme: Android hybrid ECIES, Android RSA-OAEP (MGF1-SHA-1), Apple ECIES
   and Apple RSA-OAEP (MGF1-SHA-256), through the real `decrypt()` API with base64
   and hex payloads;
+- an X-Wing vault on Android, iOS and macOS: HPKE items of any length through
+  `decryptBytes()`, the key binding (missing, replayed, forged, and a swapped
+  decryption key), the server's refusal to go back to a classical key, moving
+  a classical vault over, and a device that can't create one;
 - envelopes and prompt-free notes;
 - Windows (no vault key is created: `createKeys` returns `notSupported`, and
   `decrypt()` `notAvailable`);

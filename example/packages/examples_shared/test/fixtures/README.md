@@ -82,3 +82,30 @@ All keys are throwaway test data.
   plugin's iOS and macOS ML-DSA keys produce. The keys can't leave that
   device and its signatures are randomized, so the file can't be regenerated;
   `test/signature_verifier_test.dart` only verifies with it.
+
+## `xwing/`
+
+X-Wing (ML-KEM-768 + X25519) and HPKE vectors for `test/x_wing_test.dart`,
+`test/hpke_test.dart` and the plugin's own tests: what a key created with
+`DecryptionAlgorithm.xWing` decrypts.
+
+- `hpke_pq_vectors.json` — the two X-Wing entries (KEM `0x647a`) of the
+  draft-ietf-hpke-pq test vectors, unmodified, copied from Go 1.26.5
+  (`src/crypto/hpke/testdata/hpke-pq.json`; the Go distribution is
+  BSD-licensed, and the vectors come from
+  [hpkewg/hpke-pq](https://github.com/hpkewg/hpke-pq)). They cover deriving a
+  key pair from a seed, encapsulating with given randomness, decapsulating,
+  and HPKE's key schedule with HKDF-SHA256. Their AEAD is ChaCha20-Poly1305,
+  which the plugin doesn't use.
+- `go_vectors.json`, `apple_vectors.json`, `bouncy_castle_vectors.json` —
+  payloads sealed for the suite the plugin does use (X-Wing, HKDF-SHA256,
+  AES-256-GCM, base mode, payload = encapsulated key ‖ ciphertext), by
+  `tool/gen_xwing_vectors.go` (Go `crypto/hpke`),
+  `tool/gen_apple_xwing_vectors.swift` (CryptoKit) and
+  `tool/XWingVectors.java` (Bouncy Castle). All three use the same two seeds,
+  which are test data only, and record the KEM shared secret of every
+  payload. Encapsulation is randomized, so regenerating a file changes its
+  payloads.
+
+`tool/cross_check_xwing.dart` runs the three generators' `open` modes against
+payloads sealed in Dart and against each other's fixtures.

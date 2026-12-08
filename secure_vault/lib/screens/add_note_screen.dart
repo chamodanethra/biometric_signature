@@ -1,5 +1,6 @@
 import 'dart:convert';
 
+import 'package:examples_shared/crypto.dart' show HpkeXWingScheme;
 import 'package:examples_shared/ui.dart';
 import 'package:flutter/material.dart';
 
@@ -52,6 +53,7 @@ class _AddNoteScreenState extends State<AddNoteScreen> {
     final controller = AppScope.of(context);
     final scheme = controller.record?.scheme;
     final bytes = utf8.encode(_body.text).length;
+    final hpke = scheme is HpkeXWingScheme;
     final direct = bytes <= directSealLimit;
     return Scaffold(
       appBar: AppBar(title: const Text('Add a note')),
@@ -83,15 +85,21 @@ class _AddNoteScreenState extends State<AddNoteScreen> {
         ),
         CheckRow(
           kind: StatusKind.info,
-          title: direct
-              ? '$bytes bytes → sealed directly'
-              : '$bytes bytes → envelope',
-          detail: direct
-              ? 'Fits in one ${scheme?.label ?? ''} ciphertext (up to '
-                  '$directSealLimit bytes, the RSA-2048 OAEP limit).'
-              : 'Longer than $directSealLimit bytes: the text is encrypted '
-                  'with AES-256-GCM under a random data key, and only the '
-                  'data key is sealed to the vault key.',
+          title: hpke
+              ? '$bytes bytes → one HPKE payload'
+              : direct
+                  ? '$bytes bytes → sealed directly'
+                  : '$bytes bytes → envelope',
+          detail: hpke
+              ? 'HPKE to the X-Wing key takes any length: it encapsulates a '
+                  'fresh key and encrypts the text with AES-256-GCM in one '
+                  'step, so there is no size limit to work around.'
+              : direct
+                  ? 'Fits in one ${scheme?.label ?? ''} ciphertext (up to '
+                      '$directSealLimit bytes, the RSA-2048 OAEP limit).'
+                  : 'Longer than $directSealLimit bytes: the text is '
+                      'encrypted with AES-256-GCM under a random data key, '
+                      'and only the data key is sealed to the vault key.',
         ),
         const Caption('This note exists only on this device. If the vault key '
             'is ever invalidated, it is gone for good.'),

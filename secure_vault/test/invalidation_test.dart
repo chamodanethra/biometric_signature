@@ -18,6 +18,8 @@ void main() {
     (DevicePlatform.android, VaultKeyChoice.rsa),
     (DevicePlatform.ios, VaultKeyChoice.ec),
     (DevicePlatform.ios, VaultKeyChoice.rsa),
+    (DevicePlatform.android, VaultKeyChoice.xWing),
+    (DevicePlatform.ios, VaultKeyChoice.xWing),
   ]) {
     test(
         '${platform.label} ${choice.name}: new biometric enrollment shreds '

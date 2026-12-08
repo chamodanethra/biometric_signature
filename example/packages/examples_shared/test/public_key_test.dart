@@ -170,6 +170,82 @@ void main() {
     });
   });
 
+  group('X-Wing keys', () {
+    final seed = Uint8List.fromList(List<int>.generate(32, (i) => 255 - i));
+    final pair = SoftwareXWingKeyPair.fromSeed(seed);
+
+    test('parse from every plugin format', () {
+      expect(pair.spki, hasLength(1240));
+      for (final encoded in [
+        base64.encode(pair.spki),
+        spkiToPem(pair.spki),
+        toHex(pair.spki),
+      ]) {
+        final key = ParsedPublicKey.parse(encoded);
+        expect(key, isA<XWingPublicKeyInfo>());
+        key as XWingPublicKeyInfo;
+        expect(key.rawKey, hasLength(1216));
+        expect(key.algorithm, 'X-Wing');
+        expect(key.keySizeBits, 9728);
+        expect(key.description, 'X-Wing');
+        expect(key.sameKeyAs(pair.publicKey), isTrue);
+      }
+    });
+
+    test('the SPKI is the fixed 24-byte prefix, then the raw key', () {
+      // The prefix the plugin's native code prepends on each platform, and
+      // the encoding Bouncy Castle gives an X-Wing key.
+      const prefix = '308204d4300d060b2b0601040183e62d81c87a038204c100';
+      final vectors = fixtureJson('xwing/bouncy_castle_vectors.json');
+      for (final c in (vectors['cases'] as List).cast<Map<String, dynamic>>()) {
+        final raw = fromHex(c['publicKey'] as String);
+        final key = XWingPublicKeyInfo.fromRawKey(raw);
+        expect(toHex(key.spki), prefix + toHex(raw));
+        expect(key.rawKey, raw);
+      }
+    });
+
+    test('different keys are not the same key, nor any other type', () {
+      final other = SoftwareXWingKeyPair.fromSeed(Uint8List(32)).publicKey;
+      expect(pair.publicKey.sameKeyAs(other), isFalse);
+      expect(pair.publicKey.sameKeyAs(SoftwareEcKeyPair.generate().publicKey),
+          isFalse);
+    });
+
+    test('a wrong length, parameters or an invalid ML-KEM key is malformed',
+        () {
+      final raw = pair.publicKey.rawKey;
+      Uint8List spkiOf(List<int> key, {bool withNull = false}) =>
+          DerEncoder.sequence([
+            DerEncoder.sequence([
+              DerEncoder.oid(KeyOids.xWing),
+              if (withNull) DerEncoder.nullValue(),
+            ]),
+            DerEncoder.bitString(key),
+          ]);
+      expect(ParsedPublicKey.fromSpki(spkiOf(raw)), isA<XWingPublicKeyInfo>());
+      expect(() => ParsedPublicKey.fromSpki(spkiOf(raw.sublist(1))),
+          throwsFormatException);
+      expect(() => ParsedPublicKey.fromSpki(spkiOf([...raw, 0])),
+          throwsFormatException);
+      expect(() => ParsedPublicKey.fromSpki(spkiOf(raw, withNull: true)),
+          throwsFormatException);
+      // The first ML-KEM coefficient set to 4095, which is not below q.
+      final unreduced = Uint8List.fromList(raw)
+        ..[0] = 0xff
+        ..[1] |= 0x0f;
+      expect(() => ParsedPublicKey.fromSpki(spkiOf(unreduced)),
+          throwsFormatException);
+    });
+
+    test('an X-Wing key signs nothing', () {
+      expect(SignatureAlgorithm.defaultFor(pair.publicKey), isNull);
+      final outcome = verifySignatureWithKey(pair.publicKey,
+          message: [1, 2, 3], signature: [4, 5, 6]);
+      expect(outcome.isValid, isFalse);
+    });
+  });
+
   test('unknown algorithms become UnsupportedPublicKey', () {
     final ed25519 = DerEncoder.sequence([
       DerEncoder.sequence([DerEncoder.oid('1.3.101.112')]),

@@ -16,6 +16,7 @@ void main() {
   for (final (platform, choice) in [
     (DevicePlatform.android, VaultKeyChoice.ec),
     (DevicePlatform.ios, VaultKeyChoice.rsa),
+    (DevicePlatform.ios, VaultKeyChoice.xWing),
   ]) {
     test(
         '${platform.label} ${choice.name}: ciphertext tampered in transit '
@@ -41,12 +42,14 @@ void main() {
       outcome as RevealFailed;
       // The flipped bit is in the first byte. For ECIES that is the ephemeral
       // key's 0x04 prefix, which the plugin rejects before any prompt; RSA-OAEP
-      // ciphertext is only rejected by decryption itself.
+      // ciphertext is only rejected by decryption itself. An HPKE payload
+      // fails its authentication once opened, which is the caller's input
+      // too.
       expect(
           outcome.code,
-          choice == VaultKeyChoice.ec
-              ? BiometricError.invalidInput
-              : BiometricError.unknown);
+          choice == VaultKeyChoice.rsa
+              ? BiometricError.unknown
+              : BiometricError.invalidInput);
       expect(outcome.ciphertextRejected, isTrue);
       expect(outcome.keyUnusable, isFalse);
       expect(d.controller.keyState, VaultKeyState.healthy);

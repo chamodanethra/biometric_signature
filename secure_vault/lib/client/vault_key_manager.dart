@@ -2,6 +2,7 @@ import 'package:biometric_signature/biometric_signature.dart';
 import 'package:examples_shared/crypto.dart';
 import 'package:examples_shared/ui.dart';
 
+import '../models/sealed_item.dart';
 import '../models/vault_key_record.dart';
 import 'provisioning_client.dart';
 
@@ -12,6 +13,7 @@ class Preflight {
     required this.platform,
     required this.availability,
     required this.deviceLockSet,
+    required this.xWingSupported,
   });
 
   /// Platform checked.
@@ -22,6 +24,10 @@ class Preflight {
 
   /// `isDeviceLockSet()` (Windows: whether Windows Hello is set up).
   final bool deviceLockSet;
+
+  /// Whether `supportedDecryptionAlgorithms()` includes X-Wing: whether the
+  /// post-quantum vault key can be offered here.
+  final bool xWingSupported;
 
   /// The error key creation would most likely return, or `null`.
   BiometricError? get blocker {
@@ -64,7 +70,8 @@ class VaultKeyManager {
   /// The platform (decides the encryption scheme).
   final DevicePlatform platform;
 
-  /// `biometricAuthAvailable()` + `isDeviceLockSet()`.
+  /// `biometricAuthAvailable()`, `isDeviceLockSet()` and
+  /// `supportedDecryptionAlgorithms()`.
   Future<Preflight> preflight() async {
     final availability = await api.biometricAuthAvailable();
     final lockSet = await api.isDeviceLockSet();
@@ -72,8 +79,16 @@ class VaultKeyManager {
       platform: platform,
       availability: availability,
       deviceLockSet: lockSet,
+      xWingSupported: await isXWingSupported(),
     );
   }
+
+  /// Whether this device can create an X-Wing decryption key. Ask before
+  /// offering one: where it can't, `createKeys` returns `notSupported`
+  /// rather than a classical key.
+  Future<bool> isXWingSupported() async =>
+      (await api.supportedDecryptionAlgorithms({DecryptionAlgorithm.xWing}))
+          .isNotEmpty;
 
   /// Creates the vault key. Never replaces an existing one
   /// (`failIfExists: true` returns `keyAlreadyExists` instead).
@@ -81,6 +96,7 @@ class VaultKeyManager {
     required VaultKeyChoice choice,
     required bool useDeviceCredentials,
   }) {
+    final xWing = choice == VaultKeyChoice.xWing;
     return api.createKeys(
       keyAlias: alias,
       keyFormat: KeyFormat.base64,
@@ -92,11 +108,16 @@ class VaultKeyManager {
         keyTypes: [
           choice == VaultKeyChoice.rsa ? KeyType.rsa2048 : KeyType.ecdsaP256,
         ],
-        // A vault key has to decrypt. On Android this makes an EC key hybrid
-        // (hardware signing key + a software EC decryption key wrapped by a
-        // biometric-bound AES key) and gives an RSA key the OAEP decrypt
-        // purpose; iOS/macOS RSA and P-256 keys always decrypt.
-        decryptionAlgorithms: [DecryptionAlgorithm.classical],
+        // A vault key has to decrypt. X-Wing is a second key beside the
+        // signing key, which then only signs (here: the key binding sent
+        // with the registration); it is the same on every platform and is
+        // created without a prompt. Classical decryption on Android makes
+        // an EC key hybrid (hardware signing key + a software EC decryption
+        // key wrapped by a biometric-bound AES key) and gives an RSA key the
+        // OAEP decrypt purpose; iOS/macOS RSA and P-256 keys always decrypt.
+        decryptionAlgorithms: [
+          xWing ? DecryptionAlgorithm.xWing : DecryptionAlgorithm.classical,
+        ],
         // A new fingerprint or face permanently disables the key: items
         // sealed to it become unreadable (crypto-shredding).
         setInvalidatedByBiometricEnrollment: true,
@@ -138,6 +159,29 @@ class VaultKeyManager {
         decryptingPublicKey: key.decryptingPublicKey,
         decryptionAlgorithm: key.decryptionAlgorithm,
         isHybridMode: key.isHybridMode,
+        hpkeInfo: vaultHpkeInfo,
+      );
+
+  /// Signs the key-binding [statement] with the vault's signing key
+  /// (prompts): how the device vouches for its X-Wing decryption key at
+  /// registration. See `vaultKeyBindingStatement`.
+  Future<SignatureResult> signKeyBinding(
+    String statement, {
+    required bool allowDeviceCredentials,
+  }) =>
+      api.createSignature(
+        payload: statement,
+        keyAlias: alias,
+        promptMessage: 'Confirm your new vault key',
+        config: CreateSignatureConfig(
+          promptSubtitle: 'Secure Vault',
+          promptDescription:
+              'Signs a statement that binds the post-quantum decryption key '
+              'to this device, so the server only seals to a key you '
+              'confirmed.',
+          cancelButtonText: 'Not now',
+          allowDeviceCredentials: allowDeviceCredentials,
+        ),
       );
 
   /// Key material from a `createKeys` result.
@@ -163,6 +207,18 @@ class VaultKeyManager {
     DevicePlatform platform,
     VaultKeyChoice choice,
   ) {
+    if (choice == VaultKeyChoice.xWing && platform.supportsXWingSummary) {
+      return 'A post-quantum decryption key (X-Wing: ML-KEM-768 + X25519) '
+          'beside a ${platform == DevicePlatform.android ? 'hardware' : 'Secure Enclave'} '
+          'P-256 signing key. Items are sealed with HPKE to '
+          'decryptingPublicKey, any length in one payload, and stay '
+          'confidential even if a quantum computer later breaks RSA and '
+          'elliptic curves. The X-Wing key is a software key: its seed is '
+          'sealed by ${platform == DevicePlatform.android ? 'a biometric-bound keystore key' : 'the keychain behind the same biometric check'} '
+          'and is in app memory only while an item is opened. Creating it '
+          'shows one prompt: the signing key signs a statement binding the '
+          'two keys for the server.';
+    }
     switch (platform) {
       case DevicePlatform.android:
         return choice == VaultKeyChoice.ec
@@ -192,4 +248,9 @@ class VaultKeyManager {
         return 'The plugin does not support this platform.';
     }
   }
+}
+
+extension on DevicePlatform {
+  /// The platforms where an X-Wing vault key can exist.
+  bool get supportsXWingSummary => this == DevicePlatform.android || isApple;
 }

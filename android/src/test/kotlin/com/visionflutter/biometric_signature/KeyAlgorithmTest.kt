@@ -117,15 +117,17 @@ class KeyAlgorithmTest {
         assertNull(keyTypeOf(PublicKeyDescription("EC", 521)))
     }
 
-    /** [selectKey] on a device with [types]. */
+    /** [selectKey] on a device with [types], with or without X-Wing. */
     private fun select(
         keyTypes: List<KeyType>,
         decryption: List<DecryptionAlgorithm> = emptyList(),
-        types: Set<KeyType> = KeyType.values().toSet()
+        types: Set<KeyType> = KeyType.values().toSet(),
+        xWing: Boolean = true
     ): KeySelection? = selectKey(
         keyTypes,
         decryption,
         isKeyTypeSupported = { it in types },
+        isXWingSupported = { xWing },
         decryptsClassically = { keyAlgorithmSpecFor(it).supportsDecryption }
     )
 
@@ -143,17 +145,61 @@ class KeyAlgorithmTest {
     }
 
     @Test
-    fun `a key type that can't decrypt as asked is skipped`() {
-        val classical = listOf(DecryptionAlgorithm.CLASSICAL)
-        val preference = listOf(KeyType.ML_DSA65, KeyType.ECDSA_P384, KeyType.ECDSA_P256)
+    fun `a decryption algorithm is the first of its list that works with the key type`() {
+        val both = listOf(DecryptionAlgorithm.X_WING, DecryptionAlgorithm.CLASSICAL)
+        val preference = listOf(KeyType.ML_DSA65, KeyType.ECDSA_P256)
 
-        // ML-DSA and P-384 keys only sign.
+        // X-Wing works beside every type.
+        assertEquals(KeySelection(KeyType.ML_DSA65, DecryptionAlgorithm.X_WING), select(preference, both))
+        // The order of the algorithms is a preference too.
         assertEquals(
             KeySelection(KeyType.ECDSA_P256, DecryptionAlgorithm.CLASSICAL),
-            select(preference, classical)
+            select(listOf(KeyType.ECDSA_P256), both.reversed())
+        )
+        // The key type decides first: ML-DSA-65 with X-Wing, although
+        // classical decryption was preferred and P-256 could have done it.
+        assertEquals(
+            KeySelection(KeyType.ML_DSA65, DecryptionAlgorithm.X_WING),
+            select(preference, both.reversed())
+        )
+    }
+
+    @Test
+    fun `a key type that can't decrypt as asked is skipped`() {
+        val both = listOf(DecryptionAlgorithm.X_WING, DecryptionAlgorithm.CLASSICAL)
+        val preference = listOf(KeyType.ML_DSA65, KeyType.ECDSA_P384, KeyType.ECDSA_P256)
+
+        // Without X-Wing, ML-DSA and P-384 keys can't decrypt at all.
+        assertEquals(
+            KeySelection(KeyType.ECDSA_P256, DecryptionAlgorithm.CLASSICAL),
+            select(preference, both, xWing = false)
+        )
+        assertEquals(
+            KeySelection(KeyType.ECDSA_P256, DecryptionAlgorithm.CLASSICAL),
+            select(preference, listOf(DecryptionAlgorithm.CLASSICAL))
         )
         // Asked to decrypt, and nothing can: no signing-only key instead.
-        assertNull(select(listOf(KeyType.ML_DSA65, KeyType.ECDSA_P384), classical))
+        assertNull(select(listOf(KeyType.ML_DSA65, KeyType.ECDSA_P384), both, xWing = false))
+        assertNull(select(preference, listOf(DecryptionAlgorithm.X_WING), xWing = false))
+    }
+
+    @Test
+    fun `the X-Wing check is only made when the answer matters`() {
+        var asked = 0
+        fun pick(keyTypes: List<KeyType>, decryption: List<DecryptionAlgorithm>) = selectKey(
+            keyTypes,
+            decryption,
+            isKeyTypeSupported = { it != KeyType.ML_DSA65 },
+            isXWingSupported = { asked++; true },
+            decryptsClassically = { keyAlgorithmSpecFor(it).supportsDecryption }
+        )
+
+        pick(listOf(KeyType.ECDSA_P256), emptyList())
+        pick(listOf(KeyType.ECDSA_P256), listOf(DecryptionAlgorithm.CLASSICAL, DecryptionAlgorithm.X_WING))
+        pick(listOf(KeyType.ML_DSA65), listOf(DecryptionAlgorithm.X_WING))
+        assertEquals(0, asked)
+        pick(listOf(KeyType.ECDSA_P256), listOf(DecryptionAlgorithm.X_WING))
+        assertEquals(1, asked)
     }
 
     @Test

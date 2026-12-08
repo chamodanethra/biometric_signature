@@ -17,11 +17,20 @@ enum DecryptSource {
   paste,
 }
 
+/// Which plugin method the Decrypt screen calls.
+enum DecryptMethod {
+  /// `decrypt`: the payload as text, the plaintext as UTF-8 text.
+  decrypt,
+
+  /// `decryptBytes`: the payload and the plaintext as bytes.
+  decryptBytes,
+}
+
 /// Largest plaintext for RSA-2048 with OAEP-SHA-256.
 const int rsaOaepMaxPlaintextBytes = 190;
 
 /// Decrypt screen: resolves the encryption scheme from the real key,
-/// encrypts locally and calls `decrypt`.
+/// encrypts locally and calls `decrypt` or `decryptBytes`.
 class DecryptController extends ExplorerController {
   /// Creates the controller.
   DecryptController(super.state);
@@ -47,6 +56,13 @@ class DecryptController extends ExplorerController {
 
   /// `payloadFormat`.
   PayloadFormat payloadFormat = PayloadFormat.base64;
+
+  /// The method to call.
+  DecryptMethod method = DecryptMethod.decrypt;
+
+  /// `DecryptConfig.info` as UTF-8 text: the HPKE info an X-Wing key's
+  /// payload was sealed with. Also what "Encrypt locally" seals with.
+  final TextEditingController hpkeInfo = TextEditingController();
 
   /// `DecryptConfig.allowDeviceCredentials`.
   bool allowDeviceCredentials = false;
@@ -88,14 +104,22 @@ class DecryptController extends ExplorerController {
   /// Alias [ciphertext] was made for.
   KeyAlias? ciphertextAlias;
 
-  /// Last `decrypt` result.
+  /// Last `decrypt` or `decryptBytes` result.
   DecryptResult? result;
 
-  /// The payload string sent with [result].
+  /// The payload string sent with [result] (for `decryptBytes`, the text
+  /// its bytes were decoded from).
   String? sentPayload;
 
-  /// The format sent with [result].
+  /// The format sent with [result], or [sentPayload] was decoded from.
   PayloadFormat? sentFormat;
+
+  /// The method that returned [result].
+  DecryptMethod? sentMethod;
+
+  /// Why the last `decryptBytes` call wasn't made: the pasted text isn't in
+  /// the selected format.
+  String? payloadError;
 
   /// The plaintext expected back for [result] (encrypt-here mode only).
   String? expectedPlaintext;
@@ -112,6 +136,25 @@ class DecryptController extends ExplorerController {
       schemeIsCurrent &&
       scheme is RsaOaepScheme &&
       plaintextBytes > rsaOaepMaxPlaintextBytes;
+
+  /// The bytes of [hpkeInfo], or `null` when it is empty.
+  Uint8List? get hpkeInfoBytes => hpkeInfo.text.isEmpty
+      ? null
+      : Uint8List.fromList(utf8.encode(hpkeInfo.text));
+
+  /// Whether the current scheme is HPKE to an X-Wing key.
+  bool get schemeIsHpke => schemeIsCurrent && scheme is HpkeXWingScheme;
+
+  /// Whether [result] holds exactly the plaintext that was encrypted here.
+  bool? get roundTripOk {
+    final r = result;
+    final expected = expectedPlaintext;
+    if (r == null || expected == null) return null;
+    final bytes = r.decryptedBytes;
+    return bytes == null
+        ? r.decryptedData == expected
+        : constantTimeEquals(bytes, utf8.encode(expected));
+  }
 
   /// Whether [ciphertext] belongs to the selected alias.
   bool get ciphertextIsCurrent =>
@@ -176,7 +219,11 @@ class DecryptController extends ExplorerController {
               'random AES key with RSA and the data with AES-GCM).';
           return;
         }
-        ciphertext = s.encrypt(text);
+        // An X-Wing key's payload is bound to the info it is sealed with.
+        final sealer = s is HpkeXWingScheme
+            ? HpkeXWingScheme(s.publicKeySpki, info: hpkeInfoBytes)
+            : s;
+        ciphertext = sealer.encrypt(text);
         encryptedPlaintext = text;
         ciphertextAlias = state.selectedAlias;
       });
@@ -194,7 +241,8 @@ class DecryptController extends ExplorerController {
       ? pasted.text.trim().isNotEmpty
       : ciphertextIsCurrent;
 
-  /// Calls `decrypt` with the local or pasted ciphertext.
+  /// Calls `decrypt` or `decryptBytes` ([method]) with the local or pasted
+  /// ciphertext.
   Future<void> decrypt() => run(decryptOp, () async {
         final alias = state.selectedAlias;
         final String payload;
@@ -216,22 +264,49 @@ class DecryptController extends ExplorerController {
   Future<void> _decrypt(KeyAlias alias, String payload, PayloadFormat format,
       String? expected) async {
     result = null;
+    payloadError = null;
     notifyListeners();
-    final r = await api.decrypt(
-      payload: payload,
-      payloadFormat: format,
-      keyAlias: alias.value,
-      config: DecryptConfig(
-        promptSubtitle: ExplorerController.optionalText(promptSubtitle),
-        promptDescription: ExplorerController.optionalText(promptDescription),
-        cancelButtonText: ExplorerController.optionalText(cancelButtonText),
-        allowDeviceCredentials: allowDeviceCredentials,
-      ),
-      promptMessage: ExplorerController.optionalText(promptMessage),
+    final config = DecryptConfig(
+      promptSubtitle: ExplorerController.optionalText(promptSubtitle),
+      promptDescription: ExplorerController.optionalText(promptDescription),
+      cancelButtonText: ExplorerController.optionalText(cancelButtonText),
+      allowDeviceCredentials: allowDeviceCredentials,
+      info: hpkeInfoBytes,
     );
+    final message = ExplorerController.optionalText(promptMessage);
+    final DecryptResult r;
+    if (method == DecryptMethod.decryptBytes) {
+      // decryptBytes takes the ciphertext itself, so the text is decoded
+      // here. (`raw` is base64 everywhere, as for decrypt.)
+      final Uint8List bytes;
+      try {
+        bytes = format == PayloadFormat.hex
+            ? fromHex(payload)
+            : base64.decode(payload.replaceAll(RegExp(r'\s'), ''));
+      } on FormatException {
+        payloadError = 'The payload is not valid ${format.name}, so there '
+            'are no bytes to pass to decryptBytes.';
+        return;
+      }
+      r = await api.decryptBytes(
+        payload: bytes,
+        keyAlias: alias.value,
+        config: config,
+        promptMessage: message,
+      );
+    } else {
+      r = await api.decrypt(
+        payload: payload,
+        payloadFormat: format,
+        keyAlias: alias.value,
+        config: config,
+        promptMessage: message,
+      );
+    }
     result = r;
     sentPayload = payload;
     sentFormat = format;
+    sentMethod = method;
     expectedPlaintext = expected;
   }
 
@@ -239,6 +314,7 @@ class DecryptController extends ExplorerController {
   void dispose() {
     plaintext.dispose();
     pasted.dispose();
+    hpkeInfo.dispose();
     promptMessage.dispose();
     promptSubtitle.dispose();
     promptDescription.dispose();

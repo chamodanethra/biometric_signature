@@ -201,14 +201,14 @@ class ServerPolicy {
 ///
 /// | Rank | Keys |
 /// |---|---|
-/// | 0 | unsupported |
+/// | 0 | unsupported, or not a signing key (X-Wing only decrypts) |
 /// | 1 | RSA below 3072 bits |
 /// | 2 | EC P-256, RSA of 3072 bits or more |
 /// | 3 | EC P-384 |
 /// | 4 | ML-DSA-65 |
 /// | 5 | ML-DSA-87 |
 int keyStrengthRank(ParsedPublicKey key) => switch (key) {
-      UnsupportedPublicKey() => 0,
+      UnsupportedPublicKey() || XWingPublicKeyInfo() => 0,
       RsaPublicKeyInfo(keySizeBits: final bits) => bits < 3072 ? 1 : 2,
       EcPublicKeyInfo(curve: EcCurve.p256) => 2,
       EcPublicKeyInfo(curve: EcCurve.p384) => 3,

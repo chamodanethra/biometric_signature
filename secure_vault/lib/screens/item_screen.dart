@@ -258,15 +258,21 @@ class _ItemScreenState extends State<ItemScreen> with WidgetsBindingObserver {
       ]);
     } else {
       children.addAll([
-        Text(
-          item.format == SealFormat.envelope
-              ? 'decrypt(payloadFormat: ${_format.name}) unwraps the data key '
-                  'inside secure hardware after the biometric check; the app '
-                  'then opens the AES-GCM content.'
-              : 'decrypt(payloadFormat: ${_format.name}) decrypts inside '
-                  'secure hardware after the biometric check. The private key '
-                  'never leaves it.',
-        ),
+        Text(switch (item.format) {
+          SealFormat.envelope =>
+            'decrypt(payloadFormat: ${_format.name}) unwraps the data key '
+                'inside secure hardware after the biometric check; the app '
+                'then opens the AES-GCM content.',
+          SealFormat.direct =>
+            'decrypt(payloadFormat: ${_format.name}) decrypts inside '
+                'secure hardware after the biometric check. The private key '
+                'never leaves it.',
+          SealFormat.hpke =>
+            'decryptBytes(config: DecryptConfig(info: …)) opens the HPKE '
+                'payload after the biometric check. Secure hardware releases '
+                'the X-Wing key for that one operation; the plugin clears '
+                'it again afterwards.',
+        }),
         const SizedBox(height: 12),
         Align(
           alignment: Alignment.centerLeft,
@@ -390,6 +396,29 @@ class _ItemScreenState extends State<ItemScreen> with WidgetsBindingObserver {
 
   Widget _ciphertextCard(SealedItem item) {
     final envelope = item.envelope;
+    if (item.format == SealFormat.hpke) {
+      final payload = base64.decode(item.devicePayloadBase64);
+      return SectionCard(
+        title: 'Ciphertext',
+        subtitle: 'Exactly what decryptBytes() receives',
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            MonoBlock(
+              label: 'payload (${payload.length} bytes, shown as base64)',
+              text: item.devicePayloadBase64,
+              maxHeight: 140,
+            ),
+            const SizedBox(height: 8),
+            Caption('An HPKE payload: the 1120-byte X-Wing encapsulated key, '
+                'then ${payload.length - 1120 - 16} bytes of AES-256-GCM '
+                'ciphertext and its 16-byte tag. It is bound to the info '
+                '"${utf8.decode(vaultHpkeInfo)}", which decryptBytes() is '
+                'given again to open it.'),
+          ],
+        ),
+      );
+    }
     return SectionCard(
       title: 'Ciphertext',
       subtitle: 'Exactly what decrypt() receives',

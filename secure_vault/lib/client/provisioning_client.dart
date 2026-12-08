@@ -22,11 +22,11 @@ class KeyMaterial {
   /// `publicKey`.
   final String? publicKey;
 
-  /// `decryptingPublicKey` (Android hybrid mode).
+  /// `decryptingPublicKey` (Android hybrid mode, or an X-Wing key).
   final String? decryptingPublicKey;
 
-  /// The name of the key's `decryptionAlgorithm` (`classical`), or `null` if
-  /// it can't decrypt.
+  /// The name of the key's `decryptionAlgorithm` (`classical` or `xWing`),
+  /// or `null` if it can't decrypt.
   final String? decryptionAlgorithm;
 
   /// `isHybridMode`.
@@ -80,11 +80,16 @@ class ProvisioningClient {
   final MockTransport transport;
 
   /// Registers the vault key's public half.
+  ///
+  /// [keyBindingSignature] is the signing key's base64 signature over the
+  /// key-binding statement (see `vaultKeyBindingStatement`): the server
+  /// requires it for an X-Wing decryption key.
   Future<RegisterResponse> register({
     required String deviceId,
     required DevicePlatform platform,
     required VaultKeyChoice choice,
     required KeyMaterial key,
+    String? keyBindingSignature,
   }) async {
     final response = await transport.call(ProvisioningServer.registerRoute, {
       'deviceId': deviceId,
@@ -95,6 +100,8 @@ class ProvisioningClient {
       'decryptingPublicKey': key.decryptingPublicKey,
       'decryptionAlgorithm': key.decryptionAlgorithm,
       'isHybridMode': key.isHybridMode,
+      if (keyBindingSignature != null)
+        'keyBindingSignature': keyBindingSignature,
     });
     if (response['ok'] != true) {
       return RegistrationRejected(

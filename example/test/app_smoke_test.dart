@@ -159,7 +159,7 @@ void main() {
       ],
       [null],
     );
-    for (final label in ['Classical']) {
+    for (final label in ['Classical', 'X-Wing']) {
       expect(
         find.descendant(
           of: find.ancestor(
@@ -174,6 +174,96 @@ void main() {
     }
   });
 
+  testWidgets(
+      'X-Wing: the preset creates a second key that opens HPKE payloads',
+      (tester) async {
+    final fake = await _pumpExplorer(tester, DevicePlatform.ios);
+
+    await _go(tester, ExplorerDestination.keys);
+    await _tapKey(tester, 'keys.preset.postQuantumDecryption');
+    expect(
+        find.byKey(const ValueKey('keys.unsupportedSelection')), findsNothing);
+    expect(
+        find.text('createKeys will create: ECDSA P-256 with X-Wing decryption'),
+        findsOneWidget);
+    await _tapKey(tester, 'keys.create');
+    expect(find.byKey(const ValueKey('keys.result')), findsOneWidget);
+    final key = fake.keyFor('explorer_a')!;
+    expect(key.algorithm, 'EC');
+    expect(key.xWingKey, isNotNull);
+    expect(find.text('isHybridMode: true'), findsOneWidget);
+
+    // The signing key beside it signs as usual.
+    await _go(tester, ExplorerDestination.sign);
+    await _tapKey(tester, 'sign.run');
+    await _tapKey(tester, 'sign.verify');
+    expect(find.text('Signature is valid'), findsNWidgets(2));
+
+    // Sealed with HPKE and an info, opened as text and as bytes.
+    await _go(tester, ExplorerDestination.decrypt);
+    await tester.enterText(
+        find.descendant(
+            of: find.byKey(const ValueKey('decrypt.info')),
+            matching: find.byType(TextField)),
+        'explorer/test');
+    await tester.pumpAndSettle();
+    await _tapKey(tester, 'decrypt.encrypt');
+    expect(find.text('HPKE (X-Wing)'), findsOneWidget);
+    await _tapKey(tester, 'decrypt.run');
+    expect(find.text('Round trip OK: decryptedData equals the plaintext'),
+        findsOneWidget);
+    await _choose(tester, 'decrypt.method', 'decryptBytes');
+    await _tapKey(tester, 'decrypt.run');
+    expect(find.text('Round trip OK: decryptedBytes equals the plaintext'),
+        findsOneWidget);
+    expect(fake.calls.map((c) => c.method),
+        containsAll(['decrypt', 'decryptBytes']));
+
+    // Another info than the payload was sealed with doesn't open it.
+    await tester.enterText(
+        find.descendant(
+            of: find.byKey(const ValueKey('decrypt.info')),
+            matching: find.byType(TextField)),
+        'explorer/other');
+    await tester.pumpAndSettle();
+    await _tapKey(tester, 'decrypt.run');
+    expect(find.textContaining('invalidInput'), findsWidgets);
+    expect(find.byKey(const ValueKey('decrypt.roundtrip')), findsNothing);
+  });
+
+  testWidgets('X-Wing on a device without it is flagged and rejected',
+      (tester) async {
+    final fake = await _pumpExplorer(tester, DevicePlatform.android);
+    fake.xWingSupported = false;
+    await _tapKey(tester, 'device.decryptionAlgorithms');
+
+    await _go(tester, ExplorerDestination.keys);
+    await _tapKey(tester, 'keys.preset.postQuantumDecryption');
+    expect(find.byKey(const ValueKey('keys.unsupportedSelection')),
+        findsOneWidget);
+    await _tapKey(tester, 'keys.create');
+    expect(fake.keyFor('explorer_a'), isNull);
+    expect(find.textContaining('notSupported'), findsWidgets);
+
+    // With classical decryption as a second choice, the same request works.
+    await _choose(tester, 'keys.decryptionAlgorithms', 'Classical');
+    expect(
+        find.byKey(const ValueKey('keys.unsupportedSelection')), findsNothing);
+    expect(
+        find.text('createKeys will create: ECDSA P-256 with Classical '
+            'decryption'),
+        findsOneWidget);
+    await _tapKey(tester, 'keys.create');
+    final key = fake.keyFor('explorer_a')!;
+    expect(key.xWingKey, isNull);
+    expect(key.decryptionAlgorithm, DecryptionAlgorithm.classical);
+    final config = fake.calls
+        .lastWhere((c) => c.method == 'createKeys')
+        .arguments['config']! as CreateKeysConfig;
+    expect(config.decryptionAlgorithms,
+        [DecryptionAlgorithm.xWing, DecryptionAlgorithm.classical]);
+  });
+
   testWidgets('Best available: preference lists pick what each device has',
       (tester) async {
     final fake = await _pumpExplorer(tester, DevicePlatform.ios);
@@ -183,12 +273,15 @@ void main() {
     await _go(tester, ExplorerDestination.keys);
     await _tapKey(tester, 'keys.preset.bestAvailable');
     // ML-DSA-87 and ML-DSA-65 are skipped on this device.
-    expect(find.text('createKeys will create: ECDSA P-256'), findsOneWidget);
+    expect(
+        find.text('createKeys will create: ECDSA P-256 with X-Wing decryption'),
+        findsOneWidget);
     expect(find.textContaining('It skips 2 earlier choices'), findsOneWidget);
     await _tapKey(tester, 'keys.create');
     expect(find.byKey(const ValueKey('keys.result')), findsOneWidget);
     final key = fake.keyFor('explorer_a')!;
     expect(key.keyType, KeyType.ecdsaP256);
+    expect(key.xWingKey, isNotNull);
     final config = fake.calls
         .lastWhere((c) => c.method == 'createKeys')
         .arguments['config']! as CreateKeysConfig;
@@ -446,7 +539,9 @@ void main() {
     await _pumpExplorer(tester, DevicePlatform.android);
     await tester.tap(find.byTooltip('Call log'));
     await tester.pumpAndSettle();
-    await tester.tap(find.text('isDeviceLockSet'));
+    // The launch checks fill the log; this one may be below the fold.
+    await _tap(tester, find.text('isDeviceLockSet'));
+    await tester.ensureVisible(find.text('Copy as Dart'));
     await tester.pumpAndSettle();
     await tester.tap(find.text('Copy as Dart'));
     await tester.pump();

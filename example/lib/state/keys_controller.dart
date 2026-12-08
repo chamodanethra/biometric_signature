@@ -23,10 +23,12 @@ String keyTypeLabel(KeyType type) => switch (type) {
 String decryptionAlgorithmLabel(DecryptionAlgorithm algorithm) =>
     switch (algorithm) {
       DecryptionAlgorithm.classical => 'Classical',
+      DecryptionAlgorithm.xWing => 'X-Wing',
     };
 
 /// Whether a key of [type] can decrypt classically: RSA keys do it
-/// themselves and a P-256 key through ECIES; P-384 and ML-DSA keys only sign.
+/// themselves and a P-256 key through ECIES; P-384 and ML-DSA keys only sign
+/// (and decrypt only through an X-Wing key beside them).
 bool keyTypeDecrypts(KeyType type) => switch (type) {
       KeyType.rsa2048 || KeyType.ecdsaP256 || KeyType.rsa3072 => true,
       KeyType.ecdsaP384 || KeyType.mlDsa65 || KeyType.mlDsa87 => false,
@@ -51,6 +53,7 @@ bool keyTypeDecrypts(KeyType type) => switch (type) {
     for (final algorithm in decryptionAlgorithms) {
       if (!supportedAlgorithms.contains(algorithm)) continue;
       final works = switch (algorithm) {
+        DecryptionAlgorithm.xWing => true,
         DecryptionAlgorithm.classical => keyTypeDecrypts(type),
       };
       if (works) return (type, algorithm);
@@ -190,14 +193,26 @@ class KeysController extends ExplorerController {
         case KeyPreset.postQuantum:
           // Where the device can't create it, this demonstrates notSupported.
           keyTypes = [KeyType.mlDsa65];
+        case KeyPreset.postQuantumDecryption:
+          // Beside a P-256 signing key, which every device has. Likewise
+          // notSupported where the device can't create an X-Wing key.
+          decryptionAlgorithms = [DecryptionAlgorithm.xWing];
         case KeyPreset.bestAvailable:
-          // A preference list: the strongest signing key this device has.
+          // Preference lists: the strongest signing key this device has,
+          // with post-quantum decryption where it exists. Windows Hello keys
+          // never decrypt, so nothing is asked for there.
           keyTypes = [
             KeyType.mlDsa87,
             KeyType.mlDsa65,
             KeyType.ecdsaP256,
             KeyType.rsa2048,
           ];
+          if (state.capabilities.supportsDecrypt) {
+            decryptionAlgorithms = [
+              DecryptionAlgorithm.xWing,
+              DecryptionAlgorithm.classical,
+            ];
+          }
         case KeyPreset.silentDeviceKey:
           requireAuthentication = false;
           state.selectAlias(KeyAlias.explorerSilent);
@@ -280,7 +295,10 @@ enum KeyPreset {
   /// ML-DSA-65 signing key (Android 17+, iOS 26+, macOS 26+).
   postQuantum('Post-quantum (ML-DSA-65)'),
 
-  /// A preference list: the best signing key the device has.
+  /// EC signing key with an X-Wing decryption key beside it.
+  postQuantumDecryption('Post-quantum decryption (X-Wing)'),
+
+  /// Preference lists: the best signing key and decryption the device has.
   bestAvailable('Best available'),
 
   /// Non-interactive device key (`requireAuthentication: false`).

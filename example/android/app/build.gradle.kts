@@ -56,4 +56,7 @@ dependencies {
     androidTestImplementation("androidx.test:core:1.7.0")
     androidTestImplementation("androidx.test:runner:1.7.0")
     androidTestImplementation("androidx.test.ext:junit:1.3.0")
+    // An independent HPKE sender for the X-Wing decryption test. Test-only:
+    // neither the plugin nor the app depends on Bouncy Castle.
+    androidTestImplementation("org.bouncycastle:bcprov-jdk18on:1.87")
 }

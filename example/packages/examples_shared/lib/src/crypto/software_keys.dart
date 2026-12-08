@@ -6,9 +6,11 @@ import 'package:pointycastle/ecc/api.dart' show ECPoint;
 import '../encoding/bytes.dart';
 import '../encoding/der.dart';
 import 'hash.dart';
+import 'hpke.dart';
 import 'ml_dsa.dart';
 import 'public_key.dart';
 import 'signature_verifier.dart';
+import 'x_wing.dart';
 
 /// A software EC key pair. Used by the fake platform, tests and synthetic
 /// certificates — never as a stand-in for a hardware key in a real app.
@@ -140,6 +142,43 @@ class SoftwareMlDsaKeyPair {
             ? null
             : random?.nextBytes(32) ?? secureRandomBytes(32),
       );
+}
+
+/// A software X-Wing key pair (ML-KEM-768 + X25519), for the fake platform
+/// and tests: what a key created with `DecryptionAlgorithm.xWing` is, minus
+/// the hardware that guards its seed.
+class SoftwareXWingKeyPair {
+  /// Derives the key pair from a 32-byte [seed], the form every X-Wing
+  /// implementation (the plugin's, CryptoKit's, Go's) keeps a private key in.
+  SoftwareXWingKeyPair.fromSeed(Uint8List seed)
+      : _seed = Uint8List.fromList(seed) {
+    if (seed.length != XWing.seedLength) {
+      throw ArgumentError.value(
+          seed.length, 'seed', 'must be ${XWing.seedLength} bytes');
+    }
+  }
+
+  /// Generates a fresh key pair.
+  factory SoftwareXWingKeyPair.generate({SecureRandom? random}) =>
+      SoftwareXWingKeyPair.fromSeed(random?.nextBytes(XWing.seedLength) ??
+          secureRandomBytes(XWing.seedLength));
+
+  final Uint8List _seed;
+
+  /// The public key.
+  late final XWingPublicKeyInfo publicKey =
+      XWingPublicKeyInfo.fromRawKey(XWing.publicKey(_seed));
+
+  /// SubjectPublicKeyInfo DER of the public key.
+  Uint8List get spki => publicKey.spki;
+
+  /// Opens an HPKE [payload] sealed to this key (see `HpkeXWing`), as the
+  /// plugin's `decryptBytes` does once the user authenticated.
+  ///
+  /// Throws [HpkeOpenException] if the payload wasn't sealed to this key
+  /// with this [info], or was modified.
+  Uint8List open(Uint8List payload, {Uint8List? info}) =>
+      HpkeXWing.open(_seed, payload, info: info);
 }
 
 /// A software RSA key pair (CRT form).

@@ -18,6 +18,8 @@ void main() {
     (DevicePlatform.ios, VaultKeyChoice.rsa, DevicePlatform.android),
     (DevicePlatform.android, VaultKeyChoice.ec, DevicePlatform.ios),
     (DevicePlatform.android, VaultKeyChoice.rsa, DevicePlatform.macos),
+    (DevicePlatform.ios, VaultKeyChoice.xWing, DevicePlatform.android),
+    (DevicePlatform.android, VaultKeyChoice.xWing, DevicePlatform.macos),
   ]) {
     test(
         '${sender.label} seals for a ${recipientPlatform.label} '
@@ -66,8 +68,9 @@ void main() {
       final a = await bob.controller.importShared(short);
       final b = await bob.controller.importShared(long);
       expect(a.origin, ItemOrigin.shared);
-      expect(a.format, SealFormat.direct);
-      expect(b.format, SealFormat.envelope);
+      final xWing = recipientChoice == VaultKeyChoice.xWing;
+      expect(a.format, xWing ? SealFormat.hpke : SealFormat.direct);
+      expect(b.format, xWing ? SealFormat.hpke : SealFormat.envelope);
       expect(bob.services.repository.byId(a.id), isNotNull);
 
       final ra = await bob.controller.reveal(a);

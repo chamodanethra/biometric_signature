@@ -1,6 +1,9 @@
 import 'package:examples_shared/crypto.dart';
 import 'package:examples_shared/server.dart';
 
+import 'dart:convert';
+
+import '../models/key_binding.dart';
 import '../models/sealed_item.dart';
 import 'in_transit_tamper.dart';
 
@@ -43,13 +46,13 @@ class RegisteredDevice {
   /// The name of the signing key's `KeyType`, e.g. `ecdsaP256`.
   final String keyType;
 
-  /// Android hybrid mode.
+  /// A separate decryption key (Android hybrid mode, or X-Wing).
   final bool isHybridMode;
 
   /// Signing public key (base64 SPKI).
   final String? publicKey;
 
-  /// Android hybrid decryption key (base64 SPKI).
+  /// The separate decryption key, if there is one (base64 SPKI).
   final String? decryptingPublicKey;
 
   /// The scheme the server seals with, resolved at registration.
@@ -124,6 +127,9 @@ class ServerSecret {
 ///
 /// - `/vault/register` records a device's vault public key and resolves the
 ///   encryption scheme from the platform and key (never from a UI toggle).
+///   An X-Wing decryption key must come with the signing key's signature
+///   binding the two (see `vaultKeyBindingStatement`), and a device that
+///   registered one is never moved back to a classical scheme.
 /// - `/vault/sync` seals every server secret to that scheme and returns
 ///   ciphertext only.
 ///
@@ -278,6 +284,7 @@ class ProvisioningServer with Observable {
       decryptingPublicKey: body['decryptingPublicKey'] as String?,
       decryptionAlgorithm: body['decryptionAlgorithm'] as String?,
       isHybridMode: body['isHybridMode'] as bool?,
+      hpkeInfo: vaultHpkeInfo,
     );
     if (scheme is UnsupportedScheme) {
       await audit.record(deviceId, 'vault.register.rejected',
@@ -287,6 +294,28 @@ class ProvisioningServer with Observable {
     }
     final devices = await _loadDevices();
     final previous = devices[deviceId];
+    // No way back from post-quantum: whoever can alter a registration must
+    // not be able to talk the server into a scheme a quantum computer
+    // breaks, for secrets it has so far only sent protected against one.
+    if (previous?.scheme is HpkeXWingScheme && scheme is! HpkeXWingScheme) {
+      const reason = 'This device registered a post-quantum (X-Wing) vault '
+          'key. The server does not go back to classical encryption for '
+          'it; register an X-Wing key, or have an operator reset the device.';
+      await audit.record(deviceId, 'vault.register.rejected',
+          detail: 'Downgrade from ${previous!.scheme.label} to '
+              '${scheme.label} refused.',
+          severity: AuditSeverity.warning);
+      return _reject('downgrade_refused', reason);
+    }
+    if (scheme is HpkeXWingScheme) {
+      final problem = _checkKeyBinding(deviceId, body);
+      if (problem != null) {
+        await audit.record(deviceId, 'vault.register.rejected',
+            detail: 'X-Wing key binding: $problem',
+            severity: AuditSeverity.warning);
+        return _reject('unbound_key', problem);
+      }
+    }
     final device = RegisteredDevice(
       deviceId: deviceId,
       platform: platform,
@@ -322,6 +351,37 @@ class ProvisioningServer with Observable {
     };
   }
 
+  /// Why the X-Wing key in [body] isn't vouched for by the signing key in
+  /// the same registration, or `null` if it is.
+  String? _checkKeyBinding(String deviceId, Map<String, dynamic> body) {
+    final publicKey = body['publicKey'] as String?;
+    final statement = vaultKeyBindingStatementFor(
+      deviceId: deviceId,
+      publicKey: publicKey,
+      decryptingPublicKey: body['decryptingPublicKey'] as String?,
+    );
+    final signature = body['keyBindingSignature'];
+    if (statement == null || signature is! String) {
+      return 'An X-Wing decryption key must be registered with '
+          'keyBindingSignature: the signing key\'s signature over the '
+          'key-binding statement.';
+    }
+    final VerifyOutcome outcome;
+    try {
+      outcome = verifySignatureWithKey(
+        ParsedPublicKey.parse(publicKey!),
+        message: utf8.encode(statement),
+        signature: base64.decode(signature),
+      );
+    } on FormatException {
+      return 'keyBindingSignature is not base64.';
+    }
+    return outcome.isValid
+        ? null
+        : 'The signing key did not sign for this decryption key '
+            '(${outcome.message}).';
+  }
+
   Future<Map<String, dynamic>> _sync(Map<String, dynamic> body) async {
     final deviceId = body['deviceId'];
     if (deviceId is! String) {
@@ -354,11 +414,14 @@ class ProvisioningServer with Observable {
           createdAt: secret.createdAt,
         ),
     ];
-    final envelopes =
-        items.where((i) => i.format == SealFormat.envelope).length;
+    final formats = [
+      for (final format in SealFormat.values)
+        if (items.any((i) => i.format == format))
+          '${items.where((i) => i.format == format).length} ${format.name}',
+    ];
     await audit.record(deviceId, 'secrets.sealed',
         detail: '${items.length} items with ${device.scheme.label} '
-            '(${items.length - envelopes} direct, $envelopes envelope) to key '
+            '(${formats.join(', ')}) to key '
             '${shortFingerprint(device.keyFingerprint)}.',
         severity: AuditSeverity.success);
     return {

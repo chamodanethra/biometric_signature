@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:typed_data';
 
 import 'package:examples_shared/crypto.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -126,6 +127,98 @@ void main() {
     });
   });
 
+  group('X-Wing decryption keys', () {
+    final xWing = SoftwareXWingKeyPair.generate();
+    final xWingKey = xWing.publicKey.base64;
+    final mlDsa = SoftwareMlDsaKeyPair.generate().publicKey;
+
+    test('HPKE to decryptingPublicKey, on every platform, beside any key', () {
+      for (final platform in [
+        DevicePlatform.android,
+        DevicePlatform.ios,
+        DevicePlatform.macos,
+      ]) {
+        for (final (keyType, publicKey) in [
+          ('ecdsaP256', ec),
+          ('rsa2048', rsa),
+          ('mlDsa65', mlDsa.base64),
+        ]) {
+          final s = EncryptionTarget.resolve(
+            platform: platform,
+            keyType: keyType,
+            publicKey: publicKey,
+            decryptingPublicKey: xWingKey,
+            decryptionAlgorithm: 'xWing',
+            isHybridMode: true,
+          );
+          expect(s, isA<HpkeXWingScheme>(), reason: '$platform $keyType');
+          s as HpkeXWingScheme;
+          expect(s.publicKeySpki, xWing.spki);
+          expect(s.info, isEmpty);
+          expect(s.description, contains('ML-KEM-768'));
+        }
+      }
+    });
+
+    test('the key decides, even when its algorithm name is missing', () {
+      final s = EncryptionTarget.resolve(
+        platform: DevicePlatform.ios,
+        keyType: 'ecdsaP256',
+        publicKey: ec,
+        decryptingPublicKey: xWingKey,
+      );
+      expect(s, isA<HpkeXWingScheme>());
+    });
+
+    test('a key called X-Wing never gets a classical scheme', () {
+      for (final decryptingPublicKey in [null, ec2, rsa, 'zz!']) {
+        for (final platform in [DevicePlatform.android, DevicePlatform.ios]) {
+          final s = EncryptionTarget.resolve(
+            platform: platform,
+            keyType: 'ecdsaP256',
+            publicKey: ec,
+            decryptingPublicKey: decryptingPublicKey,
+            decryptionAlgorithm: 'xWing',
+            isHybridMode: true,
+          );
+          expect(s, isA<UnsupportedScheme>(), reason: '$decryptingPublicKey');
+        }
+      }
+    });
+
+    test('Windows stays unsupported', () {
+      final s = EncryptionTarget.resolve(
+        platform: DevicePlatform.windows,
+        keyType: 'rsa2048',
+        publicKey: rsa,
+        decryptingPublicKey: xWingKey,
+        decryptionAlgorithm: 'xWing',
+      );
+      expect(s, isA<UnsupportedScheme>());
+    });
+
+    test('seals any bytes, bound to the info', () {
+      final info = Uint8List.fromList(utf8.encode('example/v1'));
+      final s = EncryptionTarget.resolve(
+        platform: DevicePlatform.android,
+        decryptingPublicKey: xWingKey,
+        decryptionAlgorithm: 'xWing',
+        hpkeInfo: info,
+      ) as HpkeXWingScheme;
+      expect(s.info, info);
+      expect(s.description, contains('DecryptConfig.info'));
+      final binary = Uint8List.fromList([0, 255, 254, 128, 1]);
+      for (final plaintext in [Uint8List(0), binary, Uint8List(5000)]) {
+        final payload = s.encryptBytes(plaintext);
+        expect(payload, hasLength(1120 + plaintext.length + 16));
+        expect(xWing.open(payload, info: info), plaintext);
+        expect(() => xWing.open(payload), throwsA(isA<HpkeOpenException>()));
+      }
+      expect(
+          utf8.decode(xWing.open(s.encrypt('text ✓'), info: info)), 'text ✓');
+    });
+  });
+
   test('Windows and other platforms are unsupported', () {
     for (final p in [DevicePlatform.windows, DevicePlatform.other]) {
       final s = EncryptionTarget.resolve(
@@ -158,6 +251,9 @@ void main() {
     for (final s in <EncryptionScheme>[
       EciesScheme(EciesVariant.apple, base64.decode(ec)),
       RsaOaepScheme(RsaOaepMgf1.sha1, base64.decode(rsa)),
+      HpkeXWingScheme(SoftwareXWingKeyPair.generate().spki),
+      HpkeXWingScheme(SoftwareXWingKeyPair.generate().spki,
+          info: Uint8List.fromList([1, 2, 3])),
       const UnsupportedScheme('nope'),
     ]) {
       final restored = EncryptionScheme.fromJson(

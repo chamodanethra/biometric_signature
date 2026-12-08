@@ -570,6 +570,8 @@ public class BiometricSignaturePlugin: NSObject, FlutterPlugin, BiometricSignatu
             return
         }
         let keyType = selection.keyType
+        // An X-Wing decryption key is a second key next to the signing key.
+        let xWing = selection.decryptionAlgorithm == .xWing
 
         // Extract config values with defaults
         let useDeviceCredentials = config?.useDeviceCredentials ?? false
@@ -597,6 +599,17 @@ public class BiometricSignaturePlugin: NSObject, FlutterPlugin, BiometricSignatu
 
         let authType: AuthenticationType? = enforceBiometric ? inferAuthenticationType(allowDeviceCredentials: useDeviceCredentials) : nil
 
+        // When the selection includes X-Wing, the X-Wing key is created once
+        // the signing key exists, and the result describes both.
+        let deliver = !xWing ? completion : creatingXWingKey(
+            before: completion,
+            keyAlias: keyAlias,
+            keyFormat: keyFormat,
+            requireAuthentication: requireAuthentication,
+            useDeviceCredentials: useDeviceCredentials,
+            biometryCurrentSet: biometryCurrentSet
+        )
+
         let generateBlock = {
             self.performKeyGeneration(
                 keyAlias: keyAlias,
@@ -610,12 +623,12 @@ public class BiometricSignaturePlugin: NSObject, FlutterPlugin, BiometricSignatu
                 guard let reason = attestationFallbackReason,
                       case .success(var created) = result,
                       created.code == .success else {
-                    completion(result)
+                    deliver(result)
                     return
                 }
                 created.attestationErrorCode = .notSupported
                 created.attestationError = reason
-                completion(.success(created))
+                deliver(.success(created))
             }
         }
 
@@ -869,9 +882,56 @@ public class BiometricSignaturePlugin: NSObject, FlutterPlugin, BiometricSignatu
             return
         }
 
+        decryptCiphertext(ciphertext, keyAlias: keyAlias, config: config, promptMessage: promptMessage, asText: true, completion: completion)
+    }
+
+    /// Decrypts `ciphertext` with the key stored for `keyAlias`: what `decrypt`
+    /// and `decryptBytes` share once the payload is decoded. `asText` says
+    /// which of the two results the caller gets (see `decryptedResult`).
+    private func decryptCiphertext(
+        _ ciphertext: Data,
+        keyAlias: String?,
+        config: DecryptConfig?,
+        promptMessage: String?,
+        asText: Bool,
+        completion: @escaping (Result<DecryptResult, Error>) -> Void
+    ) {
+        let info = config?.info?.data ?? Data()
+        guard info.count <= Self.maxHpkeInfoBytes else {
+            completion(.success(DecryptResult(error: "info must be at most \(Self.maxHpkeInfoBytes) bytes", code: .invalidInput)))
+            return
+        }
+
+        // An X-Wing key is the alias's decryption key, whatever signs for it,
+        // and its only one: nothing below is tried for such an alias, so a
+        // classical ciphertext sent to it is refused rather than opened with
+        // the signing key.
+        if let xWingPublicKey = XWingKeyStore.load(keyAlias) {
+            performXWingDecryption(
+                keyAlias: keyAlias,
+                publicKey: xWingPublicKey,
+                payload: ciphertext,
+                info: info,
+                prompt: promptMessage ?? "Authenticate",
+                cancelTitle: config?.cancelButtonText,
+                asText: asText,
+                completion: completion
+            )
+            return
+        }
+
         // ML-DSA is a signature algorithm: there is nothing to decrypt with.
         if MLDSAKeyStore.exists(keyAlias) {
             completion(.success(DecryptResult(decryptedData: nil, error: "ML-DSA keys can only sign", code: .notSupported)))
+            return
+        }
+
+        // `info` is an HPKE input. RSA-OAEP and ECIES, as this plugin uses
+        // them, have nothing to bind it to, and ignoring it would let a caller
+        // believe the ciphertext was tied to it. (Without a key the paths
+        // below report that instead.)
+        if !info.isEmpty && hasEcKey(keyAlias) {
+            completion(.success(DecryptResult(error: "info is only supported for X-Wing keys", code: .invalidInput)))
             return
         }
 
@@ -886,14 +946,14 @@ public class BiometricSignaturePlugin: NSObject, FlutterPlugin, BiometricSignatu
 
 #if os(macOS)
         if hasRsaKey(keyAlias) {
-             performRsaDecryption(keyAlias: keyAlias, ciphertext: ciphertext, prompt: prompt, cancelTitle: cancelTitle, authenticationType: authType, completion: completion)
+             performRsaDecryption(keyAlias: keyAlias, ciphertext: ciphertext, prompt: prompt, cancelTitle: cancelTitle, authenticationType: authType, asText: asText, completion: completion)
         } else {
-             performEcDecryption(keyAlias: keyAlias, ciphertext: ciphertext, prompt: prompt, cancelTitle: cancelTitle, authenticationType: authType, completion: completion)
+             performEcDecryption(keyAlias: keyAlias, ciphertext: ciphertext, prompt: prompt, cancelTitle: cancelTitle, authenticationType: authType, asText: asText, completion: completion)
         }
 #else
         if hasRsaKey(keyAlias) {
             // Already on the v10+ hybrid path: a wrapped RSA blob exists.
-            performRsaDecryption(keyAlias: keyAlias, ciphertext: ciphertext, prompt: prompt, cancelTitle: cancelTitle, authenticationType: authType, completion: completion)
+            performRsaDecryption(keyAlias: keyAlias, ciphertext: ciphertext, prompt: prompt, cancelTitle: cancelTitle, authenticationType: authType, asText: asText, completion: completion)
         } else if keyAlias == nil
                     && !hasEcKey(nil)
                     && hasLegacyUnwrappedRsaKeyForMigration() {
@@ -903,7 +963,7 @@ public class BiometricSignaturePlugin: NSObject, FlutterPlugin, BiometricSignatu
             migrateToSecureEnclave(prompt: prompt) { result in
                 switch result {
                 case .success:
-                    self.performRsaDecryption(keyAlias: keyAlias, ciphertext: ciphertext, prompt: prompt, cancelTitle: cancelTitle, authenticationType: authType, completion: completion)
+                    self.performRsaDecryption(keyAlias: keyAlias, ciphertext: ciphertext, prompt: prompt, cancelTitle: cancelTitle, authenticationType: authType, asText: asText, completion: completion)
                 case .failure(let error):
                     let msg = (error as? PigeonError)?.message ?? (error as NSError).localizedDescription
                     completion(.success(DecryptResult(decryptedData: nil, error: "Migration Error: \(msg)", code: .unknown)))
@@ -911,7 +971,7 @@ public class BiometricSignaturePlugin: NSObject, FlutterPlugin, BiometricSignatu
             }
         } else {
             // Default: EC key (created via v10+ createKeys as an ECDSA P-256 key).
-            performEcDecryption(keyAlias: keyAlias, ciphertext: ciphertext, prompt: prompt, cancelTitle: cancelTitle, authenticationType: authType, completion: completion)
+            performEcDecryption(keyAlias: keyAlias, ciphertext: ciphertext, prompt: prompt, cancelTitle: cancelTitle, authenticationType: authType, asText: asText, completion: completion)
         }
 #endif
     }
@@ -922,10 +982,12 @@ public class BiometricSignaturePlugin: NSObject, FlutterPlugin, BiometricSignatu
     }
 
     func deleteAllKeys(completion: @escaping (Result<Bool, Error>) -> Void) {
-        // Delete only plugin-owned EC, wrapped RSA and ML-DSA records.
+        // Delete only plugin-owned EC, wrapped RSA, ML-DSA and X-Wing records.
         deleteEcKeys(withTagPrefix: Constants.ecKeyPrefix)
         deleteGenericPasswords(withServicePrefix: Constants.biometricKeyPrefix, requireMatchingAccount: false)
         MLDSAKeyStore.deleteAll()
+        XWingSeedStore.deleteAll()
+        XWingKeyStore.deleteAll()
 
         // Delete all plugin-owned domain state and per-key settings. Every
         // record `deleteExistingKeys` removes for a single alias must also be
@@ -942,6 +1004,9 @@ public class BiometricSignaturePlugin: NSObject, FlutterPlugin, BiometricSignatu
     }
 
     func getKeyInfo(keyAlias: String?, checkValidity: Bool, keyFormat: KeyFormat, completion: @escaping (Result<KeyInfo, Error>) -> Void) {
+        // An X-Wing key is described next to whichever key signs for the alias.
+        let completion = describingXWingKey(before: completion, keyAlias: keyAlias, keyFormat: keyFormat)
+
         // An ML-DSA key is its own Secure Enclave key, with no EC key next to
         // it. Its record holds everything reported here, so nothing prompts.
         if let record = MLDSAKeyStore.load(keyAlias) {
@@ -1213,16 +1278,19 @@ public class BiometricSignaturePlugin: NSObject, FlutterPlugin, BiometricSignatu
     ///
     /// The key type decides first: the result is the first of `keyTypes` the
     /// device supports that can decrypt with one of `decryptionAlgorithms`,
-    /// with the first algorithm that works for it. Classical decryption works
-    /// with RSA and P-256 keys. With no algorithm asked for, it is simply the
-    /// first supported type. Nil if nothing in the lists can be created.
+    /// with the first algorithm that works for it. X-Wing works beside every
+    /// type, where the device has it; classical decryption only with RSA and
+    /// P-256 keys. With no algorithm asked for, it is simply the first
+    /// supported type. Nil if nothing in the lists can be created.
     ///
     /// The checks are only made when the answer matters: the first ML-DSA
-    /// check generates a throwaway Secure Enclave key.
+    /// check generates a throwaway Secure Enclave key, and the first X-Wing
+    /// check runs its self-tests.
     fileprivate static func selectKey(
         keyTypes: [KeyType],
         decryptionAlgorithms: [DecryptionAlgorithm],
-        isKeyTypeSupported: (KeyType) -> Bool = BiometricSignaturePlugin.isSupported
+        isKeyTypeSupported: (KeyType) -> Bool = BiometricSignaturePlugin.isSupported,
+        isXWingSupported: () -> Bool = { BiometricSignaturePlugin.isXWingSupported }
     ) -> KeySelection? {
         for keyType in keyTypes where isKeyTypeSupported(keyType) {
             if decryptionAlgorithms.isEmpty {
@@ -1231,6 +1299,8 @@ public class BiometricSignaturePlugin: NSObject, FlutterPlugin, BiometricSignatu
             for algorithm in decryptionAlgorithms {
                 let works: Bool
                 switch algorithm {
+                case .xWing:
+                    works = isXWingSupported()
                 case .classical:
                     works = canDecrypt(keyType)
                 }
@@ -1807,7 +1877,7 @@ public class BiometricSignaturePlugin: NSObject, FlutterPlugin, BiometricSignatu
         )))
     }
 
-    private func performRsaDecryption(keyAlias: String?, ciphertext: Data, prompt: String, cancelTitle: String?, authenticationType: AuthenticationType, completion: @escaping (Result<DecryptResult, Error>) -> Void) {
+    private func performRsaDecryption(keyAlias: String?, ciphertext: Data, prompt: String, cancelTitle: String?, authenticationType: AuthenticationType, asText: Bool, completion: @escaping (Result<DecryptResult, Error>) -> Void) {
         let keyResult = unwrapRsaKey(keyAlias: keyAlias, prompt: prompt, cancelTitle: cancelTitle)
         guard let rsaPrivateKey = keyResult.key else {
                let failure = refineFailure(keyResult.error, "Failed to access/unwrap RSA key", keyAlias: keyAlias)
@@ -1829,15 +1899,15 @@ public class BiometricSignaturePlugin: NSObject, FlutterPlugin, BiometricSignatu
             decryptedData = pkcs1Result
         }
 
-        guard let str = String(data: decryptedData, encoding: .utf8) else {
+        guard let result = Self.decryptedResult(decryptedData, asText: asText, authenticationType: authenticationType) else {
             completion(.success(DecryptResult(decryptedData: nil, error: "Decryption Error: Invalid UTF-8", code: .unknown)))
             return
         }
 
-        completion(.success(DecryptResult(decryptedData: str, error: nil, code: .success, authenticationType: authenticationType)))
+        completion(.success(result))
     }
 
-    private func performEcDecryption(keyAlias: String?, ciphertext: Data, prompt: String, cancelTitle: String?, authenticationType: AuthenticationType, completion: @escaping (Result<DecryptResult, Error>) -> Void) {
+    private func performEcDecryption(keyAlias: String?, ciphertext: Data, prompt: String, cancelTitle: String?, authenticationType: AuthenticationType, asText: Bool, completion: @escaping (Result<DecryptResult, Error>) -> Void) {
          let keyResult = getEcPrivateKey(keyAlias: keyAlias, prompt: prompt, cancelTitle: cancelTitle)
          guard let ecKey = keyResult.key else {
                let failure = refineFailure(keyResult.error, "EC Key not found or auth failed", keyAlias: keyAlias)
@@ -1855,13 +1925,13 @@ public class BiometricSignaturePlugin: NSObject, FlutterPlugin, BiometricSignatu
 
         var error: Unmanaged<CFError>?
         guard let decrypted = SecKeyCreateDecryptedData(ecKey, .eciesEncryptionStandardX963SHA256AESGCM, ciphertext as CFData, &error) as Data?,
-              let str = String(data: decrypted, encoding: .utf8) else {
+              let result = Self.decryptedResult(decrypted, asText: asText, authenticationType: authenticationType) else {
              let msg = error?.takeRetainedValue().localizedDescription ?? "Unknown"
              let failure = refineFailure(.unknown, "Decryption Error: \(msg)", keyAlias: keyAlias)
              completion(.success(DecryptResult(decryptedData: nil, error: failure.message, code: failure.code)))
              return
         }
-        completion(.success(DecryptResult(decryptedData: str, error: nil, code: .success, authenticationType: authenticationType)))
+        completion(.success(result))
     }
 
     // MARK: - Helpers
@@ -2031,6 +2101,8 @@ public class BiometricSignaturePlugin: NSObject, FlutterPlugin, BiometricSignatu
         SecItemDelete(rsaQuery as CFDictionary)
 
         MLDSAKeyStore.delete(keyAlias)
+        XWingSeedStore.delete(keyAlias)
+        XWingKeyStore.delete(keyAlias)
 
         _ = DomainState.deleteSaved(keyAlias)
         _ = InvalidationSetting.delete(keyAlias)
@@ -2325,9 +2397,63 @@ public class BiometricSignaturePlugin: NSObject, FlutterPlugin, BiometricSignatu
     }
 }
 
+// MARK: - Decrypting to bytes
+
+extension BiometricSignaturePlugin {
+    func decryptBytes(
+        payload: FlutterStandardTypedData,
+        keyAlias: String?,
+        config: DecryptConfig?,
+        promptMessage: String?,
+        completion: @escaping (Result<DecryptResult, Error>) -> Void
+    ) {
+        let ciphertext = payload.data
+        guard !ciphertext.isEmpty else {
+            completion(.success(DecryptResult(error: "Payload is required", code: .invalidInput)))
+            return
+        }
+        decryptCiphertext(ciphertext, keyAlias: keyAlias, config: config, promptMessage: promptMessage, asText: false, completion: completion)
+    }
+
+    /// The result of a successful decryption: the plaintext as text for
+    /// `decrypt`, or as the bytes themselves for `decryptBytes`. Nil when text
+    /// was asked for and the plaintext isn't UTF-8.
+    fileprivate static func decryptedResult(
+        _ plaintext: Data,
+        asText: Bool,
+        authenticationType: AuthenticationType
+    ) -> DecryptResult? {
+        guard asText else {
+            return DecryptResult(
+                code: .success,
+                authenticationType: authenticationType,
+                decryptedBytes: FlutterStandardTypedData(bytes: plaintext)
+            )
+        }
+        guard let text = String(data: plaintext, encoding: .utf8) else { return nil }
+        return DecryptResult(decryptedData: text, code: .success, authenticationType: authenticationType)
+    }
+}
+
 // MARK: - Decryption algorithms
 
 extension BiometricSignaturePlugin {
+    /// The longest HPKE `info` value `decrypt` accepts (`DecryptConfig.info`).
+    /// HPKE itself allows far more; this keeps a caller's mistake from being
+    /// hashed megabyte by megabyte.
+    fileprivate static let maxHpkeInfoBytes = 65535
+
+    /// What `createKeys` reports when an X-Wing key is asked for and can't be
+    /// created.
+    fileprivate static let xWingUnsupportedMessage = "X-Wing decryption keys are not supported on this device"
+
+    /// Whether X-Wing decryption keys can be created and used here: the
+    /// signing key next to one needs the Secure Enclave, the seed needs the
+    /// data protection keychain, and an engine has to pass its self-test.
+    fileprivate static var isXWingSupported: Bool {
+        SecureEnclave.isAvailable && XWingSeedStore.isUsable && XWingEngine.isAvailable
+    }
+
     func supportedDecryptionAlgorithms(algorithmsToCheck: [DecryptionAlgorithm]?, completion: @escaping (Result<[DecryptionAlgorithm], Error>) -> Void) {
         DispatchQueue.global(qos: .userInitiated).async {
             let algorithms = Self.unique(
@@ -2338,8 +2464,201 @@ extension BiometricSignaturePlugin {
                     // The Secure Enclave P-256 key decrypts, or unwraps the
                     // RSA key that does.
                     return SecureEnclave.isAvailable
+                case .xWing:
+                    return Self.isXWingSupported
                 }
             }))
+        }
+    }
+}
+
+// MARK: - X-Wing decryption keys
+
+extension BiometricSignaturePlugin {
+    /// Wraps `createKeys`' completion so that a successfully created signing
+    /// key is followed by the alias's X-Wing key, and the result describes
+    /// both. If the X-Wing key can't be created the signing key is deleted
+    /// again: the caller asked for a pair, and gets it or nothing.
+    ///
+    /// The seed gets the user-authentication policy of the signing key: the
+    /// same biometry or device-credential requirement, in the keychain's
+    /// terms. Creating it never prompts.
+    fileprivate func creatingXWingKey(
+        before completion: @escaping (Result<KeyCreationResult, Error>) -> Void,
+        keyAlias: String?,
+        keyFormat: KeyFormat,
+        requireAuthentication: Bool,
+        useDeviceCredentials: Bool,
+        biometryCurrentSet: Bool
+    ) -> (Result<KeyCreationResult, Error>) -> Void {
+        return { result in
+            guard case .success(var created) = result, created.code == .success else {
+                completion(result)
+                return
+            }
+            do {
+                let rawPublicKey = try Self.createXWingKey(
+                    keyAlias: keyAlias,
+                    requireAuthentication: requireAuthentication,
+                    useDeviceCredentials: useDeviceCredentials,
+                    biometryCurrentSet: biometryCurrentSet
+                )
+                created.decryptingPublicKey = self.formatSpki(
+                    XWingFormat.subjectPublicKeyInfo(rawPublicKey: rawPublicKey), format: keyFormat)
+                created.decryptionAlgorithm = .xWing
+                created.isHybridMode = true
+                completion(.success(created))
+            } catch {
+                self.deleteExistingKeys(keyAlias)
+                completion(.success(KeyCreationResult(error: "X-Wing Key Gen Error: \(error)", code: .unknown)))
+            }
+        }
+    }
+
+    /// Generates an X-Wing key for `keyAlias` and stores it: the seed behind
+    /// the authentication the signing key has, the public key in the clear.
+    /// Returns the raw public key.
+    private static func createXWingKey(
+        keyAlias: String?,
+        requireAuthentication: Bool,
+        useDeviceCredentials: Bool,
+        biometryCurrentSet: Bool
+    ) throws -> Data {
+        // As for the signing key: a key that needs the user needs a passcode
+        // on the device; one that doesn't is usable after the first unlock.
+        let secAccessible: CFString = requireAuthentication
+            ? kSecAttrAccessibleWhenPasscodeSetThisDeviceOnly
+            : kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+        let protection: XWingSeedStore.Protection
+        if requireAuthentication {
+            let flags: SecAccessControlCreateFlags = useDeviceCredentials
+                ? .userPresence
+                : (biometryCurrentSet ? .biometryCurrentSet : .biometryAny)
+            guard let accessControl = SecAccessControlCreateWithFlags(kCFAllocatorDefault, secAccessible, flags, nil) else {
+                throw XWingError.storage("Failed to create access control")
+            }
+            protection = .accessControl(accessControl)
+        } else {
+            protection = .accessible(secAccessible)
+        }
+
+        var seed = try XWingEngine.generateSeed()
+        defer { seed.resetBytes(in: 0..<seed.count) }
+        let rawPublicKey = try XWingEngine.publicKey(seed: seed)
+
+        let status = XWingSeedStore.save(seed, keyAlias: keyAlias, protection: protection)
+        guard status == errSecSuccess else {
+            throw XWingError.storage("Failed to store the X-Wing seed (\(status))")
+        }
+        guard XWingKeyStore.save(rawPublicKey, keyAlias: keyAlias, accessible: secAccessible) else {
+            XWingSeedStore.delete(keyAlias)
+            throw XWingError.storage("Failed to store the X-Wing public key")
+        }
+        return rawPublicKey
+    }
+
+    /// Opens an HPKE payload with the alias's X-Wing key.
+    ///
+    /// Everything that can be decided without the user is decided first: a
+    /// payload too short to be one, and a key an enrollment change
+    /// invalidated. Reading the seed is what prompts, so the rest runs off
+    /// the main thread. The seed lives in this process from then until the
+    /// payload is opened, and is cleared after.
+    fileprivate func performXWingDecryption(
+        keyAlias: String?,
+        publicKey: Data,
+        payload: Data,
+        info: Data,
+        prompt: String,
+        cancelTitle: String?,
+        asText: Bool,
+        completion: @escaping (Result<DecryptResult, Error>) -> Void
+    ) {
+        guard payload.count >= XWingFormat.minimumPayloadLength else {
+            completion(.success(DecryptResult(
+                error: "Invalid X-Wing payload: too short (\(payload.count) bytes, at least \(XWingFormat.minimumPayloadLength))",
+                code: .invalidInput
+            )))
+            return
+        }
+        if isInvalidatedByEnrollmentChange(keyAlias) {
+            completion(.success(DecryptResult(error: Self.keyInvalidatedMessage, code: .keyInvalidated)))
+            return
+        }
+        let authenticationType = resolveAuthenticationType(keyAlias: keyAlias)
+
+        DispatchQueue.global(qos: .userInitiated).async {
+            // The keychain authenticates through this context when the seed's
+            // access control asks for it.
+            let context = LAContext()
+            context.localizedReason = prompt
+            Self.applyCancelTitle(cancelTitle, to: context)
+
+            let loaded = XWingSeedStore.load(keyAlias, context: context)
+            guard var seed = loaded.seed else {
+                var code = self.mapSecError(loaded.status)
+                var message = "Failed to access the X-Wing key (\(loaded.status))"
+                // A seed bound to the enrolled biometrics is gone once they
+                // change, which the keychain reports as a missing item.
+                if (code == .keyNotFound || code == .unknown || code == .authenticationFailed)
+                    && self.isInvalidatedByEnrollmentChange(keyAlias) {
+                    code = .keyInvalidated
+                    message = Self.keyInvalidatedMessage
+                }
+                completion(.success(DecryptResult(error: message, code: code)))
+                return
+            }
+            defer { seed.resetBytes(in: 0..<seed.count) }
+
+            let plaintext: Data
+            do {
+                plaintext = try XWingEngine.open(seed: seed, expectedPublicKey: publicKey, payload: payload, info: info)
+            } catch XWingError.payloadRejected {
+                completion(.success(DecryptResult(error: "\(XWingError.payloadRejected)", code: .invalidInput)))
+                return
+            } catch {
+                completion(.success(DecryptResult(error: "Decryption Error: \(error)", code: .unknown)))
+                return
+            }
+
+            // HPKE plaintexts are bytes. `decrypt` returns text, so there the
+            // plaintext has to be text.
+            guard let result = Self.decryptedResult(plaintext, asText: asText, authenticationType: authenticationType) else {
+                completion(.success(DecryptResult(
+                    error: "The decrypted data is not valid UTF-8 text: use decryptBytes",
+                    code: .invalidInput
+                )))
+                return
+            }
+            completion(.success(result))
+        }
+    }
+
+    /// Wraps `getKeyInfo`'s completion so that an existing key's description
+    /// includes the alias's X-Wing key, if it has one. Reads the public
+    /// record only, so nothing prompts.
+    fileprivate func describingXWingKey(
+        before completion: @escaping (Result<KeyInfo, Error>) -> Void,
+        keyAlias: String?,
+        keyFormat: KeyFormat
+    ) -> (Result<KeyInfo, Error>) -> Void {
+        return { result in
+            guard case .success(var info) = result, info.exists == true,
+                  let rawPublicKey = XWingKeyStore.load(keyAlias) else {
+                completion(result)
+                return
+            }
+            info.isHybridMode = true
+            info.decryptingPublicKey = self.formatSpki(
+                XWingFormat.subjectPublicKeyInfo(rawPublicKey: rawPublicKey), format: keyFormat)
+            info.decryptionAlgorithm = .xWing
+            // `isValid` speaks for both keys. The enrollment check behind it
+            // already does, as both carry the same policy; what is left is
+            // that the seed is still there.
+            if info.isValid == true && !XWingSeedStore.exists(keyAlias) {
+                info.isValid = false
+            }
+            completion(.success(info))
         }
     }
 }

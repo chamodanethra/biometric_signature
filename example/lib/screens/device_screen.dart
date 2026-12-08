@@ -180,9 +180,12 @@ class DeviceScreen extends StatelessWidget {
                   const NoteList([
                     'classical is RSA-OAEP or P-256 ECIES with the signing '
                         'key (or the key beside it in Android hybrid mode).',
-                    'List it in CreateKeysConfig.decryptionAlgorithms for a '
-                        'key that decrypts: createKeys returns notSupported '
-                        'when no listed key type can.',
+                    'xWing is a separate post-quantum decryption key '
+                        '(ML-KEM-768 + X25519, used through HPKE). List it '
+                        'first in CreateKeysConfig.decryptionAlgorithms and '
+                        'classical after it to fall back where it is '
+                        'missing; alone, createKeys returns notSupported '
+                        'there.',
                     'Never prompts.',
                   ]),
                 ],

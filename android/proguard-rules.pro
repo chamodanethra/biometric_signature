@@ -10,6 +10,11 @@
 -keep class com.visionflutter.biometric_signature.BiometricAvailability { *; }
 -keep class com.visionflutter.biometric_signature.KeyInfo { *; }
 
+# The X-Wing native library finds these methods by name.
+-keep class com.visionflutter.biometric_signature.XWingNative {
+    native <methods>;
+}
+
 # Keep class names only (not members) for readable stack traces
 -keepnames class com.visionflutter.biometric_signature.**
 

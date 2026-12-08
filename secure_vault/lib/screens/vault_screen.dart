@@ -167,6 +167,9 @@ class _ShreddedBanner extends StatelessWidget {
                 : 'New key registered, but the sync failed: $syncError',
           KeyCreationFailed(:final code) =>
             'Key creation failed: ${guidanceFor(code).title} (${code.name}).',
+          KeyBindingFailed(:final code) =>
+            'The new key was not confirmed: ${guidanceFor(code).title} '
+                '(${code.name}). Open the key status to try again.',
           RegistrationFailed(:final message) => 'Registration failed: $message',
         });
   }
