@@ -31,10 +31,11 @@ inject faults. It is demo code, not a production design; see
  Provisioning server (in-process demo)            This device
  ─────────────────────────────────────            ────────────────────────────────────────
                                                    createKeys(keyAlias: 'vault',
-                                                     enableDecryption: true, ...)
+                                                     decryptionAlgorithms: [...], ...)
                                                      → key pair in the TEE / Secure Enclave
  POST /vault/register  ◄─────────────────────────  publicKey, decryptingPublicKey,
-   EncryptionTarget.resolve(platform, key)           algorithm, isHybridMode, platform
+   EncryptionTarget.resolve(platform, key)           keyType, decryptionAlgorithm,
+                                                     isHybridMode, platform
    → scheme (never from a UI toggle)
  POST /vault/sync      ─────────────────────────►  sealed items → stored as ciphertext
    seals each secret with the scheme                 (title, size, dates stay in the clear)
@@ -66,16 +67,23 @@ registration (`EncryptionTarget.resolve` in `examples_shared`).
 | Android | **RSA-OAEP** | Hardware RSA-2048 keystore key with the decrypt purpose | `publicKey` | RSA-OAEP, SHA-256, MGF1-SHA-1 |
 | iOS, macOS | **EC** (default) | One Secure Enclave P-256 key that signs and decrypts | `publicKey` | ECIES, Apple variant (`eciesEncryptionStandardX963SHA256AESGCM`) |
 | iOS, macOS | **RSA-OAEP** | An RSA-2048 key, stored wrapped by a Secure Enclave key; it signs and decrypts (`isHybridMode: false`) | `publicKey` | RSA-OAEP, SHA-256, MGF1-SHA-256 |
-| Windows | — | Windows Hello RSA key | — | None: `decrypt()` returns `notAvailable` |
+| Windows | — | None: Windows Hello keys only sign, so `createKeys` returns `notSupported` for a key that decrypts | — | None: `decrypt()` returns `notAvailable` |
 
-`enableDecryption: true` matters only on Android. iOS and macOS keys always
-decrypt and ignore it.
+The vault asks for the key with one entry in each list: `keyTypes` is
+`[ecdsaP256]` or `[rsa2048]`, and `decryptionAlgorithms` is `[classical]`.
+The user chose a key type, so nothing else may be created in its place. (An
+app that just wants the best key a device has would list several key types,
+in order of preference, and read what it got from `keyType`.)
+
+`[classical]` changes what is created only on Android, where a key doesn't
+decrypt unless it is created to: an EC key becomes a hybrid key and an RSA key
+gets the decrypt purpose. iOS and macOS RSA and P-256 keys always decrypt.
 
 Only these two choices exist because a vault key has to decrypt. The plugin's
-`ecdsaP384`, `mlDsa65` and `mlDsa87` types only sign: `createKeys` returns
-`invalidInput` for `enableDecryption` with them, and `decrypt()` returns
-`notSupported` for an ML-DSA key. (`rsa3072` decrypts exactly like `rsa`; the
-vault keeps RSA-2048 so the 190-byte OAEP limit below holds.)
+`ecdsaP384`, `mlDsa65` and `mlDsa87` types only sign: `createKeys` passes over
+them when `classical` is asked for, and `decrypt()` returns `notSupported` for
+an ML-DSA key. (`rsa3072` decrypts exactly like `rsa2048`; the vault keeps
+RSA-2048 so the 190-byte OAEP limit below holds.)
 
 Prompts at setup: Android hybrid EC shows one prompt during `createKeys`, to
 wrap the decryption key. Android RSA and Apple keys are created without a
@@ -89,8 +97,8 @@ nothing to reveal. You can still use **Seal a secret for another vault**.
 | API / option | Where | Why |
 |---|---|---|
 | `biometricAuthAvailable()`, `isDeviceLockSet()` | Setup preflight | Shows `passcodeNotSet` / `notEnrolled` guidance before key creation |
-| `createKeys(keyAlias: 'vault', ...)` with `CreateKeysConfig(signatureType: ecdsa \| rsa, enableDecryption: true, setInvalidatedByBiometricEnrollment: true, useDeviceCredentials, failIfExists: true, promptSubtitle, promptDescription, cancelButtonText)` | Setup, re-provision | The vault key. `failIfExists` never silently overwrites a key that survived a reinstall |
-| `KeyCreationResult.publicKey`, `decryptingPublicKey`, `algorithm`, `keySize`, `isHybridMode` | Registration | The server resolves the scheme from these |
+| `createKeys(keyAlias: 'vault', ...)` with `CreateKeysConfig(keyTypes: [ecdsaP256] \| [rsa2048], decryptionAlgorithms: [classical], setInvalidatedByBiometricEnrollment: true, useDeviceCredentials, failIfExists: true, promptSubtitle, promptDescription, cancelButtonText)` | Setup, re-provision | The vault key. `failIfExists` never silently overwrites a key that survived a reinstall |
+| `KeyCreationResult.publicKey`, `decryptingPublicKey`, `keyType`, `decryptionAlgorithm`, `isHybridMode` | Registration | The server resolves the scheme from these |
 | `getKeyInfo(keyAlias: 'vault', checkValidity: true)` (via `probeKey`) | Launch, key status, after an unexpected `decrypt` failure, "register the existing key" | Tells an invalidated or missing key from a damaged ciphertext |
 | `getKeyInfo(keyFormat: KeyFormat.pem)` | Share → My address | The address carries the PEM public key |
 | `biometricKeyExists(checkValidity: true)` | Key status | |
@@ -304,7 +312,8 @@ plugin with real cryptography. They cover:
   and Apple RSA-OAEP (MGF1-SHA-256), through the real `decrypt()` API with base64
   and hex payloads;
 - envelopes and prompt-free notes;
-- Windows (`notAvailable`);
+- Windows (no vault key is created: `createKeys` returns `notSupported`, and
+  `decrypt()` `notAvailable`);
 - invalidation → `keyInvalidated` → re-provisioning, with server secrets
   restored and device notes lost;
 - a missing key (`keyNotFound`) and a key that survived a reinstall

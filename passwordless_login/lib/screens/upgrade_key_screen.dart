@@ -6,7 +6,7 @@ import '../app_scope.dart';
 import '../client/accounts.dart';
 import '../client/auth_client.dart';
 import '../client/outcome.dart';
-import '../client/signature_types.dart';
+import '../client/key_types.dart';
 import '../widgets/app_scaffold.dart';
 import '../widgets/outcome_view.dart';
 import 'attestation_report_screen.dart';
@@ -28,8 +28,8 @@ class UpgradeKeyScreen extends StatefulWidget {
 }
 
 class _UpgradeKeyScreenState extends State<UpgradeKeyScreen> {
-  AuthOutcome<List<SignatureType>>? _targets;
-  SignatureType? _chosen;
+  AuthOutcome<List<KeyType>>? _targets;
+  KeyType? _chosen;
   bool _busy = false;
   String? _step;
   AuthOutcome<Registration>? _outcome;
@@ -46,11 +46,11 @@ class _UpgradeKeyScreenState extends State<UpgradeKeyScreen> {
     if (mounted) setState(() => _targets = targets);
   }
 
-  Future<void> _upgrade(SignatureType type) {
+  Future<void> _upgrade(KeyType type) {
     _chosen = type;
     return _run(() => AppScope.of(context).client.upgradeKey(
           account: widget.account,
-          signatureType: type,
+          keyType: type,
           onProgress: _progress,
         ));
   }
@@ -100,7 +100,7 @@ class _UpgradeKeyScreenState extends State<UpgradeKeyScreen> {
       body: PageList(children: [
         SectionCard(
           title: 'New key type',
-          subtitle: 'isSignatureTypeSupported() and the server’s algorithm '
+          subtitle: 'supportedKeyTypes() and the server’s algorithm '
               'policy',
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -129,7 +129,7 @@ class _UpgradeKeyScreenState extends State<UpgradeKeyScreen> {
                         enabled: !_busy,
                         leading: const Icon(Icons.key),
                         title: Text(type.label),
-                        subtitle: Text('signatureType: ${type.name} · signs '
+                        subtitle: Text('keyTypes: [${type.name}] · signs '
                             'with ${type.algorithm.label}'),
                         trailing: const Icon(Icons.chevron_right),
                         onTap: () => _upgrade(type),

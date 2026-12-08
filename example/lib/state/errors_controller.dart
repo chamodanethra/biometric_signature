@@ -74,9 +74,8 @@ class ErrorsController extends ExplorerController {
   /// Last outcome per trigger.
   final Map<ErrorTrigger, TriggerOutcome> outcomes = {};
 
-  SignatureType get _signatureType => state.capabilities.supportsEcKeys
-      ? SignatureType.ecdsa
-      : SignatureType.rsa;
+  KeyType get _keyType =>
+      state.capabilities.supportsEcKeys ? KeyType.ecdsaP256 : KeyType.rsa2048;
 
   static TriggerOutcome _expect(
     BiometricError expected,
@@ -118,7 +117,7 @@ class ErrorsController extends ExplorerController {
         final r = await api.createKeys(
           keyAlias: KeyAlias.errorsScratch.value,
           config: CreateKeysConfig(
-            signatureType: _signatureType,
+            keyTypes: [_keyType],
             attestationChallenge: secureRandomBytes(129),
           ),
           promptMessage: 'Explorer: invalid attestation challenge',
@@ -136,7 +135,7 @@ class ErrorsController extends ExplorerController {
         final r = await api.createKeys(
           keyAlias: KeyAlias.errorsScratch.value,
           config: CreateKeysConfig(
-            signatureType: _signatureType,
+            keyTypes: [_keyType],
             attestationChallenge: secureRandomBytes(32),
           ),
           promptMessage: 'Explorer: attestation outside Android',
@@ -169,7 +168,7 @@ class ErrorsController extends ExplorerController {
             successHint: 'Authentication succeeded; keep failing instead.');
       case ErrorTrigger.invalidationCreate:
         final config = CreateKeysConfig(
-          signatureType: _signatureType,
+          keyTypes: [_keyType],
           setInvalidatedByBiometricEnrollment: true,
           requireAuthentication: true,
           useDeviceCredentials: false,
@@ -216,7 +215,7 @@ class ErrorsController extends ExplorerController {
     final first = await api.createKeys(
       keyAlias: alias,
       config: CreateKeysConfig(
-        signatureType: _signatureType,
+        keyTypes: [_keyType],
         requireAuthentication: false,
         failIfExists: false,
       ),
@@ -235,7 +234,7 @@ class ErrorsController extends ExplorerController {
     final second = await api.createKeys(
       keyAlias: alias,
       config: CreateKeysConfig(
-        signatureType: _signatureType,
+        keyTypes: [_keyType],
         requireAuthentication: false,
         failIfExists: true,
       ),

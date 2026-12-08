@@ -14,7 +14,7 @@ import 'aliases.dart';
 import 'outcome.dart';
 import 'preflight.dart';
 import 'reconcile.dart';
-import 'signature_types.dart';
+import 'key_types.dart';
 
 /// Reports what a long-running flow is doing (attestation can take seconds).
 typedef ProgressCallback = void Function(String step);
@@ -26,7 +26,7 @@ class KeyOptions {
   const KeyOptions({
     this.allowDeviceCredentials = false,
     this.invalidateOnEnrollment = true,
-    this.signatureType = SignatureType.ecdsa,
+    this.keyTypes = const [KeyType.ecdsaP256, KeyType.rsa2048],
   });
 
   /// `useDeviceCredentials`: the PIN / passcode can also unlock the key.
@@ -39,11 +39,12 @@ class KeyOptions {
   /// allows the passcode is never invalidated.
   final bool invalidateOnEnrollment;
 
-  /// `signatureType`: the kind of key. The default, ECDSA P-256, is what
-  /// every platform creates in secure hardware (Windows ignores it and
-  /// creates RSA-2048). Whether a device can create the others is what
-  /// `isSignatureTypeSupported` reports.
-  final SignatureType signatureType;
+  /// `keyTypes`: the kinds of key, in order of preference; `createKeys`
+  /// makes the first one the device supports. The default is ECDSA P-256,
+  /// which Android, iOS and macOS create in secure hardware, then RSA-2048,
+  /// the one type Windows Hello has. What a device can create is what
+  /// `supportedKeyTypes` reports.
+  final List<KeyType> keyTypes;
 }
 
 /// A completed registration, recovery or key upgrade.
@@ -139,11 +140,8 @@ class LoginTrace extends ChangeNotifier {
   /// The signature, base64.
   String? signature;
 
-  /// `SignatureResult.algorithm`.
-  String? algorithm;
-
-  /// `SignatureResult.keySize`.
-  int? keySize;
+  /// `SignatureResult.keyType`.
+  KeyType? keyType;
 
   /// `SignatureResult.authenticationType` (client-reported).
   AuthenticationType? authenticationType;
@@ -312,7 +310,7 @@ class AuthClient {
     return _upload(pending, created.value, onProgress);
   }
 
-  /// Replaces [account]'s key with a new key of [signatureType] ("upgrade
+  /// Replaces [account]'s key with a new key of [keyType] ("upgrade
   /// key algorithm"), without the recovery code: the current key authorises
   /// the new one.
   ///
@@ -330,15 +328,15 @@ class AuthClient {
   /// `notSupported` before anything is sent.
   Future<AuthOutcome<Registration>> upgradeKey({
     required LocalAccount account,
-    required SignatureType signatureType,
+    required KeyType keyType,
     ProgressCallback? onProgress,
   }) async {
     final unsettled = await _startOver<Registration>();
     if (unsettled != null) return unsettled;
-    if (!await api.isSignatureTypeSupported(signatureType)) {
+    if (!(await api.supportedKeyTypes({keyType})).contains(keyType)) {
       return Blocked(guidanceFor(BiometricError.notSupported),
-          rawMessage: 'This device cannot create ${signatureType.label} keys '
-              '(isSignatureTypeSupported).');
+          rawMessage: 'This device cannot create ${keyType.label} keys '
+              '(supportedKeyTypes).');
     }
     onProgress?.call('Requesting a rotation nonce…');
     final begin = await _call(ApiRoutes.rotateBegin, {
@@ -359,11 +357,12 @@ class AuthClient {
     final options = KeyOptions(
       allowDeviceCredentials: account.allowDeviceCredentials,
       invalidateOnEnrollment: account.invalidateOnEnrollment,
-      signatureType: signatureType,
+      // Exactly this type: an upgrade must not end up as something else.
+      keyTypes: [keyType],
     );
     final created = await _createKey(
       alias: alias,
-      promptMessage: 'Create a ${signatureType.label} sign-in key for '
+      promptMessage: 'Create a ${keyType.label} sign-in key for '
           '${account.username}',
       challenge: base64.decode(challenge['challenge'] as String),
       attestationRequired: challenge['attestation'] == 'required',
@@ -440,11 +439,11 @@ class AuthClient {
     });
   }
 
-  /// The signature types [account]'s key can be upgraded to: those this
-  /// device can create (`isSignatureTypeSupported`), the server's algorithm
+  /// The key types [account]'s key can be upgraded to: those this device
+  /// can create (`supportedKeyTypes`), the server's algorithm
   /// policy accepts, and that are not weaker than the current key (an equal
-  /// strength is a plain re-enrollment). In [SignatureType] order.
-  Future<AuthOutcome<List<SignatureType>>> upgradeTargets(
+  /// strength is a plain re-enrollment). In [KeyType] order.
+  Future<AuthOutcome<List<KeyType>>> upgradeTargets(
       LocalAccount account) async {
     final response = await _call(ApiRoutes.deviceStatus, {
       'userId': account.userId,
@@ -459,12 +458,13 @@ class AuthClient {
             .publicKey));
     final allowed = (status['allowedAlgorithms'] as List).toSet();
     final minimumRsaBits = status['minimumRsaBits'] as int;
+    final supported = await api.supportedKeyTypes();
     return Success([
-      for (final type in SignatureType.values)
+      for (final type in KeyType.values)
         if (allowed.contains(type.algorithm.name) &&
             (type.rsaBits ?? minimumRsaBits) >= minimumRsaBits &&
             type.strengthRank >= current &&
-            await api.isSignatureTypeSupported(type))
+            supported.contains(type))
           type,
     ]);
   }
@@ -574,8 +574,9 @@ class AuthClient {
 
   CreateKeysConfig _keysConfig(KeyOptions options, Uint8List? challenge) =>
       CreateKeysConfig(
-        // Windows turns ecdsa into an RSA-2048 Windows Hello key.
-        signatureType: options.signatureType,
+        // In order of preference. With the default, Windows Hello creates
+        // its RSA-2048 key because the list names it, not as a substitute.
+        keyTypes: options.keyTypes,
         enforceBiometric: true,
         // Never silently overwrite a key another flow still relies on.
         failIfExists: true,
@@ -842,8 +843,7 @@ class AuthClient {
     }
     t
       ..signature = signature
-      ..algorithm = result.algorithm
-      ..keySize = result.keySize
+      ..keyType = result.keyType
       ..authenticationType = result.authenticationType
       ..changed();
 

@@ -44,45 +44,45 @@ class KeyAlgorithmTest {
     fun `every signature type has its own keystore parameters`() {
         assertEquals(
             KeyAlgorithmSpec("RSA", rsaKeySizeBits = 2048, digest = "SHA-256", strongBoxEligible = true, supportsDecryption = true),
-            keyAlgorithmSpecFor(SignatureType.RSA)
+            keyAlgorithmSpecFor(KeyType.RSA2048)
         )
         assertEquals(
             KeyAlgorithmSpec("EC", ecCurve = "secp256r1", digest = "SHA-256", strongBoxEligible = true, supportsDecryption = true),
-            keyAlgorithmSpecFor(SignatureType.ECDSA)
+            keyAlgorithmSpecFor(KeyType.ECDSA_P256)
         )
         assertEquals(
             KeyAlgorithmSpec("RSA", rsaKeySizeBits = 3072, digest = "SHA-256", supportsDecryption = true),
-            keyAlgorithmSpecFor(SignatureType.RSA3072)
+            keyAlgorithmSpecFor(KeyType.RSA3072)
         )
         assertEquals(
             KeyAlgorithmSpec("EC", ecCurve = "secp384r1", digest = "SHA-384"),
-            keyAlgorithmSpecFor(SignatureType.ECDSA_P384)
+            keyAlgorithmSpecFor(KeyType.ECDSA_P384)
         )
-        assertEquals(KeyAlgorithmSpec("ML-DSA-65", minSdk = 37), keyAlgorithmSpecFor(SignatureType.ML_DSA65))
-        assertEquals(KeyAlgorithmSpec("ML-DSA-87", minSdk = 37), keyAlgorithmSpecFor(SignatureType.ML_DSA87))
+        assertEquals(KeyAlgorithmSpec("ML-DSA-65", minSdk = 37), keyAlgorithmSpecFor(KeyType.ML_DSA65))
+        assertEquals(KeyAlgorithmSpec("ML-DSA-87", minSdk = 37), keyAlgorithmSpecFor(KeyType.ML_DSA87))
     }
 
     @Test
     fun `only RSA-2048 and P-256 may ask for StrongBox`() {
-        val eligible = SignatureType.values().filter { keyAlgorithmSpecFor(it).strongBoxEligible }
-        assertEquals(listOf(SignatureType.RSA, SignatureType.ECDSA), eligible)
+        val eligible = KeyType.values().filter { keyAlgorithmSpecFor(it).strongBoxEligible }
+        assertEquals(listOf(KeyType.RSA2048, KeyType.ECDSA_P256), eligible)
     }
 
     @Test
     fun `P-384 and ML-DSA keys cannot decrypt`() {
-        val decrypting = SignatureType.values().filter { keyAlgorithmSpecFor(it).supportsDecryption }
-        assertEquals(listOf(SignatureType.RSA, SignatureType.ECDSA, SignatureType.RSA3072), decrypting)
+        val decrypting = KeyType.values().filter { keyAlgorithmSpecFor(it).supportsDecryption }
+        assertEquals(listOf(KeyType.RSA2048, KeyType.ECDSA_P256, KeyType.RSA3072), decrypting)
     }
 
     @Test
     fun `only the ML-DSA specs are ML-DSA and only the RSA specs are RSA`() {
         assertEquals(
-            listOf(SignatureType.ML_DSA65, SignatureType.ML_DSA87),
-            SignatureType.values().filter { keyAlgorithmSpecFor(it).isMlDsa }
+            listOf(KeyType.ML_DSA65, KeyType.ML_DSA87),
+            KeyType.values().filter { keyAlgorithmSpecFor(it).isMlDsa }
         )
         assertEquals(
-            listOf(SignatureType.RSA, SignatureType.RSA3072),
-            SignatureType.values().filter { keyAlgorithmSpecFor(it).isRsa }
+            listOf(KeyType.RSA2048, KeyType.RSA3072),
+            KeyType.values().filter { keyAlgorithmSpecFor(it).isRsa }
         )
     }
 
@@ -101,6 +101,59 @@ class KeyAlgorithmTest {
         assertEquals(PublicKeyDescription("RSA", 3072), describePublicKey(rsaKey(3072)))
         assertEquals(PublicKeyDescription("EC", 256), describePublicKey(ecKey("secp256r1")))
         assertEquals(PublicKeyDescription("EC", 384), describePublicKey(ecKey("secp384r1")))
+    }
+
+    @Test
+    fun `every key the plugin creates has a key type, and nothing else does`() {
+        assertEquals(KeyType.RSA2048, keyTypeOf(rsaKey(2048)))
+        assertEquals(KeyType.RSA3072, keyTypeOf(rsaKey(3072)))
+        assertEquals(KeyType.ECDSA_P256, keyTypeOf(ecKey("secp256r1")))
+        assertEquals(KeyType.ECDSA_P384, keyTypeOf(ecKey("secp384r1")))
+        assertEquals(KeyType.ML_DSA65, keyTypeOf(mlDsaKey(mlDsaSpki(0x12, 1952))))
+        assertEquals(KeyType.ML_DSA87, keyTypeOf(mlDsaKey(mlDsaSpki(0x13, 2592))))
+        // ML-DSA-44, and sizes the plugin never generates.
+        assertNull(keyTypeOf(mlDsaKey(mlDsaSpki(0x11, 1312))))
+        assertNull(keyTypeOf(PublicKeyDescription("RSA", 4096)))
+        assertNull(keyTypeOf(PublicKeyDescription("EC", 521)))
+    }
+
+    /** [selectKey] on a device with [types]. */
+    private fun select(
+        keyTypes: List<KeyType>,
+        decryption: List<DecryptionAlgorithm> = emptyList(),
+        types: Set<KeyType> = KeyType.values().toSet()
+    ): KeySelection? = selectKey(
+        keyTypes,
+        decryption,
+        isKeyTypeSupported = { it in types },
+        decryptsClassically = { keyAlgorithmSpecFor(it).supportsDecryption }
+    )
+
+    @Test
+    fun `createKeys takes the first key type of the list the device supports`() {
+        val classic = setOf(KeyType.RSA2048, KeyType.ECDSA_P256, KeyType.RSA3072, KeyType.ECDSA_P384)
+        val preference = listOf(KeyType.ML_DSA87, KeyType.ML_DSA65, KeyType.ECDSA_P256, KeyType.RSA2048)
+
+        assertEquals(KeySelection(KeyType.ML_DSA87, null), select(preference))
+        assertEquals(KeySelection(KeyType.ECDSA_P256, null), select(preference, types = classic))
+        assertEquals(KeySelection(KeyType.RSA2048, null), select(preference, types = setOf(KeyType.RSA2048)))
+        // Nothing outside the list is ever created.
+        assertNull(select(listOf(KeyType.ML_DSA87, KeyType.ML_DSA65), types = classic))
+        assertNull(select(emptyList()))
+    }
+
+    @Test
+    fun `a key type that can't decrypt as asked is skipped`() {
+        val classical = listOf(DecryptionAlgorithm.CLASSICAL)
+        val preference = listOf(KeyType.ML_DSA65, KeyType.ECDSA_P384, KeyType.ECDSA_P256)
+
+        // ML-DSA and P-384 keys only sign.
+        assertEquals(
+            KeySelection(KeyType.ECDSA_P256, DecryptionAlgorithm.CLASSICAL),
+            select(preference, classical)
+        )
+        // Asked to decrypt, and nothing can: no signing-only key instead.
+        assertNull(select(listOf(KeyType.ML_DSA65, KeyType.ECDSA_P384), classical))
     }
 
     @Test

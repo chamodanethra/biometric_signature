@@ -16,10 +16,10 @@ void main() {
     test('hybrid mode → Android ECIES to decryptingPublicKey', () {
       final s = EncryptionTarget.resolve(
         platform: DevicePlatform.android,
-        algorithm: 'EC',
+        keyType: 'ecdsaP256',
         publicKey: ec,
         decryptingPublicKey: ec2,
-        decryptingAlgorithm: 'EC',
+        decryptionAlgorithm: 'classical',
         isHybridMode: true,
       );
       expect(s, isA<EciesScheme>());
@@ -29,30 +29,57 @@ void main() {
       expect(s.description, contains('empty shared info'));
     });
 
-    test('RSA → OAEP SHA-256 / MGF1-SHA-1, needs enableDecryption', () {
+    test('RSA created to decrypt → OAEP SHA-256 / MGF1-SHA-1', () {
       final s = EncryptionTarget.resolve(
-          platform: DevicePlatform.android, algorithm: 'RSA', publicKey: rsa);
+        platform: DevicePlatform.android,
+        keyType: 'rsa2048',
+        publicKey: rsa,
+        decryptionAlgorithm: 'classical',
+      );
       expect(s, isA<RsaOaepScheme>());
       expect((s as RsaOaepScheme).mgf1, RsaOaepMgf1.sha1);
-      expect(s.description, contains('enableDecryption'));
+      expect(s.description, contains('decryptionAlgorithms'));
       expect(s.description, contains('MGF1 with SHA-1'));
+    });
+
+    test('RSA key that was not created to decrypt is unsupported', () {
+      // Its public key looks the same as one that decrypts: only what the
+      // plugin reports as decryptionAlgorithm tells them apart, and nothing
+      // may be sealed to a key that can't open it.
+      for (final keyType in ['rsa2048', 'rsa3072', null]) {
+        final s = EncryptionTarget.resolve(
+            platform: DevicePlatform.android, keyType: keyType, publicKey: rsa);
+        expect(s, isA<UnsupportedScheme>(), reason: '$keyType');
+        expect(s.description, contains('signing-only'));
+        expect(s.description, contains('decryptionAlgorithms'));
+        expect(() => s.encrypt('x'), throwsUnsupportedError);
+      }
+      // And an algorithm an RSA key can't have is not a reason to seal.
+      expect(
+          EncryptionTarget.resolve(
+            platform: DevicePlatform.android,
+            keyType: 'rsa2048',
+            publicKey: rsa,
+            decryptionAlgorithm: 'other',
+          ),
+          isA<UnsupportedScheme>());
     });
 
     test('EC signing-only key is unsupported', () {
       final s = EncryptionTarget.resolve(
           platform: DevicePlatform.android,
-          algorithm: 'EC',
+          keyType: 'ecdsaP256',
           publicKey: ec,
           isHybridMode: false);
       expect(s, isA<UnsupportedScheme>());
-      expect(s.description, contains('enableDecryption'));
+      expect(s.description, contains('decryptionAlgorithms'));
       expect(() => s.encrypt('x'), throwsUnsupportedError);
     });
 
     test('hybrid flag without the decrypting key is unsupported', () {
       final s = EncryptionTarget.resolve(
           platform: DevicePlatform.android,
-          algorithm: 'EC',
+          keyType: 'ecdsaP256',
           publicKey: ec,
           isHybridMode: true);
       expect(s, isA<UnsupportedScheme>());
@@ -63,14 +90,14 @@ void main() {
     for (final platform in [DevicePlatform.ios, DevicePlatform.macos]) {
       test('${platform.label} EC → Apple ECIES to publicKey', () {
         final s = EncryptionTarget.resolve(
-            platform: platform, algorithm: 'EC', publicKey: ec);
+            platform: platform, keyType: 'ecdsaP256', publicKey: ec);
         expect((s as EciesScheme).variant, EciesVariant.apple);
         expect(s.publicKeySpki, base64.decode(ec));
       });
 
       test('${platform.label} RSA → OAEP MGF1-SHA-256 to publicKey', () {
         final s = EncryptionTarget.resolve(
-            platform: platform, algorithm: 'RSA', publicKey: rsa);
+            platform: platform, keyType: 'rsa2048', publicKey: rsa);
         expect((s as RsaOaepScheme).mgf1, RsaOaepMgf1.sha256);
         expect(s.publicKeySpki, base64.decode(rsa));
       });
@@ -79,7 +106,7 @@ void main() {
     test('RSA prefers decryptingPublicKey when present (pre-13.1 iOS)', () {
       final s = EncryptionTarget.resolve(
         platform: DevicePlatform.ios,
-        algorithm: 'RSA',
+        keyType: 'rsa2048',
         publicKey: null,
         decryptingPublicKey: rsa,
         isHybridMode: true,
@@ -102,7 +129,7 @@ void main() {
   test('Windows and other platforms are unsupported', () {
     for (final p in [DevicePlatform.windows, DevicePlatform.other]) {
       final s = EncryptionTarget.resolve(
-          platform: p, algorithm: 'RSA', publicKey: rsa);
+          platform: p, keyType: 'rsa2048', publicKey: rsa);
       expect(s.isSupported, isFalse);
     }
     expect(
@@ -115,11 +142,13 @@ void main() {
   test('bad keys are unsupported, not exceptions', () {
     expect(
         EncryptionTarget.resolve(
-            platform: DevicePlatform.ios, algorithm: 'EC', publicKey: 'zz!'),
+            platform: DevicePlatform.ios,
+            keyType: 'ecdsaP256',
+            publicKey: 'zz!'),
         isA<UnsupportedScheme>());
     expect(
         EncryptionTarget.resolve(
-            platform: DevicePlatform.ios, algorithm: 'EC', publicKey: rsa),
+            platform: DevicePlatform.ios, keyType: 'ecdsaP256', publicKey: rsa),
         isA<UnsupportedScheme>());
     expect(EncryptionTarget.resolve(platform: DevicePlatform.android),
         isA<UnsupportedScheme>());

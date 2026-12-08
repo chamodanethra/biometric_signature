@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 
 import '../app_scope.dart';
 import '../client/accounts.dart';
+import '../client/key_types.dart';
 import '../client/outcome.dart';
 import '../client/reconcile.dart';
 import '../server/models.dart';
@@ -147,9 +148,7 @@ class _AccountDetailScreenState extends State<AccountDetailScreen> {
                   ),
                   KeyValueRow(
                     label: 'Algorithm',
-                    value: info?.algorithm == null
-                        ? ''
-                        : '${info!.algorithm} ${info.keySize ?? ''}'.trim(),
+                    value: info?.keyType?.label ?? '',
                     copyable: false,
                   ),
                   KeyValueRow(

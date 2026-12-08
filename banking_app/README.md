@@ -90,15 +90,16 @@ sequenceDiagram
 
 | Alias | `createKeys` config | Signs | What it proves |
 |---|---|---|---|
-| `device_binding` | `signatureType: ecdsa`, `requireAuthentication: false`, `failIfExists: true`, `attestationChallenge` (Android) | Every request (`createSignature`, text); tier A payloads (`createSignatureFromBytes`) | The request comes from the bound device. Nothing about the user: code running inside the app can use this key without the user, so it cannot satisfy strong-customer-authentication inherence on its own. |
-| `txn_approval` | `signatureType: ecdsa`, `enforceBiometric: true`, `setInvalidatedByBiometricEnrollment: true`, `useDeviceCredentials` (user choice, default off), prompt texts, `failIfExists: true`, `attestationChallenge` (Android) | Tier B and C payloads (`createSignatureFromBytes` + `CreateSignatureConfig`) | A key protected by user authentication approved these exact bytes. On Android, the attestation shows whether the hardware enforces biometric-only use (`userAuthType` 2) or biometric-or-PIN (3). |
+| `device_binding` | `keyTypes: [ecdsaP256, rsa2048]`, `requireAuthentication: false`, `failIfExists: true`, `attestationChallenge` (Android) | Every request (`createSignature`, text); tier A payloads (`createSignatureFromBytes`) | The request comes from the bound device. Nothing about the user: code running inside the app can use this key without the user, so it cannot satisfy strong-customer-authentication inherence on its own. |
+| `txn_approval` | `keyTypes: [ecdsaP256, rsa2048]`, `enforceBiometric: true`, `setInvalidatedByBiometricEnrollment: true`, `useDeviceCredentials` (user choice, default off), prompt texts, `failIfExists: true`, `attestationChallenge` (Android) | Tier B and C payloads (`createSignatureFromBytes` + `CreateSignatureConfig`) | A key protected by user authentication approved these exact bytes. On Android, the attestation shows whether the hardware enforces biometric-only use (`userAuthType` 2) or biometric-or-PIN (3). |
 
 Keys are ECDSA P-256 with SHA-256. On Windows, Windows Hello keys are
-RSA-2048 (PKCS#1 v1.5, SHA-256). The bank picks the algorithm from the
-registered public key, so it also verifies the plugin's other key types
-unchanged: RSA-3072, ECDSA P-384 (SHA-384) and ML-DSA-65 / ML-DSA-87. To try
-one, pass `signatureType` to `KeySetup` (`lib/services.dart`) on a device
-where `isSignatureTypeSupported` reports it.
+RSA-2048 (PKCS#1 v1.5, SHA-256), which is why `keyTypes` lists it behind
+P-256. The bank picks the algorithm from the registered public key, so it also
+verifies the plugin's other key types unchanged: RSA-3072, ECDSA P-384
+(SHA-384) and ML-DSA-65 / ML-DSA-87. To try one, pass `keyTypes` to `KeySetup`
+(`lib/services.dart`), with a type every device has behind it, or on a device
+where `supportedKeyTypes()` reports it.
 
 ## Risk tiers
 

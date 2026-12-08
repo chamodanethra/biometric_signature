@@ -41,7 +41,11 @@ class _KeyStatusScreenState extends State<KeyStatusScreen> {
     return _KeyStatus(health, existsAndValid);
   }
 
-  void _refresh() => setState(() => _status = _load());
+  // A block body: setState asserts that its callback doesn't return the
+  // future it assigns.
+  void _refresh() => setState(() {
+        _status = _load();
+      });
 
   Future<void> _reprovision() async {
     final controller = AppScope.read(context);
@@ -203,9 +207,13 @@ class _KeyStatusScreenState extends State<KeyStatusScreen> {
           KeyValueRow(
               label: 'isValid', value: show(info.isValid), copyable: false),
           KeyValueRow(
-              label: 'algorithm', value: show(info.algorithm), copyable: false),
+              label: 'keyType',
+              value: show(info.keyType?.name),
+              copyable: false),
           KeyValueRow(
-              label: 'keySize', value: show(info.keySize), copyable: false),
+              label: 'decryptionAlgorithm',
+              value: show(info.decryptionAlgorithm?.name),
+              copyable: false),
           KeyValueRow(
               label: 'isHybridMode',
               value: show(info.isHybridMode),
@@ -217,14 +225,6 @@ class _KeyStatusScreenState extends State<KeyStatusScreen> {
             copyable: false,
           ),
           if (info.decryptingPublicKey != null) ...[
-            KeyValueRow(
-                label: 'decryptingAlgorithm',
-                value: show(info.decryptingAlgorithm),
-                copyable: false),
-            KeyValueRow(
-                label: 'decryptingKeySize',
-                value: show(info.decryptingKeySize),
-                copyable: false),
             KeyValueRow(
               label: 'decryptingPublicKey fingerprint',
               value: fingerprintOf(info.decryptingPublicKey),

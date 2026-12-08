@@ -398,7 +398,7 @@ class _CodeTile extends StatelessWidget {
         BiometricError.keyInvalidated => 'Enroll a new fingerprint or face '
             'after creating a key — walkthrough above.',
         BiometricError.unknown => 'Rare by design. Example on Android: '
-            'decrypt() with an EC key created without enableDecryption '
+            'decrypt() with an EC key that was created to sign only '
             '("Decryption not enabled for EC signing-only mode").',
         BiometricError.invalidInput => 'An empty payload or a 129-byte '
             'attestation challenge — one-tap triggers above. Also malformed '

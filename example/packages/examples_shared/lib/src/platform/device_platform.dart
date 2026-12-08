@@ -74,8 +74,9 @@ class PlatformCapabilities {
             notes: [
               'Keys live in the TEE or StrongBox; hardware key attestation '
                   'is available with attestationChallenge.',
-              'EC decryption needs enableDecryption (hybrid mode: a '
-                  'separate software EC key wrapped by a keystore AES key).',
+              'A key only decrypts when created to. For P-256 that is '
+                  'hybrid mode: a separate software EC key wrapped by a '
+                  'keystore AES key.',
               'RSA decryption is OAEP with SHA-256 and MGF1-SHA-1.',
               'RSA-3072 and P-384 keys are always created in the TEE: '
                   'StrongBox only holds RSA-2048 and P-256.',
@@ -113,8 +114,8 @@ class PlatformCapabilities {
             supportsEnrollmentInvalidation: false,
             authTypeReliability: AuthTypeReliability.notReported,
             notes: [
-              'Windows Hello keys are RSA-2048 only: ecdsa creates an RSA '
-                  'key too, and the other signature types are rejected.',
+              'Windows Hello keys are RSA-2048 only: every other key type '
+                  'is unsupported, so a keyTypes list has to name rsa2048.',
               'decrypt() returns notAvailable.',
               'Every signature prompts, even for requireAuthentication: '
                   'false keys.',
@@ -136,7 +137,7 @@ class PlatformCapabilities {
   /// The platform described.
   final DevicePlatform platform;
 
-  /// EC P-256 keys (`SignatureType.ecdsa`). Windows is RSA only.
+  /// EC P-256 keys (`KeyType.ecdsaP256`). Windows is RSA only.
   final bool supportsEcKeys;
 
   /// `decrypt()` works (Android, iOS, macOS).

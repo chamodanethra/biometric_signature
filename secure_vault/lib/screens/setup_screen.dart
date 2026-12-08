@@ -33,8 +33,11 @@ class _SetupScreenState extends State<SetupScreen> {
     _preflight ??= AppScope.read(context).preflight();
   }
 
-  void _recheck() =>
-      setState(() => _preflight = AppScope.read(context).preflight());
+  // A block body: setState asserts that its callback doesn't return the
+  // future it assigns.
+  void _recheck() => setState(() {
+        _preflight = AppScope.read(context).preflight();
+      });
 
   Future<void> _run(
       Future<ProvisionOutcome> Function(VaultController c) action) async {
@@ -347,7 +350,7 @@ class _HowItWorks extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     const steps = [
-      'createKeys(keyAlias: "vault", enableDecryption: true, '
+      'createKeys(keyAlias: "vault", decryptionAlgorithms: [DecryptionAlgorithm.classical], '
           'setInvalidatedByBiometricEnrollment: true, failIfExists: true).',
       'The public key goes to the provisioning server, which resolves the '
           'encryption scheme from the platform and the key (EncryptionTarget).',

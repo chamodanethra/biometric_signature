@@ -9,19 +9,15 @@ import '../server/provisioning_server.dart';
 class KeyMaterial {
   /// Creates key material.
   const KeyMaterial({
-    required this.algorithm,
-    required this.keySize,
+    required this.keyType,
     required this.publicKey,
     required this.decryptingPublicKey,
-    required this.decryptingAlgorithm,
+    required this.decryptionAlgorithm,
     required this.isHybridMode,
   });
 
-  /// `algorithm` (`EC` / `RSA`).
-  final String? algorithm;
-
-  /// `keySize`.
-  final int? keySize;
+  /// The name of the signing key's `keyType`, e.g. `ecdsaP256`.
+  final String? keyType;
 
   /// `publicKey`.
   final String? publicKey;
@@ -29,8 +25,9 @@ class KeyMaterial {
   /// `decryptingPublicKey` (Android hybrid mode).
   final String? decryptingPublicKey;
 
-  /// `decryptingAlgorithm` (Android hybrid mode).
-  final String? decryptingAlgorithm;
+  /// The name of the key's `decryptionAlgorithm` (`classical`), or `null` if
+  /// it can't decrypt.
+  final String? decryptionAlgorithm;
 
   /// `isHybridMode`.
   final bool? isHybridMode;
@@ -93,11 +90,10 @@ class ProvisioningClient {
       'deviceId': deviceId,
       'platform': platform.name,
       'keyChoice': choice.name,
-      'algorithm': key.algorithm,
-      'keySize': key.keySize,
+      'keyType': key.keyType,
       'publicKey': key.publicKey,
       'decryptingPublicKey': key.decryptingPublicKey,
-      'decryptingAlgorithm': key.decryptingAlgorithm,
+      'decryptionAlgorithm': key.decryptionAlgorithm,
       'isHybridMode': key.isHybridMode,
     });
     if (response['ok'] != true) {

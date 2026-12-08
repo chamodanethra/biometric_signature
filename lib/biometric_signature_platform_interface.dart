@@ -92,6 +92,16 @@ abstract class BiometricSignaturePlatform extends PlatformInterface {
     throw UnimplementedError('decrypt() has not been implemented.');
   }
 
+  /// The decryption algorithms `createKeys` can create a key for on this
+  /// device, limited to [algorithmsToCheck] when given.
+  Future<Set<DecryptionAlgorithm>> supportedDecryptionAlgorithms(
+    Set<DecryptionAlgorithm>? algorithmsToCheck,
+  ) {
+    throw UnimplementedError(
+      'supportedDecryptionAlgorithms() has not been implemented.',
+    );
+  }
+
   /// Deletes keys for a specific alias.
   Future<bool> deleteKeys(String? keyAlias) {
     throw UnimplementedError('deleteKeys() has not been implemented.');
@@ -129,11 +139,10 @@ abstract class BiometricSignaturePlatform extends PlatformInterface {
     throw UnimplementedError('isDeviceLockSet() has not been implemented.');
   }
 
-  /// Whether `createKeys` can create a key of exactly this [type] here.
-  Future<bool> isSignatureTypeSupported(SignatureType type) {
-    throw UnimplementedError(
-      'isSignatureTypeSupported() has not been implemented.',
-    );
+  /// The key types `createKeys` can create on this device, limited to
+  /// [typesToCheck] when given.
+  Future<Set<KeyType>> supportedKeyTypes(Set<KeyType>? typesToCheck) {
+    throw UnimplementedError('supportedKeyTypes() has not been implemented.');
   }
 }
 
@@ -218,6 +227,15 @@ class _PigeonBiometricSignature extends BiometricSignaturePlatform {
   }
 
   @override
+  Future<Set<DecryptionAlgorithm>> supportedDecryptionAlgorithms(
+    Set<DecryptionAlgorithm>? algorithmsToCheck,
+  ) async {
+    return (await _api
+            .supportedDecryptionAlgorithms(algorithmsToCheck?.toList()))
+        .toSet();
+  }
+
+  @override
   Future<bool> deleteKeys(String? keyAlias) {
     return _api.deleteKeys(keyAlias);
   }
@@ -255,7 +273,7 @@ class _PigeonBiometricSignature extends BiometricSignaturePlatform {
   }
 
   @override
-  Future<bool> isSignatureTypeSupported(SignatureType type) {
-    return _api.isSignatureTypeSupported(type);
+  Future<Set<KeyType>> supportedKeyTypes(Set<KeyType>? typesToCheck) async {
+    return (await _api.supportedKeyTypes(typesToCheck?.toList())).toSet();
   }
 }

@@ -115,8 +115,9 @@ class _SchemeCard extends StatelessWidget {
                 if (info != null)
                   KeyValueRow(
                     label: 'getKeyInfo',
-                    value: 'exists: ${info.exists}, algorithm: '
-                        '${info.algorithm}, isHybridMode: '
+                    value: 'exists: ${info.exists}, keyType: '
+                        '${info.keyType?.name}, decryptionAlgorithm: '
+                        '${info.decryptionAlgorithm?.name}, isHybridMode: '
                         '${info.isHybridMode}',
                     copyable: false,
                   ),

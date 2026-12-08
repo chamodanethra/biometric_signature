@@ -35,7 +35,9 @@ final created = await biometric.createKeys(
   keyFormat: KeyFormat.pem,
   promptMessage: 'Set up biometric sign-in',
   config: CreateKeysConfig(
-    signatureType: SignatureType.ecdsa, // Windows always uses RSA-2048
+    // In order of preference: the first type the device supports is
+    // created. P-256 on phones and Macs, RSA-2048 on Windows.
+    keyTypes: [KeyType.ecdsaP256, KeyType.rsa2048],
     setInvalidatedByBiometricEnrollment: true,
     useDeviceCredentials: false,
     failIfExists: true, // keyAlreadyExists instead of replacing a key
@@ -46,8 +48,13 @@ if (created.code == BiometricError.success) {
   // SubjectPublicKeyInfo in the requested format. Register it with your
   // server — this is the key it will verify against.
   final publicKeyPem = created.publicKey!;
+  // created.keyType says which of the listed types was created.
 }
 ```
+
+`createKeys` never creates a type that isn't in `keyTypes`: if the device supports none of them
+the result is `notSupported`, before any prompt. `supportedKeyTypes()` returns the types a device
+can create (ML-DSA, RSA-3072 and P-384 depend on the OS version and the hardware).
 
 `publicKey` is SPKI DER (base64, PEM or hex) on every platform. `publicKeyBytes` is not: it is
 SPKI on Android and Windows but the raw EC point or PKCS#1 RSA key on iOS/macOS, so verify
@@ -93,6 +100,20 @@ The plugin README has Node.js, Python and Go verification snippets.
 
 ## 5. Decrypt data encrypted by the server
 
+A key decrypts when it is created to. List what it should decrypt with, in order of preference:
+
+```dart
+final vaultKey = await biometric.createKeys(
+  keyAlias: 'vault',
+  config: CreateKeysConfig(
+    keyTypes: [KeyType.ecdsaP256],
+    decryptionAlgorithms: [DecryptionAlgorithm.classical],
+  ),
+);
+// vaultKey.decryptionAlgorithm says what the key decrypts with. Send it to
+// your server with keyType, publicKey and decryptingPublicKey.
+```
+
 ```dart
 final result = await biometric.decrypt(
   payload: ciphertextBase64,
@@ -109,11 +130,11 @@ The server must encrypt with the scheme of the platform and key it registered:
 
 | Key | Encrypt to | Scheme |
 |-----|------------|--------|
-| Android `ecdsa` + `enableDecryption: true` (hybrid mode) | `decryptingPublicKey` | ECIES P-256, X9.63-KDF-SHA256 (empty shared info) → AES-128-GCM key + 12-byte IV |
-| Android `rsa` + `enableDecryption: true` | `publicKey` | RSA-OAEP, SHA-256, **MGF1-SHA-1** |
-| iOS/macOS `ecdsa` | `publicKey` | Apple ECIES (`eciesEncryptionStandardX963SHA256AESGCM`) |
-| iOS/macOS `rsa` | `publicKey` | RSA-OAEP, SHA-256, **MGF1-SHA-256** |
-| Windows | — | not supported (`notAvailable`) |
+| Android `ecdsaP256`, `classical` (hybrid mode) | `decryptingPublicKey` | ECIES P-256, X9.63-KDF-SHA256 (empty shared info) → AES-128-GCM key + 12-byte IV |
+| Android `rsa2048`, `classical` | `publicKey` | RSA-OAEP, SHA-256, **MGF1-SHA-1** |
+| iOS/macOS `ecdsaP256`, `classical` | `publicKey` | Apple ECIES (`eciesEncryptionStandardX963SHA256AESGCM`) |
+| iOS/macOS `rsa2048`, `classical` | `publicKey` | RSA-OAEP, SHA-256, **MGF1-SHA-256** |
+| Windows | — | not supported: `createKeys` returns `notSupported` for a key that decrypts |
 
 RSA-2048 fits at most 190 bytes of plaintext; encrypt a random AES key instead of large data,
 and base64-encode binary data because `decrypt` returns a string.
@@ -126,7 +147,7 @@ final Uint8List serverChallenge = await fetchAttestationChallenge(); // 1–128 
 final attested = await biometric.createKeys(
   keyAlias: 'login',
   config: CreateKeysConfig(
-    signatureType: SignatureType.ecdsa,
+    keyTypes: [KeyType.ecdsaP256],
     attestationChallenge: serverChallenge,
   ),
 );

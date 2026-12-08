@@ -10,8 +10,7 @@ class RegisteredDevice {
   const RegisteredDevice({
     required this.deviceId,
     required this.platform,
-    required this.algorithm,
-    required this.keySize,
+    required this.keyType,
     required this.isHybridMode,
     required this.publicKey,
     required this.decryptingPublicKey,
@@ -25,8 +24,7 @@ class RegisteredDevice {
       RegisteredDevice(
         deviceId: json['deviceId'] as String,
         platform: DevicePlatform.fromName(json['platform'] as String?),
-        algorithm: json['algorithm'] as String? ?? '',
-        keySize: json['keySize'] as int?,
+        keyType: json['keyType'] as String? ?? '',
         isHybridMode: json['isHybridMode'] as bool? ?? false,
         publicKey: json['publicKey'] as String?,
         decryptingPublicKey: json['decryptingPublicKey'] as String?,
@@ -42,11 +40,8 @@ class RegisteredDevice {
   /// Platform the device reported.
   final DevicePlatform platform;
 
-  /// Signing key algorithm.
-  final String algorithm;
-
-  /// Signing key size.
-  final int? keySize;
+  /// The name of the signing key's `KeyType`, e.g. `ecdsaP256`.
+  final String keyType;
 
   /// Android hybrid mode.
   final bool isHybridMode;
@@ -73,8 +68,7 @@ class RegisteredDevice {
   Map<String, dynamic> toJson() => {
         'deviceId': deviceId,
         'platform': platform.name,
-        'algorithm': algorithm,
-        'keySize': keySize,
+        'keyType': keyType,
         'isHybridMode': isHybridMode,
         'publicKey': publicKey,
         'decryptingPublicKey': decryptingPublicKey,
@@ -279,10 +273,10 @@ class ProvisioningServer with Observable {
     final platform = DevicePlatform.fromName(body['platform'] as String?);
     final scheme = EncryptionTarget.resolve(
       platform: platform,
-      algorithm: body['algorithm'] as String?,
+      keyType: body['keyType'] as String?,
       publicKey: body['publicKey'] as String?,
       decryptingPublicKey: body['decryptingPublicKey'] as String?,
-      decryptingAlgorithm: body['decryptingAlgorithm'] as String?,
+      decryptionAlgorithm: body['decryptionAlgorithm'] as String?,
       isHybridMode: body['isHybridMode'] as bool?,
     );
     if (scheme is UnsupportedScheme) {
@@ -296,8 +290,7 @@ class ProvisioningServer with Observable {
     final device = RegisteredDevice(
       deviceId: deviceId,
       platform: platform,
-      algorithm: body['algorithm'] as String? ?? '',
-      keySize: body['keySize'] as int?,
+      keyType: body['keyType'] as String? ?? '',
       isHybridMode: body['isHybridMode'] as bool? ?? false,
       publicKey: body['publicKey'] as String?,
       decryptingPublicKey: body['decryptingPublicKey'] as String?,

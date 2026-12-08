@@ -2,8 +2,8 @@ import 'package:biometric_signature/biometric_signature.dart';
 
 import 'controller_base.dart';
 
-/// Device screen: `biometricAuthAvailable`, `isDeviceLockSet` and
-/// `isSignatureTypeSupported`.
+/// Device screen: `biometricAuthAvailable`, `isDeviceLockSet`,
+/// `supportedKeyTypes` and `supportedDecryptionAlgorithms`.
 class DeviceController extends ExplorerController {
   /// Creates the controller.
   DeviceController(super.state);
@@ -23,12 +23,20 @@ class DeviceController extends ExplorerController {
   /// Last `isDeviceLockSet` result.
   bool? deviceLockSet;
 
-  /// Operation id for [checkSignatureTypes].
-  static const String signatureTypesOp = 'signatureTypes';
+  /// Operation id for [checkKeyTypes].
+  static const String keyTypesOp = 'keyTypes';
 
-  /// Last `isSignatureTypeSupported` result for each type checked so far.
+  /// Whether each type was in the last `supportedKeyTypes` result.
   /// The Keys screen reads it to warn about a type this device can't create.
-  final Map<SignatureType, bool> signatureTypeSupport = {};
+  final Map<KeyType, bool> keyTypeSupport = {};
+
+  /// Operation id for [checkDecryptionAlgorithms].
+  static const String decryptionAlgorithmsOp = 'decryptionAlgorithms';
+
+  /// Whether each algorithm was in the last `supportedDecryptionAlgorithms`
+  /// result. The Keys screen reads it to warn about one this device can't
+  /// create a key for.
+  final Map<DecryptionAlgorithm, bool> decryptionAlgorithmSupport = {};
 
   /// Calls `biometricAuthAvailable`.
   Future<void> checkAvailability() => run(availabilityOp, () async {
@@ -42,10 +50,21 @@ class DeviceController extends ExplorerController {
         deviceLockSet = await api.isDeviceLockSet();
       });
 
-  /// Calls `isSignatureTypeSupported` for every type.
-  Future<void> checkSignatureTypes() => run(signatureTypesOp, () async {
-        for (final type in SignatureType.values) {
-          signatureTypeSupport[type] = await api.isSignatureTypeSupported(type);
+  /// Calls `supportedKeyTypes` and records the answer per type.
+  Future<void> checkKeyTypes() => run(keyTypesOp, () async {
+        final supported = await api.supportedKeyTypes();
+        for (final type in KeyType.values) {
+          keyTypeSupport[type] = supported.contains(type);
+        }
+      });
+
+  /// Calls `supportedDecryptionAlgorithms` and records the answer per
+  /// algorithm.
+  Future<void> checkDecryptionAlgorithms() =>
+      run(decryptionAlgorithmsOp, () async {
+        final supported = await api.supportedDecryptionAlgorithms();
+        for (final algorithm in DecryptionAlgorithm.values) {
+          decryptionAlgorithmSupport[algorithm] = supported.contains(algorithm);
         }
       });
 
@@ -53,6 +72,7 @@ class DeviceController extends ExplorerController {
   Future<void> refresh() async {
     await checkAvailability();
     await checkDeviceLock();
-    await checkSignatureTypes();
+    await checkKeyTypes();
+    await checkDecryptionAlgorithms();
   }
 }

@@ -125,7 +125,7 @@ class _RecordsTabState extends State<_RecordsTab> {
                       copyable: false),
                   KeyValueRow(
                       label: 'Key',
-                      value: '${d.algorithm} ${d.keySize ?? ''}'
+                      value: '${d.keyType}'
                           '${d.isHybridMode ? ' (hybrid)' : ''}',
                       copyable: false),
                   KeyValueRow(

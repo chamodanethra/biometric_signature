@@ -1,3 +1,28 @@
+## [14.0.0] - 2026-12-08
+
+A key's algorithm and size are now one value, `KeyType`, and `createKeys` takes lists in order of preference, so it picks what the device supports instead of the app asking first. The names this replaces are removed, not deprecated. Keys that already exist are not affected. [Migrating from v13 to v14](https://github.com/chamodanethra/biometric_signature#migrating-from-v13-to-v14) has a table of every replacement.
+
+### Changed (breaking)
+* **`KeyType` replaces `SignatureType`** and names the size too: `rsa` is now `rsa2048` and `ecdsa` is `ecdsaP256`. `rsa3072`, `ecdsaP384`, `mlDsa65` and `mlDsa87` keep their names.
+* **`CreateKeysConfig.keyTypes` replaces `signatureType`.** It lists the key types you accept in order of preference, and `createKeys` creates the first one the device supports: `[KeyType.mlDsa65, KeyType.ecdsaP256]` gives an ML-DSA-65 key where the device has them and a P-256 key everywhere else. `KeyCreationResult.keyType` says which one it was. The default is `[KeyType.rsa2048]`, so a call without it creates what it did before. If the device supports none of the listed types, `createKeys` returns `notSupported` before any prompt and leaves the key under the alias in place. An empty list is `invalidInput`.
+* **`CreateKeysConfig.decryptionAlgorithms` replaces `enableDecryption`.** It lists what the key should decrypt with, in order of preference; without it the key is created to sign. The one algorithm so far is `DecryptionAlgorithm.classical`, which is what `enableDecryption: true` asked for: RSA-OAEP for RSA keys and ECIES for P-256 keys. `createKeys` goes through `keyTypes` in order and takes the first type the device supports that can decrypt with a listed algorithm. A type that can't is passed over, so `keyTypes: [mlDsa65, ecdsaP256]` with `decryptionAlgorithms: [classical]` creates a P-256 key that decrypts with ECIES, also on a device that has ML-DSA. If no listed type can, the result is `notSupported`, before any prompt and with the existing key left in place.
+* **`supportedKeyTypes([typesToCheck])` replaces `isSignatureTypeSupported`.** It returns the set of types that are supported, out of all of them or out of the ones asked about. The new `supportedDecryptionAlgorithms([algorithmsToCheck])` does the same for decryption algorithms.
+* **Results report `keyType` instead of `algorithm` and `keySize`** (`KeyCreationResult`, `SignatureResult`, `KeyInfo`) **and `decryptionAlgorithm` instead of `decryptingAlgorithm` and `decryptingKeySize`** (`KeyCreationResult`, `KeyInfo`). `decryptionAlgorithm` is what the alias decrypts with, and `null` for a key that can't decrypt. It no longer describes a second key only: on Android a key reports `classical` when it was created to decrypt, whether that is an RSA key or a P-256 key with its hybrid decryption key; on iOS and macOS every RSA and P-256 key reports it, because those keys can always decrypt. It is always `null` on Windows. `isHybridMode` and `decryptingPublicKey` are unchanged.
+* **Windows no longer creates an RSA key for an EC request.** `SignatureType.ecdsa` used to produce an RSA-2048 key there. `createKeys` now only creates a type that is in `keyTypes`: `[KeyType.ecdsaP256]` returns `notSupported` on Windows, and `[KeyType.ecdsaP256, KeyType.rsa2048]` creates the RSA-2048 key.
+* **Asking for a key that decrypts where none can be created returns `notSupported`.** Windows used to ignore `enableDecryption` and return a key that can't decrypt. On Android, iOS and macOS, `enableDecryption` with `ecdsaP384` or an ML-DSA type used to return `invalidInput`; with only such types listed, the result is now `notSupported`.
+* **Platform interface:** `BiometricSignaturePlatform` has `supportedKeyTypes` in place of `isSignatureTypeSupported`, and the new `supportedDecryptionAlgorithms`. Both throw `UnimplementedError` until implemented.
+
+### Documentation
+* The README's [Key Types](https://github.com/chamodanethra/biometric_signature#key-types) section replaces Signature Types, and a new [Creating a key that decrypts](https://github.com/chamodanethra/biometric_signature#creating-a-key-that-decrypts) section shows how the two lists combine.
+* [Migrating from v13 to v14](https://github.com/chamodanethra/biometric_signature#migrating-from-v13-to-v14) lists every replacement and the behaviour that changed, and how to derive v13's `algorithm` and `keySize` values from a `KeyType` for a server or database that still expects them.
+
+### Examples
+* **API Explorer:** the Keys screen takes `keyTypes` and `decryptionAlgorithms` as ordered lists and shows which combination this device will create, or that it supports none, before the call. A *Best available* preset lists the key types strongest first. The Device screen shows `supportedKeyTypes()` and `supportedDecryptionAlgorithms()`.
+* **Passwordless Login** and **Step-up Banking** create their keys with `[KeyType.ecdsaP256, KeyType.rsa2048]`, which gives each platform the key it had before. **Secure Vault** lists exactly the key type the user chose, created to decrypt.
+* **Secure Vault:** *Check again*, on the setup and key status screens, no longer trips a Flutter assertion in debug builds. Its `setState` callback returned the future it assigned.
+* `examples_shared`: `EncryptionTarget.resolve` takes the names of a key's `keyType` and `decryptionAlgorithm`, and `SoftwareBiometricPlatform` picks from the preference lists as the plugin does. With `decryptionAlgorithm`, the resolver no longer offers RSA-OAEP for an Android RSA key that was not created to decrypt: its public key looks the same as one that was.
+* Device tests: `integration_test/signature_types_test.dart` is now `key_types_test.dart`, and the Android instrumented `SignatureTypesTest` is `KeyTypesTest`. Both cover the preference lists. The Dart test also creates RSA-2048, P-256 and RSA-3072 keys that decrypt classically and has the plugin open what `examples_shared` seals to them.
+
 ## [13.4.0] - 2026-12-08
 
 ### Added
@@ -17,7 +42,7 @@
 * **iOS/macOS:** `keySize` for RSA keys is read from the key instead of being a fixed 2048.
 
 ### Documentation
-* The README has a [Signature Types](https://github.com/chamodanethra/biometric_signature#signature-types) table, backend verification snippets that pick the algorithm from the registered key (Node.js, Python, Go and OpenSSL; RSA, ECDSA P-256 / P-384 and ML-DSA), and a guide to algorithm agility and replacing a key through key aliases.
+* The README has a [Signature Types](https://github.com/chamodanethra/biometric_signature#key-types) table (Key Types since 14.0.0), backend verification snippets that pick the algorithm from the registered key (Node.js, Python, Go and OpenSSL; RSA, ECDSA P-256 / P-384 and ML-DSA), and a guide to algorithm agility and replacing a key through key aliases.
 
 ### Examples
 * **API Explorer:** the Device screen calls `isSignatureTypeSupported` for every type, and the Keys screen offers all six, says what each one is on the current platform and flags the ones the device can't create.

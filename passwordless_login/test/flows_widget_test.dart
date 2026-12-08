@@ -182,8 +182,8 @@ void main() {
     final account = services.accounts.accounts.single;
 
     // The screen never offers a weaker key; the server refuses one anyway.
-    final outcome = await tester.runAsync(() => services.client
-        .upgradeKey(account: account, signatureType: SignatureType.rsa));
+    final outcome = await tester.runAsync(() =>
+        services.client.upgradeKey(account: account, keyType: KeyType.rsa2048));
     expect(outcome, isA<Rejected<Registration>>());
     expect((outcome! as Rejected<Registration>).code, ServerErrors.downgrade);
 
@@ -203,15 +203,15 @@ void main() {
 
     final targets =
         await tester.runAsync(() => services.client.upgradeTargets(account));
-    expect((targets! as Success<List<SignatureType>>).value, [
-      SignatureType.ecdsa,
-      SignatureType.rsa3072,
-      SignatureType.ecdsaP384,
+    expect((targets! as Success<List<KeyType>>).value, [
+      KeyType.ecdsaP256,
+      KeyType.rsa3072,
+      KeyType.ecdsaP384,
     ]);
 
     final keysBefore = fake.calls.where((c) => c.method == 'createKeys').length;
-    final outcome = await tester.runAsync(() => services.client
-        .upgradeKey(account: account, signatureType: SignatureType.mlDsa65));
+    final outcome = await tester.runAsync(() =>
+        services.client.upgradeKey(account: account, keyType: KeyType.mlDsa65));
     expect(outcome, isA<Blocked<Registration>>());
     expect(fake.calls.where((c) => c.method == 'createKeys'),
         hasLength(keysBefore));

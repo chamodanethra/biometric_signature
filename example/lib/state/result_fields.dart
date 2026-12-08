@@ -56,7 +56,8 @@ String describeChain(List<Uint8List> chain) {
 /// Every non-null field of a plugin result, in declaration order.
 ///
 /// Supports every result type the plugin returns, plus `bool` (deleteKeys,
-/// deleteAllKeys, biometricKeyExists, isDeviceLockSet).
+/// deleteAllKeys, biometricKeyExists, isDeviceLockSet) and sets of enum
+/// values (supportedKeyTypes, supportedDecryptionAlgorithms).
 List<ResultField> resultFields(Object? result) {
   final fields = <ResultField>[];
   void add(String name, Object? value, {bool mono = false}) {
@@ -81,11 +82,9 @@ List<ResultField> resultFields(Object? result) {
       add('error', r.error);
       add('publicKey', r.publicKey, mono: true);
       add('publicKeyBytes', r.publicKeyBytes);
-      add('algorithm', r.algorithm);
-      add('keySize', r.keySize);
+      add('keyType', r.keyType);
       add('decryptingPublicKey', r.decryptingPublicKey, mono: true);
-      add('decryptingAlgorithm', r.decryptingAlgorithm);
-      add('decryptingKeySize', r.decryptingKeySize);
+      add('decryptionAlgorithm', r.decryptionAlgorithm);
       add('isHybridMode', r.isHybridMode);
       add('authenticationType', r.authenticationType);
       add('securityLevel', r.securityLevel);
@@ -96,8 +95,7 @@ List<ResultField> resultFields(Object? result) {
       add('signature', r.signature, mono: true);
       add('signatureBytes', r.signatureBytes);
       add('publicKey', r.publicKey, mono: true);
-      add('algorithm', r.algorithm);
-      add('keySize', r.keySize);
+      add('keyType', r.keyType);
       add('authenticationType', r.authenticationType);
     case final DecryptResult r:
       add('code', r.code);
@@ -107,13 +105,11 @@ List<ResultField> resultFields(Object? result) {
     case final KeyInfo r:
       add('exists', r.exists);
       add('isValid', r.isValid);
-      add('algorithm', r.algorithm);
-      add('keySize', r.keySize);
+      add('keyType', r.keyType);
       add('isHybridMode', r.isHybridMode);
       add('publicKey', r.publicKey, mono: true);
       add('decryptingPublicKey', r.decryptingPublicKey, mono: true);
-      add('decryptingAlgorithm', r.decryptingAlgorithm);
-      add('decryptingKeySize', r.decryptingKeySize);
+      add('decryptionAlgorithm', r.decryptionAlgorithm);
       add('securityLevel', r.securityLevel);
       add('requiresAuthentication', r.requiresAuthentication);
       add('invalidatedByBiometricEnrollment',
@@ -142,6 +138,12 @@ List<ResultField> resultFields(Object? result) {
       fields.add(ResultField(
         'aliases',
         '[${r.map((alias) => alias ?? 'null (default)').join(', ')}]',
+      ));
+    case final Set<Enum> r:
+      // supportedKeyTypes and supportedDecryptionAlgorithms.
+      fields.add(ResultField(
+        'supported',
+        r.isEmpty ? '{}' : '{${r.map((v) => v.name).join(', ')}}',
       ));
     case final bool r:
       add('result', r);

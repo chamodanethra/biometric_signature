@@ -121,8 +121,8 @@ class _KeyCard extends StatelessWidget {
     if (record == null) return const SizedBox.shrink();
     return SectionCard(
       title: record.scheme.label,
-      subtitle: '${controller.platform.label} · ${record.algorithm} '
-          '${record.keySize ?? ''}${record.isHybridMode ? ' hybrid' : ''} · '
+      subtitle: '${controller.platform.label} · ${record.keyType}'
+          '${record.isHybridMode ? ' hybrid' : ''} · '
           'generation ${record.generation}',
       trailing: keyStateChip(controller.keyState),
       child: Column(

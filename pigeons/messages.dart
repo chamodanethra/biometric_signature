@@ -210,14 +210,17 @@ class KeyCreationResult {
   String? error;
   BiometricError? code;
 
-  /// The algorithm of the new signing key. See [KeyInfo.algorithm].
-  String? algorithm;
+  /// The type of the new signing key: the first entry of
+  /// [CreateKeysConfig.keyTypes] that could be created.
+  KeyType? keyType;
 
-  /// The size of the new signing key. See [KeyInfo.keySize].
-  int? keySize;
+  /// The public key of a separate decryption key, if one was created. See
+  /// [KeyInfo.decryptingPublicKey].
   String? decryptingPublicKey;
-  String? decryptingAlgorithm;
-  int? decryptingKeySize;
+
+  /// What the new key decrypts with, or null if it can't decrypt. See
+  /// [KeyInfo.decryptionAlgorithm].
+  DecryptionAlgorithm? decryptionAlgorithm;
   bool? isHybridMode;
 
   /// The type of authentication used to complete this operation.
@@ -262,11 +265,9 @@ class SignatureResult {
   String? error;
   BiometricError? code;
 
-  /// The algorithm of the key that signed. See [KeyInfo.algorithm].
-  String? algorithm;
-
-  /// The size of the key that signed. See [KeyInfo.keySize].
-  int? keySize;
+  /// The type of the key that signed, which says how to verify the
+  /// signature. See [KeyType].
+  KeyType? keyType;
 
   /// The type of authentication used to complete this operation.
   ///
@@ -298,14 +299,11 @@ class KeyInfo {
   /// Only populated when `checkValidity: true` is passed.
   bool? isValid;
 
-  /// The algorithm of the signing key: `"RSA"`, `"EC"`, `"ML-DSA-65"` or
-  /// `"ML-DSA-87"`.
-  String? algorithm;
-
-  /// The key size in bits: the modulus size for RSA (2048 or 3072), the curve
-  /// size for EC (256 or 384), and the public key size for ML-DSA (15616 for
-  /// ML-DSA-65, 20736 for ML-DSA-87).
-  int? keySize;
+  /// The type of the signing key: its algorithm and size in one value.
+  ///
+  /// Null when no key exists, and for a key this plugin version can't name
+  /// (it only creates the types of [KeyType]).
+  KeyType? keyType;
 
   /// Whether the key is in hybrid mode (separate signing and decryption keys).
   bool? isHybridMode;
@@ -313,14 +311,21 @@ class KeyInfo {
   /// Signing key public key (formatted according to the requested format).
   String? publicKey;
 
-  /// Decryption key public key for hybrid mode.
+  /// Decryption key public key for hybrid mode, formatted like [publicKey]:
+  /// the P-256 ECIES key of Android's hybrid mode.
   String? decryptingPublicKey;
 
-  /// Algorithm of the decryption key (hybrid mode only).
-  String? decryptingAlgorithm;
-
-  /// Key size of the decryption key in bits (hybrid mode only).
-  int? decryptingKeySize;
+  /// What the alias decrypts with, or null if it can't decrypt.
+  ///
+  /// [DecryptionAlgorithm.classical] is RSA-OAEP to [publicKey] for an RSA
+  /// key. For a P-256 key it is ECIES, to [decryptingPublicKey] on Android
+  /// (hybrid mode) and to [publicKey] on iOS and macOS.
+  ///
+  /// On iOS and macOS every RSA and P-256 key reports
+  /// [DecryptionAlgorithm.classical], because those keys can always decrypt.
+  /// On Android a key reports it only if it was created to decrypt. Always
+  /// null on Windows.
+  DecryptionAlgorithm? decryptionAlgorithm;
 
   /// [Android] DER-encoded X.509 key attestation certificate chain of the
   /// signing key, leaf first.
@@ -370,28 +375,36 @@ class KeyInfo {
   bool? allowsDeviceCredentials;
 }
 
-/// The cryptographic algorithm to use for key generation.
+/// The type of a signing key: its algorithm and size in one value.
 ///
-/// Not every platform or device can create every type. `createKeys` fails with
-/// [BiometricError.notSupported] instead of substituting another algorithm
-/// (the one exception is Windows, which has always created an RSA-2048 key for
-/// [ecdsa]). Check `isSignatureTypeSupported` first when the choice matters.
+/// [CreateKeysConfig.keyTypes] lists the types `createKeys` may create, in
+/// order of preference, and [KeyInfo.keyType], [KeyCreationResult.keyType]
+/// and [SignatureResult.keyType] report the type of an existing key.
+///
+/// Not every platform or device can create every type; `supportedKeyTypes`
+/// says which ones this device can.
 ///
 /// More types may be added in minor releases, so avoid exhaustive switches
 /// over this enum.
-enum SignatureType {
-  /// RSA-2048, signing with RSASSA-PKCS1-v1_5 and SHA-256 (Android: native,
-  /// iOS/macOS: hybrid mode with Secure Enclave EC, Windows: Windows Hello).
-  rsa,
+enum KeyType {
+  /// RSA-2048, signing with RSASSA-PKCS1-v1_5 and SHA-256.
+  ///
+  /// - **Android**: in the keystore (TEE or StrongBox).
+  /// - **iOS/macOS**: a software key stored encrypted by a Secure Enclave
+  ///   key.
+  /// - **Windows**: Windows Hello. The only type Windows supports.
+  rsa2048,
 
-  /// ECDSA P-256 with SHA-256 (hardware-backed on Android, iOS and macOS).
-  ecdsa,
+  /// ECDSA P-256 with SHA-256, hardware-backed on Android, iOS and macOS.
+  ///
+  /// - **Windows**: not supported.
+  ecdsaP256,
 
   /// RSA-3072, signing with RSASSA-PKCS1-v1_5 and SHA-256.
   ///
   /// - **Android**: generated in the TEE. StrongBox only supports RSA-2048,
   ///   so this type never uses it.
-  /// - **iOS/macOS**: the same hybrid mode as [rsa], with a larger key.
+  /// - **iOS/macOS**: like [rsa2048], with a larger key.
   /// - **Windows**: not supported.
   rsa3072,
 
@@ -410,7 +423,8 @@ enum SignatureType {
   /// - **iOS/macOS**: iOS 26+ / macOS 26+, in the Secure Enclave.
   /// - **Windows**: not supported.
   ///
-  /// ML-DSA keys can only sign: `enableDecryption` and `decrypt` are rejected.
+  /// ML-DSA keys only sign: `createKeys` passes over them when a key that
+  /// decrypts is asked for.
   mlDsa65,
 
   /// ML-DSA-87 (FIPS 204), the higher-security parameter set. Same platform
@@ -453,6 +467,21 @@ enum AttestationMode {
   disabled,
 }
 
+/// An algorithm a key created by `createKeys` can decrypt with.
+///
+/// [CreateKeysConfig.decryptionAlgorithms] lists the ones wanted, in order
+/// of preference, and [KeyInfo.decryptionAlgorithm] and
+/// [KeyCreationResult.decryptionAlgorithm] report what a key decrypts with.
+/// `supportedDecryptionAlgorithms` says which ones this device supports.
+///
+/// More algorithms may be added in minor releases, so avoid exhaustive
+/// switches over this enum.
+enum DecryptionAlgorithm {
+  /// The signing key's own algorithm: RSA-OAEP for RSA keys and ECIES for
+  /// P-256 keys. P-384 and ML-DSA keys can't decrypt this way.
+  classical,
+}
+
 /// Configuration for key creation (all platforms).
 ///
 /// Fields are documented with which platform(s) they apply to.
@@ -461,13 +490,21 @@ enum AttestationMode {
 class CreateKeysConfig {
   // === Cross-platform options (availability varies by platform) ===
 
-  /// The cryptographic algorithm to use. Defaults to [SignatureType.rsa].
+  /// The key types `createKeys` may create, in order of preference.
+  /// Defaults to `[KeyType.rsa2048]`.
   ///
-  /// A type the device cannot create fails with [BiometricError.notSupported]
-  /// and leaves any existing key for the alias in place. Windows only
-  /// supports RSA-2048: it also creates one for [SignatureType.ecdsa], and
-  /// rejects every other type.
-  SignatureType? signatureType;
+  /// The plugin creates the first type in the list that the device supports
+  /// and that can decrypt with one of [decryptionAlgorithms], when any are
+  /// asked for. [KeyCreationResult.keyType] says which one it was. For
+  /// example, `[KeyType.mlDsa65, KeyType.ecdsaP256]` creates an ML-DSA-65
+  /// key where the device has them and a P-256 key everywhere else.
+  ///
+  /// If no entry can be created, `createKeys` fails with
+  /// [BiometricError.notSupported] before any prompt and leaves an existing
+  /// key for the alias in place. It never creates a type that isn't in the
+  /// list: Windows, which only has RSA-2048, needs [KeyType.rsa2048] in it.
+  /// An empty list is [BiometricError.invalidInput].
+  List<KeyType>? keyTypes;
 
   /// [Android/iOS/macOS] Whether to require biometric authentication
   /// during key creation. Windows always authenticates via Windows Hello.
@@ -497,14 +534,30 @@ class CreateKeysConfig {
   /// as fallback for biometric authentication. Not supported on Windows.
   bool? useDeviceCredentials;
 
-  /// [Android] Whether to enable decryption capability for the key.
-  /// On iOS/macOS, decryption is always available with RSA and P-256 keys.
+  /// [Android/iOS/macOS] The algorithms the key should decrypt with, in
+  /// order of preference. Null or empty (the default) asks for a key that
+  /// signs.
   ///
-  /// Only [SignatureType.rsa], [SignatureType.rsa3072] and
-  /// [SignatureType.ecdsa] keys can decrypt. On Android, iOS and macOS,
-  /// setting this for [SignatureType.ecdsaP384] or an ML-DSA type fails with
-  /// [BiometricError.invalidInput].
-  bool? enableDecryption;
+  /// With a non-empty list, `createKeys` only creates a key that decrypts
+  /// with one of the entries. It goes through [keyTypes] in order, and for
+  /// each type the device supports it takes the first entry here that works
+  /// with that type. [DecryptionAlgorithm.classical] works with
+  /// [KeyType.rsa2048], [KeyType.rsa3072] and [KeyType.ecdsaP256]; the other
+  /// types only sign, so they are passed over.
+  ///
+  /// So `keyTypes: [mlDsa65, ecdsaP256]` with
+  /// `decryptionAlgorithms: [classical]` creates a P-256 key that decrypts
+  /// with ECIES, also on a device that has ML-DSA.
+  /// [KeyCreationResult.decryptionAlgorithm] says what was chosen.
+  ///
+  /// If no combination works, `createKeys` fails with
+  /// [BiometricError.notSupported] before any prompt and leaves an existing
+  /// key for the alias in place. That is always the case on Windows, whose
+  /// keys only sign.
+  ///
+  /// On iOS and macOS, RSA and P-256 keys can decrypt whether asked to or
+  /// not. On Android a key only decrypts when asked to here.
+  List<DecryptionAlgorithm>? decryptionAlgorithms;
 
   // === Prompt customization ===
 
@@ -586,9 +639,9 @@ class CreateKeysConfig {
   ///
   /// If StrongBox key generation fails, the plugin retries once in the TEE;
   /// the chain's `attestationSecurityLevel` tells your server which one
-  /// produced the key. In hybrid mode (`signatureType: ecdsa` +
-  /// `enableDecryption: true`) only the keystore EC *signing* key is attested;
-  /// the software-generated decryption key cannot be.
+  /// produced the key. In Android's hybrid mode (a P-256 key that decrypts)
+  /// only the keystore *signing* key is attested; the software decryption key
+  /// cannot be.
   ///
   /// **iOS/macOS/Windows**: setting this field to a valid challenge makes
   /// `createKeys` return [BiometricError.notSupported] without touching
@@ -766,6 +819,22 @@ abstract class BiometricSignatureApi {
     String? promptMessage,
   );
 
+  /// The decryption algorithms `createKeys` can create a key for on this
+  /// device, without prompting or creating anything.
+  ///
+  /// [algorithmsToCheck] limits the answer to those algorithms; null checks
+  /// every one. Like `supportedKeyTypes`, this is about the algorithms
+  /// only: it does not look at biometric enrollment or the screen lock.
+  ///
+  /// - **Android**: [DecryptionAlgorithm.classical] always.
+  /// - **iOS/macOS**: [DecryptionAlgorithm.classical], where there is a
+  ///   Secure Enclave.
+  /// - **Windows**: none. Windows Hello keys can't decrypt.
+  @async
+  List<DecryptionAlgorithm> supportedDecryptionAlgorithms(
+    List<DecryptionAlgorithm>? algorithmsToCheck,
+  );
+
   /// Deletes keys for a specific alias.
   ///
   /// [keyAlias] specifies which key to delete. When null, deletes the
@@ -791,7 +860,7 @@ abstract class BiometricSignatureApi {
   /// Gets detailed information about existing biometric keys.
   ///
   /// [keyAlias] specifies which key to query. Defaults to the default alias.
-  /// Returns key metadata including algorithm, size, validity, and public keys.
+  /// Returns key metadata including the key's type, validity, and public keys.
   @async
   KeyInfo getKeyInfo(String? keyAlias, bool checkValidity, KeyFormat keyFormat);
 
@@ -840,23 +909,26 @@ abstract class BiometricSignatureApi {
   @async
   bool isDeviceLockSet();
 
-  /// Whether `createKeys` can create a key of exactly this [type] on this
-  /// device, without prompting or creating anything that persists.
+  /// The key types `createKeys` can create on this device, without
+  /// prompting or creating anything that persists.
   ///
-  /// This is about the algorithm only: it does not look at biometric
+  /// [typesToCheck] limits the answer to those types; null checks every one.
+  /// Checking fewer can be cheaper: on iOS and macOS, the first ML-DSA check
+  /// of a process generates a throwaway Secure Enclave key.
+  ///
+  /// This is about the algorithms only: it does not look at biometric
   /// enrollment or the screen lock (see `biometricAuthAvailable` and
   /// `isDeviceLockSet`).
   ///
-  /// - **Android**: [SignatureType.mlDsa65] and [SignatureType.mlDsa87] need
-  ///   Android 17+ and a TEE running KeyMint 5 or later. The other types are
-  ///   always supported.
-  /// - **iOS/macOS**: the ML-DSA types need iOS 26+ / macOS 26+ and a Secure
-  ///   Enclave that can generate them. [SignatureType.ecdsaP384] is never
+  /// - **Android**: [KeyType.mlDsa65] and [KeyType.mlDsa87] need Android 17+
+  ///   and a TEE running KeyMint 5 or later. The other types are always
   ///   supported.
-  /// - **Windows**: only [SignatureType.rsa]. `createKeys` still accepts
-  ///   [SignatureType.ecdsa] there, but creates an RSA-2048 key for it.
+  /// - **iOS/macOS**: every type needs a Secure Enclave. The ML-DSA types
+  ///   also need iOS 26+ / macOS 26+. [KeyType.ecdsaP384] is never
+  ///   supported.
+  /// - **Windows**: only [KeyType.rsa2048].
   @async
-  bool isSignatureTypeSupported(SignatureType type);
+  List<KeyType> supportedKeyTypes(List<KeyType>? typesToCheck);
 }
 
 /// Configuration for simple biometric prompt (authentication without crypto ops).

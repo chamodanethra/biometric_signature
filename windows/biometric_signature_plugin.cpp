@@ -14,6 +14,7 @@
 
 #include <flutter/plugin_registrar_windows.h>
 
+#include <any>
 #include <functional>
 #include <iomanip>
 #include <memory>
@@ -21,6 +22,7 @@
 #include <set>
 #include <sstream>
 #include <string>
+#include <variant>
 #include <vector>
 
 
@@ -228,6 +230,22 @@ VectorToIBuffer(const std::vector<uint8_t> &data) {
   return writer.DetachBuffer();
 }
 
+// Whether `types`, a list of KeyType values as the codec decodes it, names
+// `wanted`.
+bool ContainsKeyType(const flutter::EncodableList &types, KeyType wanted) {
+  for (const auto &value : types) {
+    if (!std::holds_alternative<flutter::CustomEncodableValue>(value)) {
+      continue;
+    }
+    const std::any &held = std::get<flutter::CustomEncodableValue>(value);
+    const KeyType *type = std::any_cast<KeyType>(&held);
+    if (type != nullptr && *type == wanted) {
+      return true;
+    }
+  }
+  return false;
+}
+
 } // namespace
 
 // Static window handle to bring window to foreground before Windows Hello
@@ -308,26 +326,43 @@ void BiometricSignaturePlugin::CreateKeys(
     const KeyFormat &key_format, const std::string *prompt_message,
     std::function<void(ErrorOr<KeyCreationResult> reply)> result) {
 
-  // Windows Hello only creates RSA-2048 keys. `ecdsa` has always been promoted
-  // to RSA here and still is, but the newer types are explicit requests for a
-  // stronger algorithm: handing back RSA-2048 would silently defeat them, so
-  // they fail in-band before Windows Hello is involved or any existing key is
-  // touched.
-  if (config != nullptr && config->signature_type() != nullptr) {
-    switch (*config->signature_type()) {
-      case SignatureType::kRsa:
-      case SignatureType::kEcdsa:
-        break;
-      default: {
-        KeyCreationResult response;
-        response.set_error(
-            "This signature type is not supported on Windows: Windows Hello "
-            "only creates RSA-2048 keys.");
-        response.set_code(BiometricError::kNotSupported);
-        result(response);
-        return;
-      }
-    }
+  // Windows Hello creates one kind of key: RSA-2048, which signs. A request
+  // is a list of key types in order of preference, so it works here if the
+  // list names RSA-2048, and nothing else is ever created in its place. All of
+  // this is settled in-band before Windows Hello is involved or any existing
+  // key is touched.
+  if (config != nullptr && config->key_types() != nullptr &&
+      config->key_types()->empty()) {
+    KeyCreationResult response;
+    response.set_error("keyTypes must name at least one key type");
+    response.set_code(BiometricError::kInvalidInput);
+    result(response);
+    return;
+  }
+
+  // Windows Hello keys can't decrypt, with any algorithm. A signing-only key
+  // would look like success to a caller that asked for a key that decrypts.
+  if (config != nullptr && config->decryption_algorithms() != nullptr &&
+      !config->decryption_algorithms()->empty()) {
+    KeyCreationResult response;
+    response.set_error(
+        "Decryption keys are not supported on Windows: Windows Hello keys "
+        "only sign.");
+    response.set_code(BiometricError::kNotSupported);
+    result(response);
+    return;
+  }
+
+  // Without a list the default is RSA-2048, as on every platform.
+  if (config != nullptr && config->key_types() != nullptr &&
+      !ContainsKeyType(*config->key_types(), KeyType::kRsa2048)) {
+    KeyCreationResult response;
+    response.set_error(
+        "None of the requested key types is supported on Windows: Windows "
+        "Hello only creates RSA-2048 keys.");
+    response.set_code(BiometricError::kNotSupported);
+    result(response);
+    return;
   }
 
   // Key attestation is Android-only. Silently ignoring the challenge would hand
@@ -404,8 +439,7 @@ void BiometricSignaturePlugin::CreateKeys(
 
         response.set_public_key(public_key_formatted);
         response.set_public_key_bytes(public_key_bytes);
-        response.set_algorithm("RSA");
-        response.set_key_size(static_cast<int64_t>(2048));
+        response.set_key_type(KeyType::kRsa2048);
         response.set_code(BiometricError::kSuccess);
         response.set_is_hybrid_mode(false);
         response.set_authentication_type(AuthenticationType::kUnknown);
@@ -544,8 +578,7 @@ void BiometricSignaturePlugin::CreateSignatureInternal(
               resp.set_signature(signature_formatted);
               resp.set_signature_bytes(signature_bytes);
               resp.set_public_key(public_key_formatted);
-              resp.set_algorithm("RSA");
-              resp.set_key_size(static_cast<int64_t>(2048));
+              resp.set_key_type(KeyType::kRsa2048);
               resp.set_code(BiometricError::kSuccess);
               resp.set_authentication_type(AuthenticationType::kUnknown);
             } else {
@@ -728,8 +761,7 @@ void BiometricSignaturePlugin::GetKeyInfo(
         // Windows Hello always authenticates. It doesn't say whether the TPM
         // holds the key, so the security level stays unset.
         response.set_requires_authentication(true);
-        response.set_algorithm("RSA");
-        response.set_key_size(static_cast<int64_t>(2048));
+        response.set_key_type(KeyType::kRsa2048);
         response.set_is_hybrid_mode(false);
         response.set_public_key(public_key_formatted);
       } else {
@@ -755,6 +787,13 @@ void BiometricSignaturePlugin::Decrypt(
       "Windows Hello is designed for authentication and signing only.");
   response.set_code(BiometricError::kNotAvailable);
   result(response);
+}
+
+void BiometricSignaturePlugin::SupportedDecryptionAlgorithms(
+    const flutter::EncodableList *algorithms_to_check,
+    std::function<void(ErrorOr<flutter::EncodableList> reply)> result) {
+  // Windows Hello keys only sign: nothing decrypts here, with any algorithm.
+  result(flutter::EncodableList());
 }
 
 void BiometricSignaturePlugin::SimplePrompt(
@@ -930,12 +969,16 @@ void BiometricSignaturePlugin::IsDeviceLockSet(
   });
 }
 
-void BiometricSignaturePlugin::IsSignatureTypeSupported(
-    const SignatureType &type,
-    std::function<void(ErrorOr<bool> reply)> result) {
-  // RSA-2048 is the only algorithm Windows Hello creates, whatever is asked
-  // for: `CreateKeys` accepts `ecdsa` too, but makes an RSA key for it.
-  result(type == SignatureType::kRsa);
+void BiometricSignaturePlugin::SupportedKeyTypes(
+    const flutter::EncodableList *types_to_check,
+    std::function<void(ErrorOr<flutter::EncodableList> reply)> result) {
+  // RSA-2048 is the only type Windows Hello creates.
+  flutter::EncodableList supported;
+  if (types_to_check == nullptr ||
+      ContainsKeyType(*types_to_check, KeyType::kRsa2048)) {
+    supported.push_back(flutter::CustomEncodableValue(KeyType::kRsa2048));
+  }
+  result(supported);
 }
 
 } // namespace biometric_signature

@@ -12,8 +12,8 @@ secrets), see the [scenario apps](#scenario-apps).
 
 | Screen | Plugin API | What to look at |
 |--------|------------|-----------------|
-| **Device** | `biometricAuthAvailable`, `isDeviceLockSet`, `isSignatureTypeSupported` | `biometricStrength` (strong or weak, Android), every availability field, what `isDeviceLockSet` means on each platform, which signature types this device can create, and a capability matrix (key types, decryption, attestation, silent keys, invalidation, `authenticationType`). |
-| **Keys** | `createKeys` | Alias, all six `signatureType`s (with what each one is on this platform, and a warning for one the device can't create), all four `KeyFormat`s (including how `publicKeyBytes` differs per platform) and every `CreateKeysConfig` field: `requireAuthentication`, `enforceBiometric`, `useDeviceCredentials`, `setInvalidatedByBiometricEnrollment`, `enableDecryption`, `failIfExists`, the prompt texts and `attestationChallenge` (none / 32 / 128 / 129 bytes — 129 shows `invalidInput`). On Android an attestation chain is inspected locally and can be copied as PEM. |
+| **Device** | `biometricAuthAvailable`, `isDeviceLockSet`, `supportedKeyTypes`, `supportedDecryptionAlgorithms` | `biometricStrength` (strong or weak, Android), every availability field, what `isDeviceLockSet` means on each platform, which key types and decryption algorithms this device can create keys for, and a capability matrix (key types, decryption, attestation, silent keys, invalidation, `authenticationType`). |
+| **Keys** | `createKeys` | Alias, `keyTypes` and `decryptionAlgorithms` as lists in order of preference (tap the key types in the order you want them; each one says what it is on this platform), with a preview of the combination this device would create or a warning that it supports none. All four `KeyFormat`s (including how `publicKeyBytes` differs per platform) and every other `CreateKeysConfig` field: `requireAuthentication`, `enforceBiometric`, `useDeviceCredentials`, `setInvalidatedByBiometricEnrollment`, `failIfExists`, the prompt texts and `attestationChallenge` (none / 32 / 128 / 129 bytes — 129 shows `invalidInput`). On Android an attestation chain is inspected locally and can be copied as PEM. |
 | **Sign** | `createSignature`, `createSignatureFromBytes` | Text or byte payloads (random 32-byte nonce or hex), every `SignatureFormat` and `KeyFormat`, `CreateSignatureConfig`, `authenticationType`, and **Verify locally** against the returned key and the key recorded at creation (plus a tampered message that must fail). |
 | **Decrypt** | `decrypt` | The encryption scheme is derived from the real key (`getKeyInfo`) and platform — Android hybrid ECIES, Apple ECIES, or RSA-OAEP with the platform's MGF1 digest. Encrypt locally or paste ciphertext, pick `PayloadFormat` (`raw` is base64-decoded natively), set `DecryptConfig`, and check the round trip. |
 | **Inventory** | `listKeyAliases`, `getKeyInfo`, `biometricKeyExists`, `deleteKeys`, `deleteAllKeys` | Which aliases have a key on the device, then the known aliases (`default`, `explorer_a`, `explorer_b`, `explorer_silent`) plus one custom alias. `checkValidity`, key format, where each key lives (`securityLevel`) and its effective policy, attestation chains, and `deleteAllKeys` behind a confirmation. |
@@ -103,20 +103,27 @@ then uses them from a second `FlutterEngine` that never had one, as a background
 handling a notification action would: it signs with an EC key and verifies the signature, and
 decrypts an RSA-OAEP payload with an RSA key.
 
-`SignatureTypesTest` runs every `SignatureType` against the device's keystore. A type the
-device supports has to create a key of exactly that algorithm that signs and verifies; any
-other type has to be rejected without touching the key already there. The ML-DSA tests skip
-on devices without it, which includes the emulator.
+`KeyTypesTest` runs every `KeyType` against the device's keystore. A type the device supports
+has to create a key of exactly that algorithm that signs and verifies; any other type has to
+be rejected without touching the key already there. It also checks the preference lists: the
+first supported type of `keyTypes` is the one created, and a request for classical decryption
+passes over the types that only sign. The ML-DSA tests skip on devices without it, which
+includes the emulator.
 
 The same checks run from Dart on any platform, through the whole plugin:
 
 ```bash
 cd example
-flutter test integration_test/signature_types_test.dart -d <device>
+flutter test integration_test/key_types_test.dart -d <device>
 ```
 
+That test also creates RSA-2048, P-256 and RSA-3072 keys that decrypt classically, seals to each
+with the scheme `examples_shared` works out from the result, and has the plugin open it.
+
 Add `--dart-define=BIOMETRIC=true` on a device with a screen lock and an enrolled fingerprint
-or face to also create keys that require authentication, and approve one prompt per type.
+or face to also create keys that require authentication. Approve each prompt: one per key
+type, then those of a P-256 key that decrypts (one to decrypt and, on Android, one to create
+it).
 
 ## Code layout
 

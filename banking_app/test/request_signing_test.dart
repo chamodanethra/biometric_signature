@@ -34,7 +34,7 @@ void main() {
     final created = await api.createKeys(
       keyAlias: KeyAliases.deviceBinding,
       config: CreateKeysConfig(
-        signatureType: SignatureType.ecdsa,
+        keyTypes: [KeyType.ecdsaP256],
         requireAuthentication: false,
         failIfExists: true,
       ),
@@ -174,7 +174,7 @@ void main() {
     final other = await api.createKeys(
       keyAlias: 'other',
       config: CreateKeysConfig(
-          signatureType: SignatureType.ecdsa, requireAuthentication: false),
+          keyTypes: [KeyType.ecdsaP256], requireAuthentication: false),
     );
     expect(verify(await signed(), key: other.publicKey).rejection,
         RequestRejection.signature);
@@ -183,17 +183,17 @@ void main() {
   test('the bank verifies with the algorithm of the registered key', () async {
     // P-256 above; here the other types an Android device can create.
     for (final (type, label) in [
-      (SignatureType.rsa, 'SHA256withRSA'),
-      (SignatureType.rsa3072, 'SHA256withRSA'),
-      (SignatureType.ecdsaP384, 'SHA384withECDSA'),
-      (SignatureType.mlDsa65, 'ML-DSA-65'),
-      (SignatureType.mlDsa87, 'ML-DSA-87'),
+      (KeyType.rsa2048, 'SHA256withRSA'),
+      (KeyType.rsa3072, 'SHA256withRSA'),
+      (KeyType.ecdsaP384, 'SHA384withECDSA'),
+      (KeyType.mlDsa65, 'ML-DSA-65'),
+      (KeyType.mlDsa87, 'ML-DSA-87'),
     ]) {
       await api.deleteKeys(keyAlias: KeyAliases.deviceBinding);
       final created = await api.createKeys(
         keyAlias: KeyAliases.deviceBinding,
         config:
-            CreateKeysConfig(signatureType: type, requireAuthentication: false),
+            CreateKeysConfig(keyTypes: [type], requireAuthentication: false),
       );
       expect(created.code, BiometricError.success, reason: type.name);
 

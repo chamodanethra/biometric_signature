@@ -260,7 +260,7 @@ class KeyManager(private val appContext: Context, private val fileIO: FileIOHelp
      * Whether this device can generate a signing key of [type]. Only the
      * ML-DSA types depend on the device; see [mlDsaSupported].
      */
-    fun isSignatureTypeSupported(type: SignatureType): Boolean {
+    fun isKeyTypeSupported(type: KeyType): Boolean {
         val spec = keyAlgorithmSpecFor(type)
         val sdkInt = Build.VERSION.SDK_INT
         if (sdkInt < spec.minSdk) return false
@@ -565,6 +565,18 @@ class KeyManager(private val appContext: Context, private val fileIO: FileIOHelp
             if (sdkInt >= Build.VERSION_CODES.N) info.isInvalidatedByBiometricEnrollment else null,
             if (sdkInt >= Build.VERSION_CODES.R) info.userAuthenticationType else null
         )
+    }
+
+    /**
+     * Whether [privateKey], a key from this plugin's keystore, may decrypt:
+     * an RSA key created to. False if its metadata can't be read.
+     */
+    fun decrypts(privateKey: PrivateKey): Boolean = try {
+        val factory = KeyFactory.getInstance(privateKey.algorithm, Constants.KEYSTORE_PROVIDER)
+        val info = factory.getKeySpec(privateKey, android.security.keystore.KeyInfo::class.java)
+        (info as android.security.keystore.KeyInfo).purposes and KeyProperties.PURPOSE_DECRYPT != 0
+    } catch (_: Exception) {
+        false
     }
 
     /** The user aliases that have a signing key; see [userAliasesFrom]. */

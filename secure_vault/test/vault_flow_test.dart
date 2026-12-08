@@ -4,8 +4,10 @@ import 'package:biometric_signature/biometric_signature.dart';
 import 'package:examples_shared/crypto.dart';
 import 'package:examples_shared/testing.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:secure_vault_example/client/provisioning_client.dart';
 import 'package:secure_vault_example/client/reveal_service.dart';
 import 'package:secure_vault_example/client/vault_controller.dart';
+import 'package:secure_vault_example/client/vault_key_manager.dart';
 import 'package:secure_vault_example/models/sealed_item.dart';
 import 'package:secure_vault_example/models/vault_key_record.dart';
 
@@ -55,12 +57,12 @@ void main() {
         final create = d.fake.calls.firstWhere((c) => c.method == 'createKeys');
         expect(create.keyAlias, 'vault');
         final config = create.arguments['config']! as CreateKeysConfig;
-        expect(
-            config.signatureType,
-            choice == VaultKeyChoice.ec
-                ? SignatureType.ecdsa
-                : SignatureType.rsa);
-        expect(config.enableDecryption, isTrue);
+        // One entry in each list: the user chose, so nothing else may be
+        // created in its place.
+        expect(config.keyTypes, [
+          choice == VaultKeyChoice.rsa ? KeyType.rsa2048 : KeyType.ecdsaP256,
+        ]);
+        expect(config.decryptionAlgorithms, [DecryptionAlgorithm.classical]);
         expect(config.setInvalidatedByBiometricEnrollment, isTrue);
         expect(config.failIfExists, isTrue);
         expect(config.useDeviceCredentials, isFalse);
@@ -163,19 +165,65 @@ void main() {
     expect(d.controller.keyState, VaultKeyState.healthy);
   });
 
-  test('Windows: the server refuses the key and decrypt is notAvailable',
-      () async {
+  test('Android: the server refuses an RSA key that only signs', () async {
+    final d = await TestDevice.start(DevicePlatform.android);
+    // An RSA key the vault did not create: without decryptionAlgorithms it
+    // only signs, and its public key doesn't show that. The server goes by
+    // what the device reports, and seals nothing to a key that can't open
+    // it.
+    final created = await d.services.api.createKeys(
+      keyAlias: 'vault',
+      config: CreateKeysConfig(keyTypes: [KeyType.rsa2048]),
+    );
+    expect(created.code, BiometricError.success, reason: created.error);
+    expect(created.decryptionAlgorithm, isNull);
+    final response = await d.services.client.register(
+      deviceId: d.services.repository.deviceId,
+      platform: DevicePlatform.android,
+      choice: VaultKeyChoice.rsa,
+      key: VaultKeyManager.materialFromCreation(created),
+    );
+    expect(response, isA<RegistrationRejected>());
+    expect((response as RegistrationRejected).reason, contains('signing-only'));
+    expect(await d.services.server.devices(), isEmpty);
+  });
+
+  test(
+      'Windows: no vault key is created, the server refuses a Windows key, '
+      'and decrypt is notAvailable', () async {
     final d = await TestDevice.start(DevicePlatform.windows);
     expect(d.controller.phase, VaultPhase.setup);
     expect(d.controller.capabilities.supportsDecrypt, isFalse);
 
-    final outcome = await d.controller
-        .provision(choice: VaultKeyChoice.ec, useDeviceCredentials: false);
-    expect(outcome, isA<RegistrationFailed>());
-    outcome as RegistrationFailed;
-    expect(outcome.rejected, isTrue);
-    expect(outcome.message, contains('notAvailable'));
+    // A vault key has to decrypt and Windows Hello keys only sign, so
+    // createKeys creates nothing, rather than a key that can't open the
+    // vault (or, as before version 14, an RSA key for an EC request).
+    for (final choice in VaultKeyChoice.values) {
+      final outcome = await d.controller
+          .provision(choice: choice, useDeviceCredentials: false);
+      expect(outcome, isA<KeyCreationFailed>(), reason: choice.name);
+      expect((outcome as KeyCreationFailed).code, BiometricError.notSupported);
+    }
+    expect(d.fake.keyFor('vault'), isNull);
     expect(d.controller.phase, VaultPhase.setup);
+
+    // A client that registers a Windows signing key regardless is refused
+    // by the server, which resolves the scheme itself.
+    final created = await d.services.api.createKeys(
+      keyAlias: 'vault',
+      config: CreateKeysConfig(keyTypes: [KeyType.rsa2048]),
+    );
+    expect(created.code, BiometricError.success, reason: created.error);
+    expect(created.decryptionAlgorithm, isNull);
+    final response = await d.services.client.register(
+      deviceId: d.services.repository.deviceId,
+      platform: DevicePlatform.windows,
+      choice: VaultKeyChoice.rsa,
+      key: VaultKeyManager.materialFromCreation(created),
+    );
+    expect(response, isA<RegistrationRejected>());
+    expect((response as RegistrationRejected).reason, contains('notAvailable'));
+    expect(await d.services.server.devices(), isEmpty);
 
     // Even an item sealed for this device could not be revealed.
     final otherKey = SoftwareEcKeyPair.generate();
@@ -225,7 +273,7 @@ void main() {
     // The keychain kept a key; the app data is gone.
     await d.services.api.createKeys(
       keyAlias: 'vault',
-      config: CreateKeysConfig(signatureType: SignatureType.ecdsa),
+      config: CreateKeysConfig(keyTypes: [KeyType.ecdsaP256]),
     );
     await d.controller.start();
     expect(d.controller.phase, VaultPhase.setup);

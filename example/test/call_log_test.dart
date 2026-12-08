@@ -31,7 +31,7 @@ void main() {
           (
             'config',
             TracedApi.createKeysConfigArg(CreateKeysConfig(
-              signatureType: SignatureType.ecdsa,
+              keyTypes: [KeyType.mlDsa65, KeyType.ecdsaP256],
               enforceBiometric: true,
               attestationChallenge: Uint8List.fromList([1, 2, 3]),
             ))!,
@@ -50,7 +50,7 @@ Future<KeyCreationResult> reproduce() {
   return BiometricSignature().createKeys(
     keyAlias: 'explorer_a',
     config: CreateKeysConfig(
-      signatureType: SignatureType.ecdsa,
+      keyTypes: [KeyType.mlDsa65, KeyType.ecdsaP256],
       enforceBiometric: true,
       attestationChallenge: base64.decode('AQID'),
     ),
@@ -77,15 +77,20 @@ Future<KeyCreationResult> reproduce() {
       );
       expect(
         renderDartSnippet(
-          method: 'isSignatureTypeSupported',
-          resultType: 'bool',
+          method: 'supportedKeyTypes',
+          resultType: 'Set<KeyType>',
           args: const [
-            ('type', EnumArg('SignatureType', SignatureType.mlDsa65))
+            (
+              'typesToCheck',
+              EnumListArg('KeyType', [KeyType.mlDsa65, KeyType.mlDsa87],
+                  isSet: true),
+            ),
           ],
-          positional: const {'type'},
+          positional: const {'typesToCheck'},
         ),
-        contains('  return BiometricSignature().isSignatureTypeSupported(\n'
-            '    SignatureType.mlDsa65,\n'
+        contains('Future<Set<KeyType>> reproduce() {\n'
+            '  return BiometricSignature().supportedKeyTypes(\n'
+            '    {KeyType.mlDsa65, KeyType.mlDsa87},\n'
             '  );\n'),
       );
       expect(empty, startsWith("import 'dart:typed_data';\n"));
@@ -127,15 +132,20 @@ Future<KeyCreationResult> reproduce() {
       final created = await api.createKeys(
         keyAlias: 'explorer_a',
         config: CreateKeysConfig(
-          signatureType: SignatureType.ecdsa,
-          enableDecryption: true,
+          keyTypes: [KeyType.ecdsaP256],
+          decryptionAlgorithms: [DecryptionAlgorithm.classical],
         ),
       );
       expect(created.code, BiometricError.success);
       final entry = log.last!;
       expect(entry.method, 'createKeys');
       expect(entry.outcome, CallOutcome.success);
-      expect(entry.arguments, contains(('config.enableDecryption', 'true')));
+      expect(
+          entry.arguments,
+          containsAll([
+            ('config.keyTypes', '[KeyType.ecdsaP256]'),
+            ('config.decryptionAlgorithms', '[DecryptionAlgorithm.classical]'),
+          ]));
       final names = entry.fields.map((f) => f.name).toList();
       expect(
           names,
@@ -143,18 +153,30 @@ Future<KeyCreationResult> reproduce() {
             'code',
             'publicKey',
             'publicKeyBytes',
-            'algorithm',
-            'keySize',
+            'keyType',
             'decryptingPublicKey',
-            'decryptingAlgorithm',
-            'decryptingKeySize',
+            'decryptionAlgorithm',
             'isHybridMode',
           ]));
-      expect(entry.snippet, contains('enableDecryption: true,'));
+      expect(entry.snippet,
+          contains('decryptionAlgorithms: [DecryptionAlgorithm.classical],'));
 
       await api.createSignature(payload: 'x', keyAlias: 'nope');
       expect(log.last!.code, BiometricError.keyNotFound);
       expect(log.last!.outcome, CallOutcome.error);
+
+      // The capability queries are logged with their sets.
+      final types = await api.supportedKeyTypes({KeyType.mlDsa65});
+      expect(types, {KeyType.mlDsa65});
+      expect(log.last!.arguments, [('typesToCheck', '{KeyType.mlDsa65}')]);
+      expect(log.last!.fields.single.value, '{mlDsa65}');
+      await api.supportedDecryptionAlgorithms();
+      expect(log.last!.arguments, isEmpty);
+      expect(log.last!.fields.single.value, '{classical}');
+      expect(
+          log.last!.snippet,
+          contains('  return BiometricSignature()'
+              '.supportedDecryptionAlgorithms();'));
 
       final exists = await api.biometricKeyExists(keyAlias: 'explorer_a');
       expect(exists, isTrue);

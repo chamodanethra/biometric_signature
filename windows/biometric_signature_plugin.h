@@ -60,6 +60,10 @@ class BiometricSignaturePlugin : public flutter::Plugin,
       const std::string* prompt_message,
       std::function<void(ErrorOr<DecryptResult> reply)> result) override;
 
+  void SupportedDecryptionAlgorithms(
+      const flutter::EncodableList* algorithms_to_check,
+      std::function<void(ErrorOr<flutter::EncodableList> reply)> result) override;
+
   void DeleteKeys(
       const std::string* key_alias,
       std::function<void(ErrorOr<bool> reply)> result) override;
@@ -84,9 +88,9 @@ class BiometricSignaturePlugin : public flutter::Plugin,
   void IsDeviceLockSet(
       std::function<void(ErrorOr<bool> reply)> result) override;
 
-  void IsSignatureTypeSupported(
-      const SignatureType& type,
-      std::function<void(ErrorOr<bool> reply)> result) override;
+  void SupportedKeyTypes(
+      const flutter::EncodableList* types_to_check,
+      std::function<void(ErrorOr<flutter::EncodableList> reply)> result) override;
 
  private:
   void CreateSignatureInternal(

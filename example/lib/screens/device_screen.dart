@@ -9,7 +9,7 @@ import '../version.dart';
 import '../widgets/form_widgets.dart';
 import '../widgets/result_card.dart';
 
-/// `biometricAuthAvailable`, `isDeviceLockSet`, `isSignatureTypeSupported`
+/// `biometricAuthAvailable`, `isDeviceLockSet`, `supportedKeyTypes`
 /// and the platform capability matrix.
 class DeviceScreen extends StatelessWidget {
   /// Creates the screen.
@@ -112,38 +112,78 @@ class DeviceScreen extends StatelessWidget {
               ),
             ),
             SectionCard(
-              title: 'isSignatureTypeSupported(type)',
-              subtitle: 'Returns bool, once per SignatureType',
+              title: 'supportedKeyTypes()',
+              subtitle: 'Returns Set<KeyType>',
               trailing: RunButton(
-                key: const ValueKey('device.signatureTypes'),
+                key: const ValueKey('device.keyTypes'),
                 label: 'Check',
                 icon: Icons.refresh,
                 tonal: true,
-                busy: c.isBusy(DeviceController.signatureTypesOp),
-                onPressed: c.checkSignatureTypes,
+                busy: c.isBusy(DeviceController.keyTypesOp),
+                onPressed: c.checkKeyTypes,
               ),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
-                  if (c.signatureTypeSupport.isEmpty)
+                  if (c.keyTypeSupport.isEmpty)
                     const Text('Not checked yet.')
                   else
-                    for (final type in SignatureType.values)
-                      if (c.signatureTypeSupport[type] != null)
+                    for (final type in KeyType.values)
+                      if (c.keyTypeSupport[type] != null)
                         KeyValueRow(
-                          label: signatureTypeLabel(type),
-                          value: '${c.signatureTypeSupport[type]}',
+                          label: keyTypeLabel(type),
+                          value: '${c.keyTypeSupport[type]}',
                           copyable: false,
                         ),
                   const SizedBox(height: 8),
                   const NoteList([
-                    'true means createKeys creates exactly that algorithm '
-                        'here. For any other type it returns notSupported '
-                        'and leaves the existing key alone.',
+                    'true means the type is in the set: createKeys can '
+                        'create it here. It creates the first supported type '
+                        'of CreateKeysConfig.keyTypes, and returns '
+                        'notSupported, leaving the existing key alone, when '
+                        'none is.',
+                    'Pass a set to check only those types: '
+                        'supportedKeyTypes({KeyType.mlDsa65}).',
                     'ML-DSA depends on the OS version and the secure '
                         'hardware, so check before offering it.',
                     'Never prompts; says nothing about enrolled biometrics '
                         'or the screen lock.',
+                  ]),
+                ],
+              ),
+            ),
+            SectionCard(
+              title: 'supportedDecryptionAlgorithms()',
+              subtitle: 'Returns Set<DecryptionAlgorithm>',
+              trailing: RunButton(
+                key: const ValueKey('device.decryptionAlgorithms'),
+                label: 'Check',
+                icon: Icons.refresh,
+                tonal: true,
+                busy: c.isBusy(DeviceController.decryptionAlgorithmsOp),
+                onPressed: c.checkDecryptionAlgorithms,
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  if (c.decryptionAlgorithmSupport.isEmpty)
+                    const Text('Not checked yet.')
+                  else
+                    for (final algorithm in DecryptionAlgorithm.values)
+                      if (c.decryptionAlgorithmSupport[algorithm] != null)
+                        KeyValueRow(
+                          label: decryptionAlgorithmLabel(algorithm),
+                          value: '${c.decryptionAlgorithmSupport[algorithm]}',
+                          copyable: false,
+                        ),
+                  const SizedBox(height: 8),
+                  const NoteList([
+                    'classical is RSA-OAEP or P-256 ECIES with the signing '
+                        'key (or the key beside it in Android hybrid mode).',
+                    'List it in CreateKeysConfig.decryptionAlgorithms for a '
+                        'key that decrypts: createKeys returns notSupported '
+                        'when no listed key type can.',
+                    'Never prompts.',
                   ]),
                 ],
               ),

@@ -208,6 +208,99 @@ class EnumChoice<T extends Enum> extends StatelessWidget {
   }
 }
 
+/// A labelled choice of several enum values in order of preference: tapping
+/// a chip adds it at the end of the list or takes it out, and each chosen
+/// chip shows its position.
+class OrderedChoice<T extends Enum> extends StatelessWidget {
+  /// Creates the control.
+  const OrderedChoice({
+    super.key,
+    required this.name,
+    required this.values,
+    required this.selected,
+    required this.onChanged,
+    this.labelOf,
+    this.isEnabled,
+    this.description,
+    this.platforms,
+  });
+
+  /// Argument name.
+  final String name;
+
+  /// Values offered.
+  final List<T> values;
+
+  /// Chosen values, most preferred first.
+  final List<T> selected;
+
+  /// Called with the new list; `null` disables the control.
+  final ValueChanged<List<T>>? onChanged;
+
+  /// Chip label (defaults to the enum name).
+  final String Function(T value)? labelOf;
+
+  /// Whether a value can be chosen.
+  final bool Function(T value)? isEnabled;
+
+  /// Explanation under the control.
+  final String? description;
+
+  /// Platforms that use it.
+  final Set<DevicePlatform>? platforms;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 8),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          FieldLabel(name, platforms: platforms),
+          const SizedBox(height: 8),
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: [
+              for (final v in values)
+                _chip(v, selected.indexOf(v), isEnabled?.call(v) ?? true),
+            ],
+          ),
+          if (description != null) ...[
+            const SizedBox(height: 6),
+            Text(
+              description!,
+              style: theme.textTheme.bodySmall
+                  ?.copyWith(color: theme.colorScheme.onSurfaceVariant),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+
+  Widget _chip(T value, int position, bool enabled) => FilterChip(
+        showCheckmark: false,
+        avatar: position < 0 ? null : Text('${position + 1}'),
+        label: Text(labelOf?.call(value) ?? value.name),
+        selected: position >= 0,
+        onSelected: onChanged == null || !enabled
+            ? null
+            : (_) {
+                // Spelled out: a cascade would apply to the whole
+                // conditional expression.
+                final next = [...selected];
+                if (position < 0) {
+                  next.add(value);
+                } else {
+                  next.removeAt(position);
+                }
+                onChanged!(next);
+              },
+      );
+}
+
 /// A text field for a string argument.
 class ArgTextField extends StatelessWidget {
   /// Creates the field.

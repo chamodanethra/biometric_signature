@@ -58,20 +58,23 @@ class VaultAddress {
           'The address needs "publicKeyPem" and "scheme".');
     }
     final hybrid = json['isHybridMode'] == true;
-    final ParsedPublicKey key;
     final EncryptionScheme declared;
     try {
-      key = ParsedPublicKey.parse(pem);
+      // Malformed keys are rejected here; what the key is, is decided below.
+      ParsedPublicKey.parse(pem);
       declared = EncryptionScheme.fromJson(schemeJson.cast<String, dynamic>());
     } catch (e) {
       throw SharingException('The address is malformed: $e');
     }
+    // The key itself says what it is (P-256 or RSA), so no key type is
+    // needed here. An address is only issued for a vault key, which is
+    // created to decrypt: that is the one thing an Android RSA key can't
+    // show, so it is stated.
     final derived = EncryptionTarget.resolve(
       platform: platform,
-      algorithm: key.algorithm,
       publicKey: hybrid ? null : pem,
       decryptingPublicKey: hybrid ? pem : null,
-      decryptingAlgorithm: hybrid ? key.algorithm : null,
+      decryptionAlgorithm: 'classical',
       isHybridMode: hybrid,
     );
     if (derived is UnsupportedScheme) {
@@ -153,10 +156,10 @@ Future<VaultAddress> buildVaultAddress({
   }
   final scheme = EncryptionTarget.resolve(
     platform: platform,
-    algorithm: info.algorithm,
+    keyType: info.keyType?.name,
     publicKey: info.publicKey,
     decryptingPublicKey: info.decryptingPublicKey,
-    decryptingAlgorithm: info.decryptingAlgorithm,
+    decryptionAlgorithm: info.decryptionAlgorithm?.name,
     isHybridMode: info.isHybridMode,
   );
   if (scheme is UnsupportedScheme) throw SharingException(scheme.reason);

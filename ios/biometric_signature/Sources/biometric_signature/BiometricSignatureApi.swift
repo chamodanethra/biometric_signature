@@ -279,26 +279,34 @@ enum KeySecurityLevel: Int {
   case software = 4
 }
 
-/// The cryptographic algorithm to use for key generation.
+/// The type of a signing key: its algorithm and size in one value.
 ///
-/// Not every platform or device can create every type. `createKeys` fails with
-/// [BiometricError.notSupported] instead of substituting another algorithm
-/// (the one exception is Windows, which has always created an RSA-2048 key for
-/// [ecdsa]). Check `isSignatureTypeSupported` first when the choice matters.
+/// [CreateKeysConfig.keyTypes] lists the types `createKeys` may create, in
+/// order of preference, and [KeyInfo.keyType], [KeyCreationResult.keyType]
+/// and [SignatureResult.keyType] report the type of an existing key.
+///
+/// Not every platform or device can create every type; `supportedKeyTypes`
+/// says which ones this device can.
 ///
 /// More types may be added in minor releases, so avoid exhaustive switches
 /// over this enum.
-enum SignatureType: Int {
-  /// RSA-2048, signing with RSASSA-PKCS1-v1_5 and SHA-256 (Android: native,
-  /// iOS/macOS: hybrid mode with Secure Enclave EC, Windows: Windows Hello).
-  case rsa = 0
-  /// ECDSA P-256 with SHA-256 (hardware-backed on Android, iOS and macOS).
-  case ecdsa = 1
+enum KeyType: Int {
+  /// RSA-2048, signing with RSASSA-PKCS1-v1_5 and SHA-256.
+  ///
+  /// - **Android**: in the keystore (TEE or StrongBox).
+  /// - **iOS/macOS**: a software key stored encrypted by a Secure Enclave
+  ///   key.
+  /// - **Windows**: Windows Hello. The only type Windows supports.
+  case rsa2048 = 0
+  /// ECDSA P-256 with SHA-256, hardware-backed on Android, iOS and macOS.
+  ///
+  /// - **Windows**: not supported.
+  case ecdsaP256 = 1
   /// RSA-3072, signing with RSASSA-PKCS1-v1_5 and SHA-256.
   ///
   /// - **Android**: generated in the TEE. StrongBox only supports RSA-2048,
   ///   so this type never uses it.
-  /// - **iOS/macOS**: the same hybrid mode as [rsa], with a larger key.
+  /// - **iOS/macOS**: like [rsa2048], with a larger key.
   /// - **Windows**: not supported.
   case rsa3072 = 2
   /// ECDSA P-384 with SHA-384.
@@ -315,7 +323,8 @@ enum SignatureType: Int {
   /// - **iOS/macOS**: iOS 26+ / macOS 26+, in the Secure Enclave.
   /// - **Windows**: not supported.
   ///
-  /// ML-DSA keys can only sign: `enableDecryption` and `decrypt` are rejected.
+  /// ML-DSA keys only sign: `createKeys` passes over them when a key that
+  /// decrypts is asked for.
   case mlDsa65 = 4
   /// ML-DSA-87 (FIPS 204), the higher-security parameter set. Same platform
   /// support and limits as [mlDsa65].
@@ -352,6 +361,21 @@ enum AttestationMode: Int {
   /// Ignore the challenge and create an unattested key, e.g. to switch
   /// attestation off remotely without changing call sites.
   case disabled = 3
+}
+
+/// An algorithm a key created by `createKeys` can decrypt with.
+///
+/// [CreateKeysConfig.decryptionAlgorithms] lists the ones wanted, in order
+/// of preference, and [KeyInfo.decryptionAlgorithm] and
+/// [KeyCreationResult.decryptionAlgorithm] report what a key decrypts with.
+/// `supportedDecryptionAlgorithms` says which ones this device supports.
+///
+/// More algorithms may be added in minor releases, so avoid exhaustive
+/// switches over this enum.
+enum DecryptionAlgorithm: Int {
+  /// The signing key's own algorithm: RSA-OAEP for RSA keys and ECIES for
+  /// P-256 keys. P-384 and ML-DSA keys can't decrypt this way.
+  case classical = 0
 }
 
 /// Output format for public keys.
@@ -429,13 +453,15 @@ struct KeyCreationResult: Hashable {
   var publicKeyBytes: FlutterStandardTypedData? = nil
   var error: String? = nil
   var code: BiometricError? = nil
-  /// The algorithm of the new signing key. See [KeyInfo.algorithm].
-  var algorithm: String? = nil
-  /// The size of the new signing key. See [KeyInfo.keySize].
-  var keySize: Int64? = nil
+  /// The type of the new signing key: the first entry of
+  /// [CreateKeysConfig.keyTypes] that could be created.
+  var keyType: KeyType? = nil
+  /// The public key of a separate decryption key, if one was created. See
+  /// [KeyInfo.decryptingPublicKey].
   var decryptingPublicKey: String? = nil
-  var decryptingAlgorithm: String? = nil
-  var decryptingKeySize: Int64? = nil
+  /// What the new key decrypts with, or null if it can't decrypt. See
+  /// [KeyInfo.decryptionAlgorithm].
+  var decryptionAlgorithm: DecryptionAlgorithm? = nil
   var isHybridMode: Bool? = nil
   /// The type of authentication used to complete this operation.
   ///
@@ -474,28 +500,24 @@ struct KeyCreationResult: Hashable {
     let publicKeyBytes: FlutterStandardTypedData? = nilOrValue(pigeonVar_list[1])
     let error: String? = nilOrValue(pigeonVar_list[2])
     let code: BiometricError? = nilOrValue(pigeonVar_list[3])
-    let algorithm: String? = nilOrValue(pigeonVar_list[4])
-    let keySize: Int64? = nilOrValue(pigeonVar_list[5])
-    let decryptingPublicKey: String? = nilOrValue(pigeonVar_list[6])
-    let decryptingAlgorithm: String? = nilOrValue(pigeonVar_list[7])
-    let decryptingKeySize: Int64? = nilOrValue(pigeonVar_list[8])
-    let isHybridMode: Bool? = nilOrValue(pigeonVar_list[9])
-    let authenticationType: AuthenticationType? = nilOrValue(pigeonVar_list[10])
-    let attestationCertificateChain: [FlutterStandardTypedData]? = nilOrValue(pigeonVar_list[11])
-    let attestationErrorCode: BiometricError? = nilOrValue(pigeonVar_list[12])
-    let attestationError: String? = nilOrValue(pigeonVar_list[13])
-    let securityLevel: KeySecurityLevel? = nilOrValue(pigeonVar_list[14])
+    let keyType: KeyType? = nilOrValue(pigeonVar_list[4])
+    let decryptingPublicKey: String? = nilOrValue(pigeonVar_list[5])
+    let decryptionAlgorithm: DecryptionAlgorithm? = nilOrValue(pigeonVar_list[6])
+    let isHybridMode: Bool? = nilOrValue(pigeonVar_list[7])
+    let authenticationType: AuthenticationType? = nilOrValue(pigeonVar_list[8])
+    let attestationCertificateChain: [FlutterStandardTypedData]? = nilOrValue(pigeonVar_list[9])
+    let attestationErrorCode: BiometricError? = nilOrValue(pigeonVar_list[10])
+    let attestationError: String? = nilOrValue(pigeonVar_list[11])
+    let securityLevel: KeySecurityLevel? = nilOrValue(pigeonVar_list[12])
 
     return KeyCreationResult(
       publicKey: publicKey,
       publicKeyBytes: publicKeyBytes,
       error: error,
       code: code,
-      algorithm: algorithm,
-      keySize: keySize,
+      keyType: keyType,
       decryptingPublicKey: decryptingPublicKey,
-      decryptingAlgorithm: decryptingAlgorithm,
-      decryptingKeySize: decryptingKeySize,
+      decryptionAlgorithm: decryptionAlgorithm,
       isHybridMode: isHybridMode,
       authenticationType: authenticationType,
       attestationCertificateChain: attestationCertificateChain,
@@ -510,11 +532,9 @@ struct KeyCreationResult: Hashable {
       publicKeyBytes,
       error,
       code,
-      algorithm,
-      keySize,
+      keyType,
       decryptingPublicKey,
-      decryptingAlgorithm,
-      decryptingKeySize,
+      decryptionAlgorithm,
       isHybridMode,
       authenticationType,
       attestationCertificateChain,
@@ -537,10 +557,9 @@ struct SignatureResult: Hashable {
   var publicKey: String? = nil
   var error: String? = nil
   var code: BiometricError? = nil
-  /// The algorithm of the key that signed. See [KeyInfo.algorithm].
-  var algorithm: String? = nil
-  /// The size of the key that signed. See [KeyInfo.keySize].
-  var keySize: Int64? = nil
+  /// The type of the key that signed, which says how to verify the
+  /// signature. See [KeyType].
+  var keyType: KeyType? = nil
   /// The type of authentication used to complete this operation.
   ///
   /// Inferred on Apple platforms (iOS/macOS), authoritative on Android.
@@ -556,9 +575,8 @@ struct SignatureResult: Hashable {
     let publicKey: String? = nilOrValue(pigeonVar_list[2])
     let error: String? = nilOrValue(pigeonVar_list[3])
     let code: BiometricError? = nilOrValue(pigeonVar_list[4])
-    let algorithm: String? = nilOrValue(pigeonVar_list[5])
-    let keySize: Int64? = nilOrValue(pigeonVar_list[6])
-    let authenticationType: AuthenticationType? = nilOrValue(pigeonVar_list[7])
+    let keyType: KeyType? = nilOrValue(pigeonVar_list[5])
+    let authenticationType: AuthenticationType? = nilOrValue(pigeonVar_list[6])
 
     return SignatureResult(
       signature: signature,
@@ -566,8 +584,7 @@ struct SignatureResult: Hashable {
       publicKey: publicKey,
       error: error,
       code: code,
-      algorithm: algorithm,
-      keySize: keySize,
+      keyType: keyType,
       authenticationType: authenticationType
     )
   }
@@ -578,8 +595,7 @@ struct SignatureResult: Hashable {
       publicKey,
       error,
       code,
-      algorithm,
-      keySize,
+      keyType,
       authenticationType,
     ]
   }
@@ -641,23 +657,29 @@ struct KeyInfo: Hashable {
   /// Whether the key is still valid (not invalidated by biometric changes).
   /// Only populated when `checkValidity: true` is passed.
   var isValid: Bool? = nil
-  /// The algorithm of the signing key: `"RSA"`, `"EC"`, `"ML-DSA-65"` or
-  /// `"ML-DSA-87"`.
-  var algorithm: String? = nil
-  /// The key size in bits: the modulus size for RSA (2048 or 3072), the curve
-  /// size for EC (256 or 384), and the public key size for ML-DSA (15616 for
-  /// ML-DSA-65, 20736 for ML-DSA-87).
-  var keySize: Int64? = nil
+  /// The type of the signing key: its algorithm and size in one value.
+  ///
+  /// Null when no key exists, and for a key this plugin version can't name
+  /// (it only creates the types of [KeyType]).
+  var keyType: KeyType? = nil
   /// Whether the key is in hybrid mode (separate signing and decryption keys).
   var isHybridMode: Bool? = nil
   /// Signing key public key (formatted according to the requested format).
   var publicKey: String? = nil
-  /// Decryption key public key for hybrid mode.
+  /// Decryption key public key for hybrid mode, formatted like [publicKey]:
+  /// the P-256 ECIES key of Android's hybrid mode.
   var decryptingPublicKey: String? = nil
-  /// Algorithm of the decryption key (hybrid mode only).
-  var decryptingAlgorithm: String? = nil
-  /// Key size of the decryption key in bits (hybrid mode only).
-  var decryptingKeySize: Int64? = nil
+  /// What the alias decrypts with, or null if it can't decrypt.
+  ///
+  /// [DecryptionAlgorithm.classical] is RSA-OAEP to [publicKey] for an RSA
+  /// key. For a P-256 key it is ECIES, to [decryptingPublicKey] on Android
+  /// (hybrid mode) and to [publicKey] on iOS and macOS.
+  ///
+  /// On iOS and macOS every RSA and P-256 key reports
+  /// [DecryptionAlgorithm.classical], because those keys can always decrypt.
+  /// On Android a key reports it only if it was created to decrypt. Always
+  /// null on Windows.
+  var decryptionAlgorithm: DecryptionAlgorithm? = nil
   /// [Android] DER-encoded X.509 key attestation certificate chain of the
   /// signing key, leaf first.
   ///
@@ -706,29 +728,25 @@ struct KeyInfo: Hashable {
   static func fromList(_ pigeonVar_list: [Any?]) -> KeyInfo? {
     let exists: Bool? = nilOrValue(pigeonVar_list[0])
     let isValid: Bool? = nilOrValue(pigeonVar_list[1])
-    let algorithm: String? = nilOrValue(pigeonVar_list[2])
-    let keySize: Int64? = nilOrValue(pigeonVar_list[3])
-    let isHybridMode: Bool? = nilOrValue(pigeonVar_list[4])
-    let publicKey: String? = nilOrValue(pigeonVar_list[5])
-    let decryptingPublicKey: String? = nilOrValue(pigeonVar_list[6])
-    let decryptingAlgorithm: String? = nilOrValue(pigeonVar_list[7])
-    let decryptingKeySize: Int64? = nilOrValue(pigeonVar_list[8])
-    let attestationCertificateChain: [FlutterStandardTypedData]? = nilOrValue(pigeonVar_list[9])
-    let securityLevel: KeySecurityLevel? = nilOrValue(pigeonVar_list[10])
-    let requiresAuthentication: Bool? = nilOrValue(pigeonVar_list[11])
-    let invalidatedByBiometricEnrollment: Bool? = nilOrValue(pigeonVar_list[12])
-    let allowsDeviceCredentials: Bool? = nilOrValue(pigeonVar_list[13])
+    let keyType: KeyType? = nilOrValue(pigeonVar_list[2])
+    let isHybridMode: Bool? = nilOrValue(pigeonVar_list[3])
+    let publicKey: String? = nilOrValue(pigeonVar_list[4])
+    let decryptingPublicKey: String? = nilOrValue(pigeonVar_list[5])
+    let decryptionAlgorithm: DecryptionAlgorithm? = nilOrValue(pigeonVar_list[6])
+    let attestationCertificateChain: [FlutterStandardTypedData]? = nilOrValue(pigeonVar_list[7])
+    let securityLevel: KeySecurityLevel? = nilOrValue(pigeonVar_list[8])
+    let requiresAuthentication: Bool? = nilOrValue(pigeonVar_list[9])
+    let invalidatedByBiometricEnrollment: Bool? = nilOrValue(pigeonVar_list[10])
+    let allowsDeviceCredentials: Bool? = nilOrValue(pigeonVar_list[11])
 
     return KeyInfo(
       exists: exists,
       isValid: isValid,
-      algorithm: algorithm,
-      keySize: keySize,
+      keyType: keyType,
       isHybridMode: isHybridMode,
       publicKey: publicKey,
       decryptingPublicKey: decryptingPublicKey,
-      decryptingAlgorithm: decryptingAlgorithm,
-      decryptingKeySize: decryptingKeySize,
+      decryptionAlgorithm: decryptionAlgorithm,
       attestationCertificateChain: attestationCertificateChain,
       securityLevel: securityLevel,
       requiresAuthentication: requiresAuthentication,
@@ -740,13 +758,11 @@ struct KeyInfo: Hashable {
     return [
       exists,
       isValid,
-      algorithm,
-      keySize,
+      keyType,
       isHybridMode,
       publicKey,
       decryptingPublicKey,
-      decryptingAlgorithm,
-      decryptingKeySize,
+      decryptionAlgorithm,
       attestationCertificateChain,
       securityLevel,
       requiresAuthentication,
@@ -769,13 +785,21 @@ struct KeyInfo: Hashable {
 ///
 /// Generated class from Pigeon that represents data sent in messages.
 struct CreateKeysConfig: Hashable {
-  /// The cryptographic algorithm to use. Defaults to [SignatureType.rsa].
+  /// The key types `createKeys` may create, in order of preference.
+  /// Defaults to `[KeyType.rsa2048]`.
   ///
-  /// A type the device cannot create fails with [BiometricError.notSupported]
-  /// and leaves any existing key for the alias in place. Windows only
-  /// supports RSA-2048: it also creates one for [SignatureType.ecdsa], and
-  /// rejects every other type.
-  var signatureType: SignatureType? = nil
+  /// The plugin creates the first type in the list that the device supports
+  /// and that can decrypt with one of [decryptionAlgorithms], when any are
+  /// asked for. [KeyCreationResult.keyType] says which one it was. For
+  /// example, `[KeyType.mlDsa65, KeyType.ecdsaP256]` creates an ML-DSA-65
+  /// key where the device has them and a P-256 key everywhere else.
+  ///
+  /// If no entry can be created, `createKeys` fails with
+  /// [BiometricError.notSupported] before any prompt and leaves an existing
+  /// key for the alias in place. It never creates a type that isn't in the
+  /// list: Windows, which only has RSA-2048, needs [KeyType.rsa2048] in it.
+  /// An empty list is [BiometricError.invalidInput].
+  var keyTypes: [KeyType]? = nil
   /// [Android/iOS/macOS] Whether to require biometric authentication
   /// during key creation. Windows always authenticates via Windows Hello.
   var enforceBiometric: Bool? = nil
@@ -801,14 +825,30 @@ struct CreateKeysConfig: Hashable {
   /// [Android/iOS/macOS] Whether to allow device credentials (PIN/pattern/passcode)
   /// as fallback for biometric authentication. Not supported on Windows.
   var useDeviceCredentials: Bool? = nil
-  /// [Android] Whether to enable decryption capability for the key.
-  /// On iOS/macOS, decryption is always available with RSA and P-256 keys.
+  /// [Android/iOS/macOS] The algorithms the key should decrypt with, in
+  /// order of preference. Null or empty (the default) asks for a key that
+  /// signs.
   ///
-  /// Only [SignatureType.rsa], [SignatureType.rsa3072] and
-  /// [SignatureType.ecdsa] keys can decrypt. On Android, iOS and macOS,
-  /// setting this for [SignatureType.ecdsaP384] or an ML-DSA type fails with
-  /// [BiometricError.invalidInput].
-  var enableDecryption: Bool? = nil
+  /// With a non-empty list, `createKeys` only creates a key that decrypts
+  /// with one of the entries. It goes through [keyTypes] in order, and for
+  /// each type the device supports it takes the first entry here that works
+  /// with that type. [DecryptionAlgorithm.classical] works with
+  /// [KeyType.rsa2048], [KeyType.rsa3072] and [KeyType.ecdsaP256]; the other
+  /// types only sign, so they are passed over.
+  ///
+  /// So `keyTypes: [mlDsa65, ecdsaP256]` with
+  /// `decryptionAlgorithms: [classical]` creates a P-256 key that decrypts
+  /// with ECIES, also on a device that has ML-DSA.
+  /// [KeyCreationResult.decryptionAlgorithm] says what was chosen.
+  ///
+  /// If no combination works, `createKeys` fails with
+  /// [BiometricError.notSupported] before any prompt and leaves an existing
+  /// key for the alias in place. That is always the case on Windows, whose
+  /// keys only sign.
+  ///
+  /// On iOS and macOS, RSA and P-256 keys can decrypt whether asked to or
+  /// not. On Android a key only decrypts when asked to here.
+  var decryptionAlgorithms: [DecryptionAlgorithm]? = nil
   /// [Android] Subtitle text for the biometric prompt.
   var promptSubtitle: String? = nil
   /// [Android] Description text for the biometric prompt.
@@ -876,9 +916,9 @@ struct CreateKeysConfig: Hashable {
   ///
   /// If StrongBox key generation fails, the plugin retries once in the TEE;
   /// the chain's `attestationSecurityLevel` tells your server which one
-  /// produced the key. In hybrid mode (`signatureType: ecdsa` +
-  /// `enableDecryption: true`) only the keystore EC *signing* key is attested;
-  /// the software-generated decryption key cannot be.
+  /// produced the key. In Android's hybrid mode (a P-256 key that decrypts)
+  /// only the keystore *signing* key is attested; the software decryption key
+  /// cannot be.
   ///
   /// **iOS/macOS/Windows**: setting this field to a valid challenge makes
   /// `createKeys` return [BiometricError.notSupported] without touching
@@ -896,11 +936,11 @@ struct CreateKeysConfig: Hashable {
 
   // swift-format-ignore: AlwaysUseLowerCamelCase
   static func fromList(_ pigeonVar_list: [Any?]) -> CreateKeysConfig? {
-    let signatureType: SignatureType? = nilOrValue(pigeonVar_list[0])
+    let keyTypes: [KeyType]? = nilOrValue(pigeonVar_list[0])
     let enforceBiometric: Bool? = nilOrValue(pigeonVar_list[1])
     let setInvalidatedByBiometricEnrollment: Bool? = nilOrValue(pigeonVar_list[2])
     let useDeviceCredentials: Bool? = nilOrValue(pigeonVar_list[3])
-    let enableDecryption: Bool? = nilOrValue(pigeonVar_list[4])
+    let decryptionAlgorithms: [DecryptionAlgorithm]? = nilOrValue(pigeonVar_list[4])
     let promptSubtitle: String? = nilOrValue(pigeonVar_list[5])
     let promptDescription: String? = nilOrValue(pigeonVar_list[6])
     let cancelButtonText: String? = nilOrValue(pigeonVar_list[7])
@@ -910,11 +950,11 @@ struct CreateKeysConfig: Hashable {
     let attestationMode: AttestationMode? = nilOrValue(pigeonVar_list[11])
 
     return CreateKeysConfig(
-      signatureType: signatureType,
+      keyTypes: keyTypes,
       enforceBiometric: enforceBiometric,
       setInvalidatedByBiometricEnrollment: setInvalidatedByBiometricEnrollment,
       useDeviceCredentials: useDeviceCredentials,
-      enableDecryption: enableDecryption,
+      decryptionAlgorithms: decryptionAlgorithms,
       promptSubtitle: promptSubtitle,
       promptDescription: promptDescription,
       cancelButtonText: cancelButtonText,
@@ -926,11 +966,11 @@ struct CreateKeysConfig: Hashable {
   }
   func toList() -> [Any?] {
     return [
-      signatureType,
+      keyTypes,
       enforceBiometric,
       setInvalidatedByBiometricEnrollment,
       useDeviceCredentials,
-      enableDecryption,
+      decryptionAlgorithms,
       promptSubtitle,
       promptDescription,
       cancelButtonText,
@@ -1195,7 +1235,7 @@ private class BiometricSignatureApiPigeonCodecReader: FlutterStandardReader {
     case 134:
       let enumResultAsInt: Int? = nilOrValue(self.readValue() as! Int?)
       if let enumResultAsInt = enumResultAsInt {
-        return SignatureType(rawValue: enumResultAsInt)
+        return KeyType(rawValue: enumResultAsInt)
       }
       return nil
     case 135:
@@ -1207,40 +1247,46 @@ private class BiometricSignatureApiPigeonCodecReader: FlutterStandardReader {
     case 136:
       let enumResultAsInt: Int? = nilOrValue(self.readValue() as! Int?)
       if let enumResultAsInt = enumResultAsInt {
-        return KeyFormat(rawValue: enumResultAsInt)
+        return DecryptionAlgorithm(rawValue: enumResultAsInt)
       }
       return nil
     case 137:
       let enumResultAsInt: Int? = nilOrValue(self.readValue() as! Int?)
       if let enumResultAsInt = enumResultAsInt {
-        return SignatureFormat(rawValue: enumResultAsInt)
+        return KeyFormat(rawValue: enumResultAsInt)
       }
       return nil
     case 138:
       let enumResultAsInt: Int? = nilOrValue(self.readValue() as! Int?)
       if let enumResultAsInt = enumResultAsInt {
-        return PayloadFormat(rawValue: enumResultAsInt)
+        return SignatureFormat(rawValue: enumResultAsInt)
       }
       return nil
     case 139:
-      return BiometricAvailability.fromList(self.readValue() as! [Any?])
+      let enumResultAsInt: Int? = nilOrValue(self.readValue() as! Int?)
+      if let enumResultAsInt = enumResultAsInt {
+        return PayloadFormat(rawValue: enumResultAsInt)
+      }
+      return nil
     case 140:
-      return KeyCreationResult.fromList(self.readValue() as! [Any?])
+      return BiometricAvailability.fromList(self.readValue() as! [Any?])
     case 141:
-      return SignatureResult.fromList(self.readValue() as! [Any?])
+      return KeyCreationResult.fromList(self.readValue() as! [Any?])
     case 142:
-      return DecryptResult.fromList(self.readValue() as! [Any?])
+      return SignatureResult.fromList(self.readValue() as! [Any?])
     case 143:
-      return KeyInfo.fromList(self.readValue() as! [Any?])
+      return DecryptResult.fromList(self.readValue() as! [Any?])
     case 144:
-      return CreateKeysConfig.fromList(self.readValue() as! [Any?])
+      return KeyInfo.fromList(self.readValue() as! [Any?])
     case 145:
-      return CreateSignatureConfig.fromList(self.readValue() as! [Any?])
+      return CreateKeysConfig.fromList(self.readValue() as! [Any?])
     case 146:
-      return DecryptConfig.fromList(self.readValue() as! [Any?])
+      return CreateSignatureConfig.fromList(self.readValue() as! [Any?])
     case 147:
-      return SimplePromptConfig.fromList(self.readValue() as! [Any?])
+      return DecryptConfig.fromList(self.readValue() as! [Any?])
     case 148:
+      return SimplePromptConfig.fromList(self.readValue() as! [Any?])
+    case 149:
       return SimplePromptResult.fromList(self.readValue() as! [Any?])
     default:
       return super.readValue(ofType: type)
@@ -1265,50 +1311,53 @@ private class BiometricSignatureApiPigeonCodecWriter: FlutterStandardWriter {
     } else if let value = value as? KeySecurityLevel {
       super.writeByte(133)
       super.writeValue(value.rawValue)
-    } else if let value = value as? SignatureType {
+    } else if let value = value as? KeyType {
       super.writeByte(134)
       super.writeValue(value.rawValue)
     } else if let value = value as? AttestationMode {
       super.writeByte(135)
       super.writeValue(value.rawValue)
-    } else if let value = value as? KeyFormat {
+    } else if let value = value as? DecryptionAlgorithm {
       super.writeByte(136)
       super.writeValue(value.rawValue)
-    } else if let value = value as? SignatureFormat {
+    } else if let value = value as? KeyFormat {
       super.writeByte(137)
       super.writeValue(value.rawValue)
-    } else if let value = value as? PayloadFormat {
+    } else if let value = value as? SignatureFormat {
       super.writeByte(138)
       super.writeValue(value.rawValue)
-    } else if let value = value as? BiometricAvailability {
+    } else if let value = value as? PayloadFormat {
       super.writeByte(139)
-      super.writeValue(value.toList())
-    } else if let value = value as? KeyCreationResult {
+      super.writeValue(value.rawValue)
+    } else if let value = value as? BiometricAvailability {
       super.writeByte(140)
       super.writeValue(value.toList())
-    } else if let value = value as? SignatureResult {
+    } else if let value = value as? KeyCreationResult {
       super.writeByte(141)
       super.writeValue(value.toList())
-    } else if let value = value as? DecryptResult {
+    } else if let value = value as? SignatureResult {
       super.writeByte(142)
       super.writeValue(value.toList())
-    } else if let value = value as? KeyInfo {
+    } else if let value = value as? DecryptResult {
       super.writeByte(143)
       super.writeValue(value.toList())
-    } else if let value = value as? CreateKeysConfig {
+    } else if let value = value as? KeyInfo {
       super.writeByte(144)
       super.writeValue(value.toList())
-    } else if let value = value as? CreateSignatureConfig {
+    } else if let value = value as? CreateKeysConfig {
       super.writeByte(145)
       super.writeValue(value.toList())
-    } else if let value = value as? DecryptConfig {
+    } else if let value = value as? CreateSignatureConfig {
       super.writeByte(146)
       super.writeValue(value.toList())
-    } else if let value = value as? SimplePromptConfig {
+    } else if let value = value as? DecryptConfig {
       super.writeByte(147)
       super.writeValue(value.toList())
-    } else if let value = value as? SimplePromptResult {
+    } else if let value = value as? SimplePromptConfig {
       super.writeByte(148)
+      super.writeValue(value.toList())
+    } else if let value = value as? SimplePromptResult {
+      super.writeByte(149)
       super.writeValue(value.toList())
     } else {
       super.writeValue(value)
@@ -1375,6 +1424,18 @@ protocol BiometricSignatureApi {
   /// [config] contains platform-specific options. See [DecryptConfig].
   /// [promptMessage] is the message shown to the user during authentication.
   func decrypt(payload: String, keyAlias: String?, payloadFormat: PayloadFormat, config: DecryptConfig?, promptMessage: String?, completion: @escaping (Result<DecryptResult, Error>) -> Void)
+  /// The decryption algorithms `createKeys` can create a key for on this
+  /// device, without prompting or creating anything.
+  ///
+  /// [algorithmsToCheck] limits the answer to those algorithms; null checks
+  /// every one. Like `supportedKeyTypes`, this is about the algorithms
+  /// only: it does not look at biometric enrollment or the screen lock.
+  ///
+  /// - **Android**: [DecryptionAlgorithm.classical] always.
+  /// - **iOS/macOS**: [DecryptionAlgorithm.classical], where there is a
+  ///   Secure Enclave.
+  /// - **Windows**: none. Windows Hello keys can't decrypt.
+  func supportedDecryptionAlgorithms(algorithmsToCheck: [DecryptionAlgorithm]?, completion: @escaping (Result<[DecryptionAlgorithm], Error>) -> Void)
   /// Deletes keys for a specific alias.
   ///
   /// [keyAlias] specifies which key to delete. When null, deletes the
@@ -1394,7 +1455,7 @@ protocol BiometricSignatureApi {
   /// Gets detailed information about existing biometric keys.
   ///
   /// [keyAlias] specifies which key to query. Defaults to the default alias.
-  /// Returns key metadata including algorithm, size, validity, and public keys.
+  /// Returns key metadata including the key's type, validity, and public keys.
   func getKeyInfo(keyAlias: String?, checkValidity: Bool, keyFormat: KeyFormat, completion: @escaping (Result<KeyInfo, Error>) -> Void)
   /// Performs simple biometric authentication without cryptographic operations.
   ///
@@ -1434,22 +1495,25 @@ protocol BiometricSignatureApi {
   /// Returns `true` if the device has a screen lock configured (or the
   /// platform-specific equivalent described above).
   func isDeviceLockSet(completion: @escaping (Result<Bool, Error>) -> Void)
-  /// Whether `createKeys` can create a key of exactly this [type] on this
-  /// device, without prompting or creating anything that persists.
+  /// The key types `createKeys` can create on this device, without
+  /// prompting or creating anything that persists.
   ///
-  /// This is about the algorithm only: it does not look at biometric
+  /// [typesToCheck] limits the answer to those types; null checks every one.
+  /// Checking fewer can be cheaper: on iOS and macOS, the first ML-DSA check
+  /// of a process generates a throwaway Secure Enclave key.
+  ///
+  /// This is about the algorithms only: it does not look at biometric
   /// enrollment or the screen lock (see `biometricAuthAvailable` and
   /// `isDeviceLockSet`).
   ///
-  /// - **Android**: [SignatureType.mlDsa65] and [SignatureType.mlDsa87] need
-  ///   Android 17+ and a TEE running KeyMint 5 or later. The other types are
-  ///   always supported.
-  /// - **iOS/macOS**: the ML-DSA types need iOS 26+ / macOS 26+ and a Secure
-  ///   Enclave that can generate them. [SignatureType.ecdsaP384] is never
+  /// - **Android**: [KeyType.mlDsa65] and [KeyType.mlDsa87] need Android 17+
+  ///   and a TEE running KeyMint 5 or later. The other types are always
   ///   supported.
-  /// - **Windows**: only [SignatureType.rsa]. `createKeys` still accepts
-  ///   [SignatureType.ecdsa] there, but creates an RSA-2048 key for it.
-  func isSignatureTypeSupported(type: SignatureType, completion: @escaping (Result<Bool, Error>) -> Void)
+  /// - **iOS/macOS**: every type needs a Secure Enclave. The ML-DSA types
+  ///   also need iOS 26+ / macOS 26+. [KeyType.ecdsaP384] is never
+  ///   supported.
+  /// - **Windows**: only [KeyType.rsa2048].
+  func supportedKeyTypes(typesToCheck: [KeyType]?, completion: @escaping (Result<[KeyType], Error>) -> Void)
 }
 
 /// Generated setup class from Pigeon to handle messages through the `binaryMessenger`.
@@ -1597,6 +1661,34 @@ class BiometricSignatureApiSetup {
     } else {
       decryptChannel.setMessageHandler(nil)
     }
+    /// The decryption algorithms `createKeys` can create a key for on this
+    /// device, without prompting or creating anything.
+    ///
+    /// [algorithmsToCheck] limits the answer to those algorithms; null checks
+    /// every one. Like `supportedKeyTypes`, this is about the algorithms
+    /// only: it does not look at biometric enrollment or the screen lock.
+    ///
+    /// - **Android**: [DecryptionAlgorithm.classical] always.
+    /// - **iOS/macOS**: [DecryptionAlgorithm.classical], where there is a
+    ///   Secure Enclave.
+    /// - **Windows**: none. Windows Hello keys can't decrypt.
+    let supportedDecryptionAlgorithmsChannel = FlutterBasicMessageChannel(name: "dev.flutter.pigeon.biometric_signature.BiometricSignatureApi.supportedDecryptionAlgorithms\(channelSuffix)", binaryMessenger: binaryMessenger, codec: codec)
+    if let api = api {
+      supportedDecryptionAlgorithmsChannel.setMessageHandler { message, reply in
+        let args = message as! [Any?]
+        let algorithmsToCheckArg: [DecryptionAlgorithm]? = nilOrValue(args[0])
+        api.supportedDecryptionAlgorithms(algorithmsToCheck: algorithmsToCheckArg) { result in
+          switch result {
+          case .success(let res):
+            reply(wrapResult(res))
+          case .failure(let error):
+            reply(wrapError(error))
+          }
+        }
+      }
+    } else {
+      supportedDecryptionAlgorithmsChannel.setMessageHandler(nil)
+    }
     /// Deletes keys for a specific alias.
     ///
     /// [keyAlias] specifies which key to delete. When null, deletes the
@@ -1660,7 +1752,7 @@ class BiometricSignatureApiSetup {
     /// Gets detailed information about existing biometric keys.
     ///
     /// [keyAlias] specifies which key to query. Defaults to the default alias.
-    /// Returns key metadata including algorithm, size, validity, and public keys.
+    /// Returns key metadata including the key's type, validity, and public keys.
     let getKeyInfoChannel = FlutterBasicMessageChannel(name: "dev.flutter.pigeon.biometric_signature.BiometricSignatureApi.getKeyInfo\(channelSuffix)", binaryMessenger: binaryMessenger, codec: codec)
     if let api = api {
       getKeyInfoChannel.setMessageHandler { message, reply in
@@ -1749,27 +1841,30 @@ class BiometricSignatureApiSetup {
     } else {
       isDeviceLockSetChannel.setMessageHandler(nil)
     }
-    /// Whether `createKeys` can create a key of exactly this [type] on this
-    /// device, without prompting or creating anything that persists.
+    /// The key types `createKeys` can create on this device, without
+    /// prompting or creating anything that persists.
     ///
-    /// This is about the algorithm only: it does not look at biometric
+    /// [typesToCheck] limits the answer to those types; null checks every one.
+    /// Checking fewer can be cheaper: on iOS and macOS, the first ML-DSA check
+    /// of a process generates a throwaway Secure Enclave key.
+    ///
+    /// This is about the algorithms only: it does not look at biometric
     /// enrollment or the screen lock (see `biometricAuthAvailable` and
     /// `isDeviceLockSet`).
     ///
-    /// - **Android**: [SignatureType.mlDsa65] and [SignatureType.mlDsa87] need
-    ///   Android 17+ and a TEE running KeyMint 5 or later. The other types are
-    ///   always supported.
-    /// - **iOS/macOS**: the ML-DSA types need iOS 26+ / macOS 26+ and a Secure
-    ///   Enclave that can generate them. [SignatureType.ecdsaP384] is never
+    /// - **Android**: [KeyType.mlDsa65] and [KeyType.mlDsa87] need Android 17+
+    ///   and a TEE running KeyMint 5 or later. The other types are always
     ///   supported.
-    /// - **Windows**: only [SignatureType.rsa]. `createKeys` still accepts
-    ///   [SignatureType.ecdsa] there, but creates an RSA-2048 key for it.
-    let isSignatureTypeSupportedChannel = FlutterBasicMessageChannel(name: "dev.flutter.pigeon.biometric_signature.BiometricSignatureApi.isSignatureTypeSupported\(channelSuffix)", binaryMessenger: binaryMessenger, codec: codec)
+    /// - **iOS/macOS**: every type needs a Secure Enclave. The ML-DSA types
+    ///   also need iOS 26+ / macOS 26+. [KeyType.ecdsaP384] is never
+    ///   supported.
+    /// - **Windows**: only [KeyType.rsa2048].
+    let supportedKeyTypesChannel = FlutterBasicMessageChannel(name: "dev.flutter.pigeon.biometric_signature.BiometricSignatureApi.supportedKeyTypes\(channelSuffix)", binaryMessenger: binaryMessenger, codec: codec)
     if let api = api {
-      isSignatureTypeSupportedChannel.setMessageHandler { message, reply in
+      supportedKeyTypesChannel.setMessageHandler { message, reply in
         let args = message as! [Any?]
-        let typeArg = args[0] as! SignatureType
-        api.isSignatureTypeSupported(type: typeArg) { result in
+        let typesToCheckArg: [KeyType]? = nilOrValue(args[0])
+        api.supportedKeyTypes(typesToCheck: typesToCheckArg) { result in
           switch result {
           case .success(let res):
             reply(wrapResult(res))
@@ -1779,7 +1874,7 @@ class BiometricSignatureApiSetup {
         }
       }
     } else {
-      isSignatureTypeSupportedChannel.setMessageHandler(nil)
+      supportedKeyTypesChannel.setMessageHandler(nil)
     }
   }
 }

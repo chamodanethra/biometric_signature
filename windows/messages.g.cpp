@@ -134,11 +134,9 @@ KeyCreationResult::KeyCreationResult(
   const std::vector<uint8_t>* public_key_bytes,
   const std::string* error,
   const BiometricError* code,
-  const std::string* algorithm,
-  const int64_t* key_size,
+  const KeyType* key_type,
   const std::string* decrypting_public_key,
-  const std::string* decrypting_algorithm,
-  const int64_t* decrypting_key_size,
+  const DecryptionAlgorithm* decryption_algorithm,
   const bool* is_hybrid_mode,
   const AuthenticationType* authentication_type,
   const EncodableList* attestation_certificate_chain,
@@ -149,11 +147,9 @@ KeyCreationResult::KeyCreationResult(
     public_key_bytes_(public_key_bytes ? std::optional<std::vector<uint8_t>>(*public_key_bytes) : std::nullopt),
     error_(error ? std::optional<std::string>(*error) : std::nullopt),
     code_(code ? std::optional<BiometricError>(*code) : std::nullopt),
-    algorithm_(algorithm ? std::optional<std::string>(*algorithm) : std::nullopt),
-    key_size_(key_size ? std::optional<int64_t>(*key_size) : std::nullopt),
+    key_type_(key_type ? std::optional<KeyType>(*key_type) : std::nullopt),
     decrypting_public_key_(decrypting_public_key ? std::optional<std::string>(*decrypting_public_key) : std::nullopt),
-    decrypting_algorithm_(decrypting_algorithm ? std::optional<std::string>(*decrypting_algorithm) : std::nullopt),
-    decrypting_key_size_(decrypting_key_size ? std::optional<int64_t>(*decrypting_key_size) : std::nullopt),
+    decryption_algorithm_(decryption_algorithm ? std::optional<DecryptionAlgorithm>(*decryption_algorithm) : std::nullopt),
     is_hybrid_mode_(is_hybrid_mode ? std::optional<bool>(*is_hybrid_mode) : std::nullopt),
     authentication_type_(authentication_type ? std::optional<AuthenticationType>(*authentication_type) : std::nullopt),
     attestation_certificate_chain_(attestation_certificate_chain ? std::optional<EncodableList>(*attestation_certificate_chain) : std::nullopt),
@@ -213,29 +209,16 @@ void KeyCreationResult::set_code(const BiometricError& value_arg) {
 }
 
 
-const std::string* KeyCreationResult::algorithm() const {
-  return algorithm_ ? &(*algorithm_) : nullptr;
+const KeyType* KeyCreationResult::key_type() const {
+  return key_type_ ? &(*key_type_) : nullptr;
 }
 
-void KeyCreationResult::set_algorithm(const std::string_view* value_arg) {
-  algorithm_ = value_arg ? std::optional<std::string>(*value_arg) : std::nullopt;
+void KeyCreationResult::set_key_type(const KeyType* value_arg) {
+  key_type_ = value_arg ? std::optional<KeyType>(*value_arg) : std::nullopt;
 }
 
-void KeyCreationResult::set_algorithm(std::string_view value_arg) {
-  algorithm_ = value_arg;
-}
-
-
-const int64_t* KeyCreationResult::key_size() const {
-  return key_size_ ? &(*key_size_) : nullptr;
-}
-
-void KeyCreationResult::set_key_size(const int64_t* value_arg) {
-  key_size_ = value_arg ? std::optional<int64_t>(*value_arg) : std::nullopt;
-}
-
-void KeyCreationResult::set_key_size(int64_t value_arg) {
-  key_size_ = value_arg;
+void KeyCreationResult::set_key_type(const KeyType& value_arg) {
+  key_type_ = value_arg;
 }
 
 
@@ -252,29 +235,16 @@ void KeyCreationResult::set_decrypting_public_key(std::string_view value_arg) {
 }
 
 
-const std::string* KeyCreationResult::decrypting_algorithm() const {
-  return decrypting_algorithm_ ? &(*decrypting_algorithm_) : nullptr;
+const DecryptionAlgorithm* KeyCreationResult::decryption_algorithm() const {
+  return decryption_algorithm_ ? &(*decryption_algorithm_) : nullptr;
 }
 
-void KeyCreationResult::set_decrypting_algorithm(const std::string_view* value_arg) {
-  decrypting_algorithm_ = value_arg ? std::optional<std::string>(*value_arg) : std::nullopt;
+void KeyCreationResult::set_decryption_algorithm(const DecryptionAlgorithm* value_arg) {
+  decryption_algorithm_ = value_arg ? std::optional<DecryptionAlgorithm>(*value_arg) : std::nullopt;
 }
 
-void KeyCreationResult::set_decrypting_algorithm(std::string_view value_arg) {
-  decrypting_algorithm_ = value_arg;
-}
-
-
-const int64_t* KeyCreationResult::decrypting_key_size() const {
-  return decrypting_key_size_ ? &(*decrypting_key_size_) : nullptr;
-}
-
-void KeyCreationResult::set_decrypting_key_size(const int64_t* value_arg) {
-  decrypting_key_size_ = value_arg ? std::optional<int64_t>(*value_arg) : std::nullopt;
-}
-
-void KeyCreationResult::set_decrypting_key_size(int64_t value_arg) {
-  decrypting_key_size_ = value_arg;
+void KeyCreationResult::set_decryption_algorithm(const DecryptionAlgorithm& value_arg) {
+  decryption_algorithm_ = value_arg;
 }
 
 
@@ -358,16 +328,14 @@ void KeyCreationResult::set_security_level(const KeySecurityLevel& value_arg) {
 
 EncodableList KeyCreationResult::ToEncodableList() const {
   EncodableList list;
-  list.reserve(15);
+  list.reserve(13);
   list.push_back(public_key_ ? EncodableValue(*public_key_) : EncodableValue());
   list.push_back(public_key_bytes_ ? EncodableValue(*public_key_bytes_) : EncodableValue());
   list.push_back(error_ ? EncodableValue(*error_) : EncodableValue());
   list.push_back(code_ ? CustomEncodableValue(*code_) : EncodableValue());
-  list.push_back(algorithm_ ? EncodableValue(*algorithm_) : EncodableValue());
-  list.push_back(key_size_ ? EncodableValue(*key_size_) : EncodableValue());
+  list.push_back(key_type_ ? CustomEncodableValue(*key_type_) : EncodableValue());
   list.push_back(decrypting_public_key_ ? EncodableValue(*decrypting_public_key_) : EncodableValue());
-  list.push_back(decrypting_algorithm_ ? EncodableValue(*decrypting_algorithm_) : EncodableValue());
-  list.push_back(decrypting_key_size_ ? EncodableValue(*decrypting_key_size_) : EncodableValue());
+  list.push_back(decryption_algorithm_ ? CustomEncodableValue(*decryption_algorithm_) : EncodableValue());
   list.push_back(is_hybrid_mode_ ? EncodableValue(*is_hybrid_mode_) : EncodableValue());
   list.push_back(authentication_type_ ? CustomEncodableValue(*authentication_type_) : EncodableValue());
   list.push_back(attestation_certificate_chain_ ? EncodableValue(*attestation_certificate_chain_) : EncodableValue());
@@ -395,47 +363,39 @@ KeyCreationResult KeyCreationResult::FromEncodableList(const EncodableList& list
   if (!encodable_code.IsNull()) {
     decoded.set_code(std::any_cast<const BiometricError&>(std::get<CustomEncodableValue>(encodable_code)));
   }
-  auto& encodable_algorithm = list[4];
-  if (!encodable_algorithm.IsNull()) {
-    decoded.set_algorithm(std::get<std::string>(encodable_algorithm));
+  auto& encodable_key_type = list[4];
+  if (!encodable_key_type.IsNull()) {
+    decoded.set_key_type(std::any_cast<const KeyType&>(std::get<CustomEncodableValue>(encodable_key_type)));
   }
-  auto& encodable_key_size = list[5];
-  if (!encodable_key_size.IsNull()) {
-    decoded.set_key_size(std::get<int64_t>(encodable_key_size));
-  }
-  auto& encodable_decrypting_public_key = list[6];
+  auto& encodable_decrypting_public_key = list[5];
   if (!encodable_decrypting_public_key.IsNull()) {
     decoded.set_decrypting_public_key(std::get<std::string>(encodable_decrypting_public_key));
   }
-  auto& encodable_decrypting_algorithm = list[7];
-  if (!encodable_decrypting_algorithm.IsNull()) {
-    decoded.set_decrypting_algorithm(std::get<std::string>(encodable_decrypting_algorithm));
+  auto& encodable_decryption_algorithm = list[6];
+  if (!encodable_decryption_algorithm.IsNull()) {
+    decoded.set_decryption_algorithm(std::any_cast<const DecryptionAlgorithm&>(std::get<CustomEncodableValue>(encodable_decryption_algorithm)));
   }
-  auto& encodable_decrypting_key_size = list[8];
-  if (!encodable_decrypting_key_size.IsNull()) {
-    decoded.set_decrypting_key_size(std::get<int64_t>(encodable_decrypting_key_size));
-  }
-  auto& encodable_is_hybrid_mode = list[9];
+  auto& encodable_is_hybrid_mode = list[7];
   if (!encodable_is_hybrid_mode.IsNull()) {
     decoded.set_is_hybrid_mode(std::get<bool>(encodable_is_hybrid_mode));
   }
-  auto& encodable_authentication_type = list[10];
+  auto& encodable_authentication_type = list[8];
   if (!encodable_authentication_type.IsNull()) {
     decoded.set_authentication_type(std::any_cast<const AuthenticationType&>(std::get<CustomEncodableValue>(encodable_authentication_type)));
   }
-  auto& encodable_attestation_certificate_chain = list[11];
+  auto& encodable_attestation_certificate_chain = list[9];
   if (!encodable_attestation_certificate_chain.IsNull()) {
     decoded.set_attestation_certificate_chain(std::get<EncodableList>(encodable_attestation_certificate_chain));
   }
-  auto& encodable_attestation_error_code = list[12];
+  auto& encodable_attestation_error_code = list[10];
   if (!encodable_attestation_error_code.IsNull()) {
     decoded.set_attestation_error_code(std::any_cast<const BiometricError&>(std::get<CustomEncodableValue>(encodable_attestation_error_code)));
   }
-  auto& encodable_attestation_error = list[13];
+  auto& encodable_attestation_error = list[11];
   if (!encodable_attestation_error.IsNull()) {
     decoded.set_attestation_error(std::get<std::string>(encodable_attestation_error));
   }
-  auto& encodable_security_level = list[14];
+  auto& encodable_security_level = list[12];
   if (!encodable_security_level.IsNull()) {
     decoded.set_security_level(std::any_cast<const KeySecurityLevel&>(std::get<CustomEncodableValue>(encodable_security_level)));
   }
@@ -452,16 +412,14 @@ SignatureResult::SignatureResult(
   const std::string* public_key,
   const std::string* error,
   const BiometricError* code,
-  const std::string* algorithm,
-  const int64_t* key_size,
+  const KeyType* key_type,
   const AuthenticationType* authentication_type)
  : signature_(signature ? std::optional<std::string>(*signature) : std::nullopt),
     signature_bytes_(signature_bytes ? std::optional<std::vector<uint8_t>>(*signature_bytes) : std::nullopt),
     public_key_(public_key ? std::optional<std::string>(*public_key) : std::nullopt),
     error_(error ? std::optional<std::string>(*error) : std::nullopt),
     code_(code ? std::optional<BiometricError>(*code) : std::nullopt),
-    algorithm_(algorithm ? std::optional<std::string>(*algorithm) : std::nullopt),
-    key_size_(key_size ? std::optional<int64_t>(*key_size) : std::nullopt),
+    key_type_(key_type ? std::optional<KeyType>(*key_type) : std::nullopt),
     authentication_type_(authentication_type ? std::optional<AuthenticationType>(*authentication_type) : std::nullopt) {}
 
 const std::string* SignatureResult::signature() const {
@@ -529,29 +487,16 @@ void SignatureResult::set_code(const BiometricError& value_arg) {
 }
 
 
-const std::string* SignatureResult::algorithm() const {
-  return algorithm_ ? &(*algorithm_) : nullptr;
+const KeyType* SignatureResult::key_type() const {
+  return key_type_ ? &(*key_type_) : nullptr;
 }
 
-void SignatureResult::set_algorithm(const std::string_view* value_arg) {
-  algorithm_ = value_arg ? std::optional<std::string>(*value_arg) : std::nullopt;
+void SignatureResult::set_key_type(const KeyType* value_arg) {
+  key_type_ = value_arg ? std::optional<KeyType>(*value_arg) : std::nullopt;
 }
 
-void SignatureResult::set_algorithm(std::string_view value_arg) {
-  algorithm_ = value_arg;
-}
-
-
-const int64_t* SignatureResult::key_size() const {
-  return key_size_ ? &(*key_size_) : nullptr;
-}
-
-void SignatureResult::set_key_size(const int64_t* value_arg) {
-  key_size_ = value_arg ? std::optional<int64_t>(*value_arg) : std::nullopt;
-}
-
-void SignatureResult::set_key_size(int64_t value_arg) {
-  key_size_ = value_arg;
+void SignatureResult::set_key_type(const KeyType& value_arg) {
+  key_type_ = value_arg;
 }
 
 
@@ -570,14 +515,13 @@ void SignatureResult::set_authentication_type(const AuthenticationType& value_ar
 
 EncodableList SignatureResult::ToEncodableList() const {
   EncodableList list;
-  list.reserve(8);
+  list.reserve(7);
   list.push_back(signature_ ? EncodableValue(*signature_) : EncodableValue());
   list.push_back(signature_bytes_ ? EncodableValue(*signature_bytes_) : EncodableValue());
   list.push_back(public_key_ ? EncodableValue(*public_key_) : EncodableValue());
   list.push_back(error_ ? EncodableValue(*error_) : EncodableValue());
   list.push_back(code_ ? CustomEncodableValue(*code_) : EncodableValue());
-  list.push_back(algorithm_ ? EncodableValue(*algorithm_) : EncodableValue());
-  list.push_back(key_size_ ? EncodableValue(*key_size_) : EncodableValue());
+  list.push_back(key_type_ ? CustomEncodableValue(*key_type_) : EncodableValue());
   list.push_back(authentication_type_ ? CustomEncodableValue(*authentication_type_) : EncodableValue());
   return list;
 }
@@ -604,15 +548,11 @@ SignatureResult SignatureResult::FromEncodableList(const EncodableList& list) {
   if (!encodable_code.IsNull()) {
     decoded.set_code(std::any_cast<const BiometricError&>(std::get<CustomEncodableValue>(encodable_code)));
   }
-  auto& encodable_algorithm = list[5];
-  if (!encodable_algorithm.IsNull()) {
-    decoded.set_algorithm(std::get<std::string>(encodable_algorithm));
+  auto& encodable_key_type = list[5];
+  if (!encodable_key_type.IsNull()) {
+    decoded.set_key_type(std::any_cast<const KeyType&>(std::get<CustomEncodableValue>(encodable_key_type)));
   }
-  auto& encodable_key_size = list[6];
-  if (!encodable_key_size.IsNull()) {
-    decoded.set_key_size(std::get<int64_t>(encodable_key_size));
-  }
-  auto& encodable_authentication_type = list[7];
+  auto& encodable_authentication_type = list[6];
   if (!encodable_authentication_type.IsNull()) {
     decoded.set_authentication_type(std::any_cast<const AuthenticationType&>(std::get<CustomEncodableValue>(encodable_authentication_type)));
   }
@@ -723,13 +663,11 @@ KeyInfo::KeyInfo() {}
 KeyInfo::KeyInfo(
   const bool* exists,
   const bool* is_valid,
-  const std::string* algorithm,
-  const int64_t* key_size,
+  const KeyType* key_type,
   const bool* is_hybrid_mode,
   const std::string* public_key,
   const std::string* decrypting_public_key,
-  const std::string* decrypting_algorithm,
-  const int64_t* decrypting_key_size,
+  const DecryptionAlgorithm* decryption_algorithm,
   const EncodableList* attestation_certificate_chain,
   const KeySecurityLevel* security_level,
   const bool* requires_authentication,
@@ -737,13 +675,11 @@ KeyInfo::KeyInfo(
   const bool* allows_device_credentials)
  : exists_(exists ? std::optional<bool>(*exists) : std::nullopt),
     is_valid_(is_valid ? std::optional<bool>(*is_valid) : std::nullopt),
-    algorithm_(algorithm ? std::optional<std::string>(*algorithm) : std::nullopt),
-    key_size_(key_size ? std::optional<int64_t>(*key_size) : std::nullopt),
+    key_type_(key_type ? std::optional<KeyType>(*key_type) : std::nullopt),
     is_hybrid_mode_(is_hybrid_mode ? std::optional<bool>(*is_hybrid_mode) : std::nullopt),
     public_key_(public_key ? std::optional<std::string>(*public_key) : std::nullopt),
     decrypting_public_key_(decrypting_public_key ? std::optional<std::string>(*decrypting_public_key) : std::nullopt),
-    decrypting_algorithm_(decrypting_algorithm ? std::optional<std::string>(*decrypting_algorithm) : std::nullopt),
-    decrypting_key_size_(decrypting_key_size ? std::optional<int64_t>(*decrypting_key_size) : std::nullopt),
+    decryption_algorithm_(decryption_algorithm ? std::optional<DecryptionAlgorithm>(*decryption_algorithm) : std::nullopt),
     attestation_certificate_chain_(attestation_certificate_chain ? std::optional<EncodableList>(*attestation_certificate_chain) : std::nullopt),
     security_level_(security_level ? std::optional<KeySecurityLevel>(*security_level) : std::nullopt),
     requires_authentication_(requires_authentication ? std::optional<bool>(*requires_authentication) : std::nullopt),
@@ -776,29 +712,16 @@ void KeyInfo::set_is_valid(bool value_arg) {
 }
 
 
-const std::string* KeyInfo::algorithm() const {
-  return algorithm_ ? &(*algorithm_) : nullptr;
+const KeyType* KeyInfo::key_type() const {
+  return key_type_ ? &(*key_type_) : nullptr;
 }
 
-void KeyInfo::set_algorithm(const std::string_view* value_arg) {
-  algorithm_ = value_arg ? std::optional<std::string>(*value_arg) : std::nullopt;
+void KeyInfo::set_key_type(const KeyType* value_arg) {
+  key_type_ = value_arg ? std::optional<KeyType>(*value_arg) : std::nullopt;
 }
 
-void KeyInfo::set_algorithm(std::string_view value_arg) {
-  algorithm_ = value_arg;
-}
-
-
-const int64_t* KeyInfo::key_size() const {
-  return key_size_ ? &(*key_size_) : nullptr;
-}
-
-void KeyInfo::set_key_size(const int64_t* value_arg) {
-  key_size_ = value_arg ? std::optional<int64_t>(*value_arg) : std::nullopt;
-}
-
-void KeyInfo::set_key_size(int64_t value_arg) {
-  key_size_ = value_arg;
+void KeyInfo::set_key_type(const KeyType& value_arg) {
+  key_type_ = value_arg;
 }
 
 
@@ -841,29 +764,16 @@ void KeyInfo::set_decrypting_public_key(std::string_view value_arg) {
 }
 
 
-const std::string* KeyInfo::decrypting_algorithm() const {
-  return decrypting_algorithm_ ? &(*decrypting_algorithm_) : nullptr;
+const DecryptionAlgorithm* KeyInfo::decryption_algorithm() const {
+  return decryption_algorithm_ ? &(*decryption_algorithm_) : nullptr;
 }
 
-void KeyInfo::set_decrypting_algorithm(const std::string_view* value_arg) {
-  decrypting_algorithm_ = value_arg ? std::optional<std::string>(*value_arg) : std::nullopt;
+void KeyInfo::set_decryption_algorithm(const DecryptionAlgorithm* value_arg) {
+  decryption_algorithm_ = value_arg ? std::optional<DecryptionAlgorithm>(*value_arg) : std::nullopt;
 }
 
-void KeyInfo::set_decrypting_algorithm(std::string_view value_arg) {
-  decrypting_algorithm_ = value_arg;
-}
-
-
-const int64_t* KeyInfo::decrypting_key_size() const {
-  return decrypting_key_size_ ? &(*decrypting_key_size_) : nullptr;
-}
-
-void KeyInfo::set_decrypting_key_size(const int64_t* value_arg) {
-  decrypting_key_size_ = value_arg ? std::optional<int64_t>(*value_arg) : std::nullopt;
-}
-
-void KeyInfo::set_decrypting_key_size(int64_t value_arg) {
-  decrypting_key_size_ = value_arg;
+void KeyInfo::set_decryption_algorithm(const DecryptionAlgorithm& value_arg) {
+  decryption_algorithm_ = value_arg;
 }
 
 
@@ -934,16 +844,14 @@ void KeyInfo::set_allows_device_credentials(bool value_arg) {
 
 EncodableList KeyInfo::ToEncodableList() const {
   EncodableList list;
-  list.reserve(14);
+  list.reserve(12);
   list.push_back(exists_ ? EncodableValue(*exists_) : EncodableValue());
   list.push_back(is_valid_ ? EncodableValue(*is_valid_) : EncodableValue());
-  list.push_back(algorithm_ ? EncodableValue(*algorithm_) : EncodableValue());
-  list.push_back(key_size_ ? EncodableValue(*key_size_) : EncodableValue());
+  list.push_back(key_type_ ? CustomEncodableValue(*key_type_) : EncodableValue());
   list.push_back(is_hybrid_mode_ ? EncodableValue(*is_hybrid_mode_) : EncodableValue());
   list.push_back(public_key_ ? EncodableValue(*public_key_) : EncodableValue());
   list.push_back(decrypting_public_key_ ? EncodableValue(*decrypting_public_key_) : EncodableValue());
-  list.push_back(decrypting_algorithm_ ? EncodableValue(*decrypting_algorithm_) : EncodableValue());
-  list.push_back(decrypting_key_size_ ? EncodableValue(*decrypting_key_size_) : EncodableValue());
+  list.push_back(decryption_algorithm_ ? CustomEncodableValue(*decryption_algorithm_) : EncodableValue());
   list.push_back(attestation_certificate_chain_ ? EncodableValue(*attestation_certificate_chain_) : EncodableValue());
   list.push_back(security_level_ ? CustomEncodableValue(*security_level_) : EncodableValue());
   list.push_back(requires_authentication_ ? EncodableValue(*requires_authentication_) : EncodableValue());
@@ -962,51 +870,43 @@ KeyInfo KeyInfo::FromEncodableList(const EncodableList& list) {
   if (!encodable_is_valid.IsNull()) {
     decoded.set_is_valid(std::get<bool>(encodable_is_valid));
   }
-  auto& encodable_algorithm = list[2];
-  if (!encodable_algorithm.IsNull()) {
-    decoded.set_algorithm(std::get<std::string>(encodable_algorithm));
+  auto& encodable_key_type = list[2];
+  if (!encodable_key_type.IsNull()) {
+    decoded.set_key_type(std::any_cast<const KeyType&>(std::get<CustomEncodableValue>(encodable_key_type)));
   }
-  auto& encodable_key_size = list[3];
-  if (!encodable_key_size.IsNull()) {
-    decoded.set_key_size(std::get<int64_t>(encodable_key_size));
-  }
-  auto& encodable_is_hybrid_mode = list[4];
+  auto& encodable_is_hybrid_mode = list[3];
   if (!encodable_is_hybrid_mode.IsNull()) {
     decoded.set_is_hybrid_mode(std::get<bool>(encodable_is_hybrid_mode));
   }
-  auto& encodable_public_key = list[5];
+  auto& encodable_public_key = list[4];
   if (!encodable_public_key.IsNull()) {
     decoded.set_public_key(std::get<std::string>(encodable_public_key));
   }
-  auto& encodable_decrypting_public_key = list[6];
+  auto& encodable_decrypting_public_key = list[5];
   if (!encodable_decrypting_public_key.IsNull()) {
     decoded.set_decrypting_public_key(std::get<std::string>(encodable_decrypting_public_key));
   }
-  auto& encodable_decrypting_algorithm = list[7];
-  if (!encodable_decrypting_algorithm.IsNull()) {
-    decoded.set_decrypting_algorithm(std::get<std::string>(encodable_decrypting_algorithm));
+  auto& encodable_decryption_algorithm = list[6];
+  if (!encodable_decryption_algorithm.IsNull()) {
+    decoded.set_decryption_algorithm(std::any_cast<const DecryptionAlgorithm&>(std::get<CustomEncodableValue>(encodable_decryption_algorithm)));
   }
-  auto& encodable_decrypting_key_size = list[8];
-  if (!encodable_decrypting_key_size.IsNull()) {
-    decoded.set_decrypting_key_size(std::get<int64_t>(encodable_decrypting_key_size));
-  }
-  auto& encodable_attestation_certificate_chain = list[9];
+  auto& encodable_attestation_certificate_chain = list[7];
   if (!encodable_attestation_certificate_chain.IsNull()) {
     decoded.set_attestation_certificate_chain(std::get<EncodableList>(encodable_attestation_certificate_chain));
   }
-  auto& encodable_security_level = list[10];
+  auto& encodable_security_level = list[8];
   if (!encodable_security_level.IsNull()) {
     decoded.set_security_level(std::any_cast<const KeySecurityLevel&>(std::get<CustomEncodableValue>(encodable_security_level)));
   }
-  auto& encodable_requires_authentication = list[11];
+  auto& encodable_requires_authentication = list[9];
   if (!encodable_requires_authentication.IsNull()) {
     decoded.set_requires_authentication(std::get<bool>(encodable_requires_authentication));
   }
-  auto& encodable_invalidated_by_biometric_enrollment = list[12];
+  auto& encodable_invalidated_by_biometric_enrollment = list[10];
   if (!encodable_invalidated_by_biometric_enrollment.IsNull()) {
     decoded.set_invalidated_by_biometric_enrollment(std::get<bool>(encodable_invalidated_by_biometric_enrollment));
   }
-  auto& encodable_allows_device_credentials = list[13];
+  auto& encodable_allows_device_credentials = list[11];
   if (!encodable_allows_device_credentials.IsNull()) {
     decoded.set_allows_device_credentials(std::get<bool>(encodable_allows_device_credentials));
   }
@@ -1018,11 +918,11 @@ KeyInfo KeyInfo::FromEncodableList(const EncodableList& list) {
 CreateKeysConfig::CreateKeysConfig() {}
 
 CreateKeysConfig::CreateKeysConfig(
-  const SignatureType* signature_type,
+  const EncodableList* key_types,
   const bool* enforce_biometric,
   const bool* set_invalidated_by_biometric_enrollment,
   const bool* use_device_credentials,
-  const bool* enable_decryption,
+  const EncodableList* decryption_algorithms,
   const std::string* prompt_subtitle,
   const std::string* prompt_description,
   const std::string* cancel_button_text,
@@ -1030,11 +930,11 @@ CreateKeysConfig::CreateKeysConfig(
   const bool* require_authentication,
   const std::vector<uint8_t>* attestation_challenge,
   const AttestationMode* attestation_mode)
- : signature_type_(signature_type ? std::optional<SignatureType>(*signature_type) : std::nullopt),
+ : key_types_(key_types ? std::optional<EncodableList>(*key_types) : std::nullopt),
     enforce_biometric_(enforce_biometric ? std::optional<bool>(*enforce_biometric) : std::nullopt),
     set_invalidated_by_biometric_enrollment_(set_invalidated_by_biometric_enrollment ? std::optional<bool>(*set_invalidated_by_biometric_enrollment) : std::nullopt),
     use_device_credentials_(use_device_credentials ? std::optional<bool>(*use_device_credentials) : std::nullopt),
-    enable_decryption_(enable_decryption ? std::optional<bool>(*enable_decryption) : std::nullopt),
+    decryption_algorithms_(decryption_algorithms ? std::optional<EncodableList>(*decryption_algorithms) : std::nullopt),
     prompt_subtitle_(prompt_subtitle ? std::optional<std::string>(*prompt_subtitle) : std::nullopt),
     prompt_description_(prompt_description ? std::optional<std::string>(*prompt_description) : std::nullopt),
     cancel_button_text_(cancel_button_text ? std::optional<std::string>(*cancel_button_text) : std::nullopt),
@@ -1043,16 +943,16 @@ CreateKeysConfig::CreateKeysConfig(
     attestation_challenge_(attestation_challenge ? std::optional<std::vector<uint8_t>>(*attestation_challenge) : std::nullopt),
     attestation_mode_(attestation_mode ? std::optional<AttestationMode>(*attestation_mode) : std::nullopt) {}
 
-const SignatureType* CreateKeysConfig::signature_type() const {
-  return signature_type_ ? &(*signature_type_) : nullptr;
+const EncodableList* CreateKeysConfig::key_types() const {
+  return key_types_ ? &(*key_types_) : nullptr;
 }
 
-void CreateKeysConfig::set_signature_type(const SignatureType* value_arg) {
-  signature_type_ = value_arg ? std::optional<SignatureType>(*value_arg) : std::nullopt;
+void CreateKeysConfig::set_key_types(const EncodableList* value_arg) {
+  key_types_ = value_arg ? std::optional<EncodableList>(*value_arg) : std::nullopt;
 }
 
-void CreateKeysConfig::set_signature_type(const SignatureType& value_arg) {
-  signature_type_ = value_arg;
+void CreateKeysConfig::set_key_types(const EncodableList& value_arg) {
+  key_types_ = value_arg;
 }
 
 
@@ -1095,16 +995,16 @@ void CreateKeysConfig::set_use_device_credentials(bool value_arg) {
 }
 
 
-const bool* CreateKeysConfig::enable_decryption() const {
-  return enable_decryption_ ? &(*enable_decryption_) : nullptr;
+const EncodableList* CreateKeysConfig::decryption_algorithms() const {
+  return decryption_algorithms_ ? &(*decryption_algorithms_) : nullptr;
 }
 
-void CreateKeysConfig::set_enable_decryption(const bool* value_arg) {
-  enable_decryption_ = value_arg ? std::optional<bool>(*value_arg) : std::nullopt;
+void CreateKeysConfig::set_decryption_algorithms(const EncodableList* value_arg) {
+  decryption_algorithms_ = value_arg ? std::optional<EncodableList>(*value_arg) : std::nullopt;
 }
 
-void CreateKeysConfig::set_enable_decryption(bool value_arg) {
-  enable_decryption_ = value_arg;
+void CreateKeysConfig::set_decryption_algorithms(const EncodableList& value_arg) {
+  decryption_algorithms_ = value_arg;
 }
 
 
@@ -1202,11 +1102,11 @@ void CreateKeysConfig::set_attestation_mode(const AttestationMode& value_arg) {
 EncodableList CreateKeysConfig::ToEncodableList() const {
   EncodableList list;
   list.reserve(12);
-  list.push_back(signature_type_ ? CustomEncodableValue(*signature_type_) : EncodableValue());
+  list.push_back(key_types_ ? EncodableValue(*key_types_) : EncodableValue());
   list.push_back(enforce_biometric_ ? EncodableValue(*enforce_biometric_) : EncodableValue());
   list.push_back(set_invalidated_by_biometric_enrollment_ ? EncodableValue(*set_invalidated_by_biometric_enrollment_) : EncodableValue());
   list.push_back(use_device_credentials_ ? EncodableValue(*use_device_credentials_) : EncodableValue());
-  list.push_back(enable_decryption_ ? EncodableValue(*enable_decryption_) : EncodableValue());
+  list.push_back(decryption_algorithms_ ? EncodableValue(*decryption_algorithms_) : EncodableValue());
   list.push_back(prompt_subtitle_ ? EncodableValue(*prompt_subtitle_) : EncodableValue());
   list.push_back(prompt_description_ ? EncodableValue(*prompt_description_) : EncodableValue());
   list.push_back(cancel_button_text_ ? EncodableValue(*cancel_button_text_) : EncodableValue());
@@ -1219,9 +1119,9 @@ EncodableList CreateKeysConfig::ToEncodableList() const {
 
 CreateKeysConfig CreateKeysConfig::FromEncodableList(const EncodableList& list) {
   CreateKeysConfig decoded;
-  auto& encodable_signature_type = list[0];
-  if (!encodable_signature_type.IsNull()) {
-    decoded.set_signature_type(std::any_cast<const SignatureType&>(std::get<CustomEncodableValue>(encodable_signature_type)));
+  auto& encodable_key_types = list[0];
+  if (!encodable_key_types.IsNull()) {
+    decoded.set_key_types(std::get<EncodableList>(encodable_key_types));
   }
   auto& encodable_enforce_biometric = list[1];
   if (!encodable_enforce_biometric.IsNull()) {
@@ -1235,9 +1135,9 @@ CreateKeysConfig CreateKeysConfig::FromEncodableList(const EncodableList& list) 
   if (!encodable_use_device_credentials.IsNull()) {
     decoded.set_use_device_credentials(std::get<bool>(encodable_use_device_credentials));
   }
-  auto& encodable_enable_decryption = list[4];
-  if (!encodable_enable_decryption.IsNull()) {
-    decoded.set_enable_decryption(std::get<bool>(encodable_enable_decryption));
+  auto& encodable_decryption_algorithms = list[4];
+  if (!encodable_decryption_algorithms.IsNull()) {
+    decoded.set_decryption_algorithms(std::get<EncodableList>(encodable_decryption_algorithms));
   }
   auto& encodable_prompt_subtitle = list[5];
   if (!encodable_prompt_subtitle.IsNull()) {
@@ -1713,7 +1613,7 @@ EncodableValue PigeonInternalCodecSerializer::ReadValueOfType(
     case 134: {
         const auto& encodable_enum_arg = ReadValue(stream);
         const int64_t enum_arg_value = encodable_enum_arg.IsNull() ? 0 : encodable_enum_arg.LongValue();
-        return encodable_enum_arg.IsNull() ? EncodableValue() : CustomEncodableValue(static_cast<SignatureType>(enum_arg_value));
+        return encodable_enum_arg.IsNull() ? EncodableValue() : CustomEncodableValue(static_cast<KeyType>(enum_arg_value));
       }
     case 135: {
         const auto& encodable_enum_arg = ReadValue(stream);
@@ -1723,46 +1623,51 @@ EncodableValue PigeonInternalCodecSerializer::ReadValueOfType(
     case 136: {
         const auto& encodable_enum_arg = ReadValue(stream);
         const int64_t enum_arg_value = encodable_enum_arg.IsNull() ? 0 : encodable_enum_arg.LongValue();
-        return encodable_enum_arg.IsNull() ? EncodableValue() : CustomEncodableValue(static_cast<KeyFormat>(enum_arg_value));
+        return encodable_enum_arg.IsNull() ? EncodableValue() : CustomEncodableValue(static_cast<DecryptionAlgorithm>(enum_arg_value));
       }
     case 137: {
         const auto& encodable_enum_arg = ReadValue(stream);
         const int64_t enum_arg_value = encodable_enum_arg.IsNull() ? 0 : encodable_enum_arg.LongValue();
-        return encodable_enum_arg.IsNull() ? EncodableValue() : CustomEncodableValue(static_cast<SignatureFormat>(enum_arg_value));
+        return encodable_enum_arg.IsNull() ? EncodableValue() : CustomEncodableValue(static_cast<KeyFormat>(enum_arg_value));
       }
     case 138: {
         const auto& encodable_enum_arg = ReadValue(stream);
         const int64_t enum_arg_value = encodable_enum_arg.IsNull() ? 0 : encodable_enum_arg.LongValue();
-        return encodable_enum_arg.IsNull() ? EncodableValue() : CustomEncodableValue(static_cast<PayloadFormat>(enum_arg_value));
+        return encodable_enum_arg.IsNull() ? EncodableValue() : CustomEncodableValue(static_cast<SignatureFormat>(enum_arg_value));
       }
     case 139: {
-        return CustomEncodableValue(BiometricAvailability::FromEncodableList(std::get<EncodableList>(ReadValue(stream))));
+        const auto& encodable_enum_arg = ReadValue(stream);
+        const int64_t enum_arg_value = encodable_enum_arg.IsNull() ? 0 : encodable_enum_arg.LongValue();
+        return encodable_enum_arg.IsNull() ? EncodableValue() : CustomEncodableValue(static_cast<PayloadFormat>(enum_arg_value));
       }
     case 140: {
-        return CustomEncodableValue(KeyCreationResult::FromEncodableList(std::get<EncodableList>(ReadValue(stream))));
+        return CustomEncodableValue(BiometricAvailability::FromEncodableList(std::get<EncodableList>(ReadValue(stream))));
       }
     case 141: {
-        return CustomEncodableValue(SignatureResult::FromEncodableList(std::get<EncodableList>(ReadValue(stream))));
+        return CustomEncodableValue(KeyCreationResult::FromEncodableList(std::get<EncodableList>(ReadValue(stream))));
       }
     case 142: {
-        return CustomEncodableValue(DecryptResult::FromEncodableList(std::get<EncodableList>(ReadValue(stream))));
+        return CustomEncodableValue(SignatureResult::FromEncodableList(std::get<EncodableList>(ReadValue(stream))));
       }
     case 143: {
-        return CustomEncodableValue(KeyInfo::FromEncodableList(std::get<EncodableList>(ReadValue(stream))));
+        return CustomEncodableValue(DecryptResult::FromEncodableList(std::get<EncodableList>(ReadValue(stream))));
       }
     case 144: {
-        return CustomEncodableValue(CreateKeysConfig::FromEncodableList(std::get<EncodableList>(ReadValue(stream))));
+        return CustomEncodableValue(KeyInfo::FromEncodableList(std::get<EncodableList>(ReadValue(stream))));
       }
     case 145: {
-        return CustomEncodableValue(CreateSignatureConfig::FromEncodableList(std::get<EncodableList>(ReadValue(stream))));
+        return CustomEncodableValue(CreateKeysConfig::FromEncodableList(std::get<EncodableList>(ReadValue(stream))));
       }
     case 146: {
-        return CustomEncodableValue(DecryptConfig::FromEncodableList(std::get<EncodableList>(ReadValue(stream))));
+        return CustomEncodableValue(CreateSignatureConfig::FromEncodableList(std::get<EncodableList>(ReadValue(stream))));
       }
     case 147: {
-        return CustomEncodableValue(SimplePromptConfig::FromEncodableList(std::get<EncodableList>(ReadValue(stream))));
+        return CustomEncodableValue(DecryptConfig::FromEncodableList(std::get<EncodableList>(ReadValue(stream))));
       }
     case 148: {
+        return CustomEncodableValue(SimplePromptConfig::FromEncodableList(std::get<EncodableList>(ReadValue(stream))));
+      }
+    case 149: {
         return CustomEncodableValue(SimplePromptResult::FromEncodableList(std::get<EncodableList>(ReadValue(stream))));
       }
     default:
@@ -1799,9 +1704,9 @@ void PigeonInternalCodecSerializer::WriteValue(
       WriteValue(EncodableValue(static_cast<int>(std::any_cast<KeySecurityLevel>(*custom_value))), stream);
       return;
     }
-    if (custom_value->type() == typeid(SignatureType)) {
+    if (custom_value->type() == typeid(KeyType)) {
       stream->WriteByte(134);
-      WriteValue(EncodableValue(static_cast<int>(std::any_cast<SignatureType>(*custom_value))), stream);
+      WriteValue(EncodableValue(static_cast<int>(std::any_cast<KeyType>(*custom_value))), stream);
       return;
     }
     if (custom_value->type() == typeid(AttestationMode)) {
@@ -1809,68 +1714,73 @@ void PigeonInternalCodecSerializer::WriteValue(
       WriteValue(EncodableValue(static_cast<int>(std::any_cast<AttestationMode>(*custom_value))), stream);
       return;
     }
-    if (custom_value->type() == typeid(KeyFormat)) {
+    if (custom_value->type() == typeid(DecryptionAlgorithm)) {
       stream->WriteByte(136);
+      WriteValue(EncodableValue(static_cast<int>(std::any_cast<DecryptionAlgorithm>(*custom_value))), stream);
+      return;
+    }
+    if (custom_value->type() == typeid(KeyFormat)) {
+      stream->WriteByte(137);
       WriteValue(EncodableValue(static_cast<int>(std::any_cast<KeyFormat>(*custom_value))), stream);
       return;
     }
     if (custom_value->type() == typeid(SignatureFormat)) {
-      stream->WriteByte(137);
+      stream->WriteByte(138);
       WriteValue(EncodableValue(static_cast<int>(std::any_cast<SignatureFormat>(*custom_value))), stream);
       return;
     }
     if (custom_value->type() == typeid(PayloadFormat)) {
-      stream->WriteByte(138);
+      stream->WriteByte(139);
       WriteValue(EncodableValue(static_cast<int>(std::any_cast<PayloadFormat>(*custom_value))), stream);
       return;
     }
     if (custom_value->type() == typeid(BiometricAvailability)) {
-      stream->WriteByte(139);
+      stream->WriteByte(140);
       WriteValue(EncodableValue(std::any_cast<BiometricAvailability>(*custom_value).ToEncodableList()), stream);
       return;
     }
     if (custom_value->type() == typeid(KeyCreationResult)) {
-      stream->WriteByte(140);
+      stream->WriteByte(141);
       WriteValue(EncodableValue(std::any_cast<KeyCreationResult>(*custom_value).ToEncodableList()), stream);
       return;
     }
     if (custom_value->type() == typeid(SignatureResult)) {
-      stream->WriteByte(141);
+      stream->WriteByte(142);
       WriteValue(EncodableValue(std::any_cast<SignatureResult>(*custom_value).ToEncodableList()), stream);
       return;
     }
     if (custom_value->type() == typeid(DecryptResult)) {
-      stream->WriteByte(142);
+      stream->WriteByte(143);
       WriteValue(EncodableValue(std::any_cast<DecryptResult>(*custom_value).ToEncodableList()), stream);
       return;
     }
     if (custom_value->type() == typeid(KeyInfo)) {
-      stream->WriteByte(143);
+      stream->WriteByte(144);
       WriteValue(EncodableValue(std::any_cast<KeyInfo>(*custom_value).ToEncodableList()), stream);
       return;
     }
     if (custom_value->type() == typeid(CreateKeysConfig)) {
-      stream->WriteByte(144);
+      stream->WriteByte(145);
       WriteValue(EncodableValue(std::any_cast<CreateKeysConfig>(*custom_value).ToEncodableList()), stream);
       return;
     }
     if (custom_value->type() == typeid(CreateSignatureConfig)) {
-      stream->WriteByte(145);
+      stream->WriteByte(146);
       WriteValue(EncodableValue(std::any_cast<CreateSignatureConfig>(*custom_value).ToEncodableList()), stream);
       return;
     }
     if (custom_value->type() == typeid(DecryptConfig)) {
-      stream->WriteByte(146);
+      stream->WriteByte(147);
       WriteValue(EncodableValue(std::any_cast<DecryptConfig>(*custom_value).ToEncodableList()), stream);
       return;
     }
     if (custom_value->type() == typeid(SimplePromptConfig)) {
-      stream->WriteByte(147);
+      stream->WriteByte(148);
       WriteValue(EncodableValue(std::any_cast<SimplePromptConfig>(*custom_value).ToEncodableList()), stream);
       return;
     }
     if (custom_value->type() == typeid(SimplePromptResult)) {
-      stream->WriteByte(148);
+      stream->WriteByte(149);
       WriteValue(EncodableValue(std::any_cast<SimplePromptResult>(*custom_value).ToEncodableList()), stream);
       return;
     }
@@ -2096,6 +2006,31 @@ void BiometricSignatureApi::SetUp(
     }
   }
   {
+    BasicMessageChannel<> channel(binary_messenger, "dev.flutter.pigeon.biometric_signature.BiometricSignatureApi.supportedDecryptionAlgorithms" + prepended_suffix, &GetCodec());
+    if (api != nullptr) {
+      channel.SetMessageHandler([api](const EncodableValue& message, const flutter::MessageReply<EncodableValue>& reply) {
+        try {
+          const auto& args = std::get<EncodableList>(message);
+          const auto& encodable_algorithms_to_check_arg = args.at(0);
+          const auto* algorithms_to_check_arg = std::get_if<EncodableList>(&encodable_algorithms_to_check_arg);
+          api->SupportedDecryptionAlgorithms(algorithms_to_check_arg, [reply](ErrorOr<EncodableList>&& output) {
+            if (output.has_error()) {
+              reply(WrapError(output.error()));
+              return;
+            }
+            EncodableList wrapped;
+            wrapped.push_back(EncodableValue(std::move(output).TakeValue()));
+            reply(EncodableValue(std::move(wrapped)));
+          });
+        } catch (const std::exception& exception) {
+          reply(WrapError(exception.what()));
+        }
+      });
+    } else {
+      channel.SetMessageHandler(nullptr);
+    }
+  }
+  {
     BasicMessageChannel<> channel(binary_messenger, "dev.flutter.pigeon.biometric_signature.BiometricSignatureApi.deleteKeys" + prepended_suffix, &GetCodec());
     if (api != nullptr) {
       channel.SetMessageHandler([api](const EncodableValue& message, const flutter::MessageReply<EncodableValue>& reply) {
@@ -2255,18 +2190,14 @@ void BiometricSignatureApi::SetUp(
     }
   }
   {
-    BasicMessageChannel<> channel(binary_messenger, "dev.flutter.pigeon.biometric_signature.BiometricSignatureApi.isSignatureTypeSupported" + prepended_suffix, &GetCodec());
+    BasicMessageChannel<> channel(binary_messenger, "dev.flutter.pigeon.biometric_signature.BiometricSignatureApi.supportedKeyTypes" + prepended_suffix, &GetCodec());
     if (api != nullptr) {
       channel.SetMessageHandler([api](const EncodableValue& message, const flutter::MessageReply<EncodableValue>& reply) {
         try {
           const auto& args = std::get<EncodableList>(message);
-          const auto& encodable_type_arg = args.at(0);
-          if (encodable_type_arg.IsNull()) {
-            reply(WrapError("type_arg unexpectedly null."));
-            return;
-          }
-          const auto& type_arg = std::any_cast<const SignatureType&>(std::get<CustomEncodableValue>(encodable_type_arg));
-          api->IsSignatureTypeSupported(type_arg, [reply](ErrorOr<bool>&& output) {
+          const auto& encodable_types_to_check_arg = args.at(0);
+          const auto* types_to_check_arg = std::get_if<EncodableList>(&encodable_types_to_check_arg);
+          api->SupportedKeyTypes(types_to_check_arg, [reply](ErrorOr<EncodableList>&& output) {
             if (output.has_error()) {
               reply(WrapError(output.error()));
               return;
