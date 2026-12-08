@@ -14,6 +14,8 @@ test/
 benchmarks/
 EXAMPLES.md
 CONTRIBUTING.md
+# Instructions for coding assistants working in this repository.
+CLAUDE.md
 
 # Build artifacts
 build/
