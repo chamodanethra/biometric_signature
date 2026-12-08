@@ -108,7 +108,9 @@ class SignScreen extends StatelessWidget {
                     description: 'Encoding of result.signature. signatureBytes '
                         'always carries the raw bytes (with raw, signature '
                         'is base64). RSA: PKCS#1 v1.5 / SHA-256; EC: DER '
-                        'ECDSA / SHA-256 (high S is possible — accept it).',
+                        'ECDSA / SHA-256, or SHA-384 for P-384 (high S is '
+                        'possible — accept it); ML-DSA: pure, empty context, '
+                        '3309 or 4627 bytes.',
                   ),
                   EnumChoice<KeyFormat>(
                     key: const ValueKey('sign.keyFormat'),

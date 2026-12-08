@@ -5,6 +5,7 @@ import Cocoa
 import Flutter
 import UIKit
 #endif
+import CryptoKit
 import LocalAuthentication
 import Security
 
@@ -364,10 +365,10 @@ private enum RsaPublicKeyStore {
         var out: CFTypeRef?
         guard SecItemCopyMatching(q as CFDictionary, &out) == errSecSuccess,
               let data = out as? Data else { return nil }
+        // The key size comes from the key data itself (2048 or 3072 bits).
         let attrs: [String: Any] = [
             kSecAttrKeyType as String: kSecAttrKeyTypeRSA,
-            kSecAttrKeyClass as String: kSecAttrKeyClassPublic,
-            kSecAttrKeySizeInBits as String: 2048
+            kSecAttrKeyClass as String: kSecAttrKeyClassPublic
         ]
         return SecKeyCreateWithData(data as CFData, attrs as CFDictionary, nil)
     }
@@ -514,7 +515,7 @@ public class BiometricSignaturePlugin: NSObject, FlutterPlugin, BiometricSignatu
     ) {
         // Check failIfExists
         let failIfExists = config?.failIfExists ?? false
-        if failIfExists && hasEcKey(keyAlias) {
+        if failIfExists && hasAnyKey(keyAlias) {
             completion(.success(KeyCreationResult(
                 publicKey: nil,
                 error: "A key with alias '\(keyAlias ?? "default")' already exists",
@@ -549,6 +550,23 @@ public class BiometricSignaturePlugin: NSObject, FlutterPlugin, BiometricSignatu
         // Extract config values with defaults
         let useDeviceCredentials = config?.useDeviceCredentials ?? false
         let signatureType = config?.signatureType ?? .rsa
+        // Both checks run before the existing key for the alias is deleted, so
+        // a rejected request changes nothing. A type this device can't create is
+        // never replaced by another algorithm.
+        if (config?.enableDecryption ?? false) && !Self.canDecrypt(signatureType) {
+            completion(.success(KeyCreationResult(
+                error: "enableDecryption is not available for \(signatureType) keys",
+                code: .invalidInput
+            )))
+            return
+        }
+        guard Self.isSupported(signatureType) else {
+            completion(.success(KeyCreationResult(
+                error: Self.unsupportedMessage(signatureType),
+                code: .notSupported
+            )))
+            return
+        }
         let requireAuthentication = config?.requireAuthentication ?? true
         // Defaults to `true` on every platform: an unset flag produces a
         // `.biometryCurrentSet` key, matching AndroidKeyStore's own default for
@@ -669,8 +687,13 @@ public class BiometricSignaturePlugin: NSObject, FlutterPlugin, BiometricSignatu
         let cancelTitle = config?.cancelButtonText
         let authType = resolveAuthenticationType(keyAlias: keyAlias)
 
-        if hasEcKey(keyAlias) && isInvalidatedByEnrollmentChange(keyAlias) {
+        if hasAnyKey(keyAlias) && isInvalidatedByEnrollmentChange(keyAlias) {
             completion(.success(SignatureResult(signature: nil, signatureBytes: nil, publicKey: nil, error: Self.keyInvalidatedMessage, code: .keyInvalidated)))
+            return
+        }
+
+        if let record = MLDSAKeyStore.load(keyAlias) {
+            performMlDsaSigning(record: record, keyAlias: keyAlias, dataToSign: dataToSign, prompt: prompt, cancelTitle: cancelTitle, signatureFormat: signatureFormat, keyFormat: keyFormat, authenticationType: authType, completion: completion)
             return
         }
 
@@ -840,6 +863,12 @@ public class BiometricSignaturePlugin: NSObject, FlutterPlugin, BiometricSignatu
             return
         }
 
+        // ML-DSA is a signature algorithm: there is nothing to decrypt with.
+        if MLDSAKeyStore.exists(keyAlias) {
+            completion(.success(DecryptResult(decryptedData: nil, error: "ML-DSA keys can only sign", code: .notSupported)))
+            return
+        }
+
         let prompt = promptMessage ?? "Authenticate"
         let cancelTitle = config?.cancelButtonText
         let authType = resolveAuthenticationType(keyAlias: keyAlias)
@@ -887,9 +916,10 @@ public class BiometricSignaturePlugin: NSObject, FlutterPlugin, BiometricSignatu
     }
 
     func deleteAllKeys(completion: @escaping (Result<Bool, Error>) -> Void) {
-        // Delete only plugin-owned EC and wrapped RSA records.
+        // Delete only plugin-owned EC, wrapped RSA and ML-DSA records.
         deleteEcKeys(withTagPrefix: Constants.ecKeyPrefix)
         deleteGenericPasswords(withServicePrefix: Constants.biometricKeyPrefix, requireMatchingAccount: false)
+        MLDSAKeyStore.deleteAll()
 
         // Delete all plugin-owned domain state and per-key settings. Every
         // record `deleteExistingKeys` removes for a single alias must also be
@@ -906,6 +936,25 @@ public class BiometricSignaturePlugin: NSObject, FlutterPlugin, BiometricSignatu
     }
 
     func getKeyInfo(keyAlias: String?, checkValidity: Bool, keyFormat: KeyFormat, completion: @escaping (Result<KeyInfo, Error>) -> Void) {
+        // An ML-DSA key is its own Secure Enclave key, with no EC key next to
+        // it. Its record holds everything reported here, so nothing prompts.
+        if let record = MLDSAKeyStore.load(keyAlias) {
+            let policy = keyPolicy(keyAlias)
+            completion(.success(KeyInfo(
+                exists: true,
+                isValid: checkValidity ? !isInvalidatedByEnrollmentChange(keyAlias) : nil,
+                algorithm: record.parameterSet.rawValue,
+                keySize: Int64(record.parameterSet.keySizeInBits),
+                isHybridMode: false,
+                publicKey: formatSpki(record.subjectPublicKeyInfo, format: keyFormat),
+                securityLevel: .secureEnclave,
+                requiresAuthentication: policy.requiresAuthentication,
+                invalidatedByBiometricEnrollment: policy.invalidatedByBiometricEnrollment,
+                allowsDeviceCredentials: policy.allowsDeviceCredentials
+            )))
+            return
+        }
+
         // Check EC key existence
         let ecTag = Constants.ecKeyAlias(keyAlias)
         let ecKeyQuery: [String: Any] = [
@@ -981,13 +1030,17 @@ public class BiometricSignaturePlugin: NSObject, FlutterPlugin, BiometricSignatu
         // RSA mode: the RSA key both signs and decrypts. The Secure Enclave EC key
         // only wraps it, so this is not hybrid mode (separate signing and
         // decryption keys) as `KeyInfo.isHybridMode` defines it.
+        //
+        // A key from before the public key was persisted can't say its size
+        // until it is next used, but it also predates RSA-3072.
+        let rsaPublicKey = RsaPublicKeyStore.load(keyAlias)
         completion(.success(KeyInfo(
             exists: true,
             isValid: isValid,
             algorithm: "RSA",
-            keySize: 2048,
+            keySize: rsaPublicKey.map { Int64(SecKeyGetBlockSize($0) * 8) } ?? 2048,
             isHybridMode: false,
-            publicKey: RsaPublicKeyStore.load(keyAlias).map { formatKey($0, format: keyFormat) },
+            publicKey: rsaPublicKey.map { formatKey($0, format: keyFormat) },
             decryptingPublicKey: nil,
             decryptingAlgorithm: nil,
             decryptingKeySize: nil,
@@ -1013,9 +1066,10 @@ public class BiometricSignaturePlugin: NSObject, FlutterPlugin, BiometricSignatu
     }
 
     func listKeyAliases(completion: @escaping (Result<[String?], Error>) -> Void) {
-        // Every key has exactly one Secure Enclave EC key: the signing key in
-        // EC mode, the RSA key's wrapping key in RSA mode. `getKeyInfo` tests
-        // the same key for existence.
+        // An EC or RSA key has exactly one Secure Enclave EC key: the signing
+        // key in EC mode, the RSA key's wrapping key in RSA mode. An ML-DSA key
+        // has a record in `MLDSAKeyStore` instead. `getKeyInfo` tests the same
+        // two things for existence.
         let prefix = Constants.ecKeyPrefix
         var hasDefault = false
         var named = Set<String>()
@@ -1024,6 +1078,13 @@ public class BiometricSignaturePlugin: NSObject, FlutterPlugin, BiometricSignatu
                 hasDefault = true
             } else if tag.hasPrefix(prefix + "_") {
                 named.insert(String(tag.dropFirst(prefix.count + 1)))
+            }
+        }
+        for alias in MLDSAKeyStore.aliases() {
+            if let alias {
+                named.insert(alias)
+            } else {
+                hasDefault = true
             }
         }
         let aliases: [String?] = (hasDefault ? [nil] : []) + named.sorted()
@@ -1099,6 +1160,74 @@ public class BiometricSignaturePlugin: NSObject, FlutterPlugin, BiometricSignatu
         }
     }
 
+    func isSignatureTypeSupported(type: SignatureType, completion: @escaping (Result<Bool, Error>) -> Void) {
+        // The first ML-DSA check generates a throwaway Secure Enclave key.
+        DispatchQueue.global(qos: .userInitiated).async {
+            completion(.success(Self.isSupported(type)))
+        }
+    }
+
+    /// Whether `createKeys` creates a key of exactly this type here.
+    private static func isSupported(_ type: SignatureType) -> Bool {
+        switch type {
+        case .rsa, .ecdsa, .rsa3072:
+            // Each of these needs a Secure Enclave P-256 key: the signing key
+            // itself, or the key that wraps the RSA key. Macs without a T2
+            // chip or Apple silicon have no Secure Enclave.
+            return SecureEnclave.isAvailable
+        case .ecdsaP384:
+            // The Secure Enclave only holds P-256 keys.
+            return false
+        case .mlDsa65, .mlDsa87:
+            return mlDsaParameterSet(for: type).map(MLDSAEngine.isAvailable) ?? false
+        }
+    }
+
+    private static func unsupportedMessage(_ type: SignatureType) -> String {
+        switch type {
+        case .ecdsaP384:
+            return "ECDSA P-384 keys are not supported on iOS and macOS: the Secure Enclave only holds P-256 keys"
+        case .mlDsa65, .mlDsa87:
+            return "\(MLDSAUnavailableError())"
+        case .rsa, .ecdsa, .rsa3072:
+            return "This device has no Secure Enclave, which every key on iOS and macOS needs"
+        }
+    }
+
+    /// Whether a key of this type can decrypt. RSA keys decrypt themselves and
+    /// the P-256 key does ECIES; the other types only sign.
+    private static func canDecrypt(_ type: SignatureType) -> Bool {
+        switch type {
+        case .rsa, .ecdsa, .rsa3072:
+            return true
+        case .ecdsaP384, .mlDsa65, .mlDsa87:
+            return false
+        }
+    }
+
+    private static func mlDsaParameterSet(for type: SignatureType) -> MLDSAParameterSet? {
+        switch type {
+        case .mlDsa65:
+            return .mlDsa65
+        case .mlDsa87:
+            return .mlDsa87
+        case .rsa, .ecdsa, .rsa3072, .ecdsaP384:
+            return nil
+        }
+    }
+
+    /// The modulus size of the RSA key this type creates, if it creates one.
+    private static func rsaKeySizeInBits(for type: SignatureType) -> Int? {
+        switch type {
+        case .rsa:
+            return 2048
+        case .rsa3072:
+            return 3072
+        case .ecdsa, .ecdsaP384, .mlDsa65, .mlDsa87:
+            return nil
+        }
+    }
+
     private func mapLAError(_ error: NSError?) -> BiometricError {
         guard let error = error else { return .unknown }
 
@@ -1158,6 +1287,12 @@ public class BiometricSignaturePlugin: NSObject, FlutterPlugin, BiometricSignatu
     }
 
     // MARK: - Private Implementations
+
+    /// Whether any key exists for the alias: an EC key (the signing key in EC
+    /// mode, the wrapping key in RSA mode) or an ML-DSA key.
+    private func hasAnyKey(_ keyAlias: String?) -> Bool {
+        hasEcKey(keyAlias) || MLDSAKeyStore.exists(keyAlias)
+    }
 
     private func hasEcKey(_ keyAlias: String?) -> Bool {
         let ecTag = Constants.ecKeyAlias(keyAlias)
@@ -1240,6 +1375,30 @@ public class BiometricSignaturePlugin: NSObject, FlutterPlugin, BiometricSignatu
             return
         }
 
+        // What to generate. `createKeys` has already rejected the types this
+        // platform can't create; checking again here keeps a type that gets
+        // this far from ever turning into another algorithm.
+        let rsaKeySizeInBits = Self.rsaKeySizeInBits(for: signatureType)
+        if let parameterSet = Self.mlDsaParameterSet(for: signatureType) {
+            performMlDsaKeyGeneration(
+                parameterSet: parameterSet,
+                keyAlias: keyAlias,
+                accessControl: accessControl,
+                secAccessible: secAccessible,
+                useDeviceCredentials: useDeviceCredentials,
+                biometryCurrentSet: biometryCurrentSet,
+                keyFormat: keyFormat,
+                authenticationType: authenticationType,
+                requireAuthentication: requireAuthentication,
+                completion: completion
+            )
+            return
+        }
+        guard signatureType == .ecdsa || rsaKeySizeInBits != nil else {
+            completion(.success(KeyCreationResult(error: Self.unsupportedMessage(signatureType), code: .notSupported)))
+            return
+        }
+
         // Create EC Key
         let ecTag = Constants.ecKeyAlias(keyAlias)
         let ecAttributes: [String: Any] = [
@@ -1292,6 +1451,11 @@ public class BiometricSignaturePlugin: NSObject, FlutterPlugin, BiometricSignatu
              return
         }
 
+        guard let rsaKeySizeInBits else {
+            completion(.success(KeyCreationResult(error: Self.unsupportedMessage(signatureType), code: .notSupported)))
+            return
+        }
+
         // Check encryption support for Hybrid
         guard SecKeyIsAlgorithmSupported(ecPublicKey, .encrypt, .eciesEncryptionStandardX963SHA256AESGCM) else {
              completion(.success(KeyCreationResult(publicKey: nil, publicKeyBytes: nil, error: "ECIES not supported", code: .unknown)))
@@ -1301,7 +1465,7 @@ public class BiometricSignaturePlugin: NSObject, FlutterPlugin, BiometricSignatu
         // Generate RSA Key
         let rsaAttributes: [String: Any] = [
             kSecAttrKeyType as String: kSecAttrKeyTypeRSA,
-            kSecAttrKeySizeInBits as String: 2048,
+            kSecAttrKeySizeInBits as String: rsaKeySizeInBits,
             kSecPrivateKeyAttrs as String: [kSecAttrIsPermanent as String: false]
         ]
         guard let rsaPrivateKey = SecKeyCreateRandomKey(rsaAttributes as CFDictionary, &error) else {
@@ -1349,12 +1513,67 @@ public class BiometricSignaturePlugin: NSObject, FlutterPlugin, BiometricSignatu
             error: nil,
             code: .success,
             algorithm: "RSA",
-            keySize: 2048,
+            keySize: Int64(rsaKeySizeInBits),
             isHybridMode: false,
             authenticationType: authenticationType,
             // The RSA key signs and decrypts in app memory once the Secure
             // Enclave key has unwrapped it.
             securityLevel: .software
+        )))
+    }
+
+    /// Generates an ML-DSA key in the Secure Enclave and stores its record.
+    ///
+    /// The key carries the access control itself, so there is no P-256 key
+    /// alongside it as there is for the other types. The per-alias settings
+    /// are saved exactly as for those, which keeps invalidation detection and
+    /// the reported policy the same for every key type.
+    private func performMlDsaKeyGeneration(
+        parameterSet: MLDSAParameterSet,
+        keyAlias: String?,
+        accessControl: SecAccessControl,
+        secAccessible: CFString,
+        useDeviceCredentials: Bool,
+        biometryCurrentSet: Bool,
+        keyFormat: KeyFormat,
+        authenticationType: AuthenticationType?,
+        requireAuthentication: Bool,
+        completion: @escaping (Result<KeyCreationResult, Error>) -> Void
+    ) {
+        let generated: (keyBlob: Data, publicKey: Data)
+        do {
+            generated = try MLDSAEngine.generate(parameterSet, accessControl: accessControl)
+        } catch let unavailable as MLDSAUnavailableError {
+            completion(.success(KeyCreationResult(error: "\(unavailable)", code: .notSupported)))
+            return
+        } catch {
+            completion(.success(KeyCreationResult(error: "ML-DSA Key Gen Error: \(describeSigningError(error as NSError))", code: .unknown)))
+            return
+        }
+
+        let record = MLDSAKeyRecord(parameterSet: parameterSet, keyBlob: generated.keyBlob, publicKey: generated.publicKey)
+        guard MLDSAKeyStore.save(record, keyAlias: keyAlias, accessible: secAccessible) else {
+            completion(.success(KeyCreationResult(error: "Failed to store the ML-DSA key", code: .unknown)))
+            return
+        }
+
+        // Save metadata
+        if biometryCurrentSet { DomainState.saveCurrent(keyAlias) }
+        InvalidationSetting.save(biometryCurrentSet, userAlias: keyAlias)
+        DeviceCredentialsSetting.save(keyAlias, allowsDeviceCredentials: useDeviceCredentials)
+        RequireAuthenticationSetting.save(keyAlias, requiresAuthentication: requireAuthentication)
+
+        completion(.success(KeyCreationResult(
+            publicKey: formatSpki(record.subjectPublicKeyInfo, format: keyFormat),
+            // The raw key, as `publicKeyBytes` is for the other types here.
+            publicKeyBytes: FlutterStandardTypedData(bytes: generated.publicKey),
+            error: nil,
+            code: .success,
+            algorithm: parameterSet.rawValue,
+            keySize: Int64(parameterSet.keySizeInBits),
+            isHybridMode: false,
+            authenticationType: authenticationType,
+            securityLevel: .secureEnclave
         )))
     }
 
@@ -1424,7 +1643,39 @@ public class BiometricSignaturePlugin: NSObject, FlutterPlugin, BiometricSignatu
             error: nil,
             code: .success,
             algorithm: "RSA",
-            keySize: 2048,
+            keySize: Int64(SecKeyGetBlockSize(rsaPrivateKey) * 8),
+            authenticationType: authenticationType
+        )))
+    }
+
+    private func performMlDsaSigning(record: MLDSAKeyRecord, keyAlias: String?, dataToSign: Data, prompt: String, cancelTitle: String?, signatureFormat: SignatureFormat, keyFormat: KeyFormat, authenticationType: AuthenticationType, completion: @escaping (Result<SignatureResult, Error>) -> Void) {
+        // The Secure Enclave authenticates through this context when the
+        // key's access control asks for it, as it does for the EC key.
+        let context = LAContext()
+        context.localizedReason = prompt
+        Self.applyCancelTitle(cancelTitle, to: context)
+
+        let signature: Data
+        do {
+            signature = try MLDSAEngine.sign(record.parameterSet, keyBlob: record.keyBlob, message: dataToSign, context: context)
+        } catch let unavailable as MLDSAUnavailableError {
+            completion(.success(SignatureResult(signature: nil, signatureBytes: nil, publicKey: nil, error: "\(unavailable)", code: .notSupported)))
+            return
+        } catch {
+            let nsError = error as NSError
+            let failure = refineFailure(classifySigningError(nsError), "Signing Error: \(describeSigningError(nsError))", keyAlias: keyAlias)
+            completion(.success(SignatureResult(signature: nil, signatureBytes: nil, publicKey: nil, error: failure.message, code: failure.code)))
+            return
+        }
+
+        completion(.success(SignatureResult(
+            signature: formatSignature(signature, format: signatureFormat),
+            signatureBytes: FlutterStandardTypedData(bytes: signature),
+            publicKey: formatSpki(record.subjectPublicKeyInfo, format: keyFormat),
+            error: nil,
+            code: .success,
+            algorithm: record.parameterSet.rawValue,
+            keySize: Int64(record.parameterSet.keySizeInBits),
             authenticationType: authenticationType
         )))
     }
@@ -1684,6 +1935,8 @@ public class BiometricSignaturePlugin: NSObject, FlutterPlugin, BiometricSignatu
         ]
         SecItemDelete(rsaQuery as CFDictionary)
 
+        MLDSAKeyStore.delete(keyAlias)
+
         _ = DomainState.deleteSaved(keyAlias)
         _ = InvalidationSetting.delete(keyAlias)
         _ = DeviceCredentialsSetting.delete(keyAlias)
@@ -1837,10 +2090,10 @@ public class BiometricSignaturePlugin: NSObject, FlutterPlugin, BiometricSignatu
         defer { rsaData.resetBytes(in: 0..<rsaData.count) }
 
         // 4. Restore Key
+        // The key size comes from the key data itself (2048 or 3072 bits).
         let attrs: [String: Any] = [
             kSecAttrKeyType as String: kSecAttrKeyTypeRSA,
-            kSecAttrKeyClass as String: kSecAttrKeyClassPrivate,
-            kSecAttrKeySizeInBits as String: 2048
+            kSecAttrKeyClass as String: kSecAttrKeyClassPrivate
         ]
         if let key = SecKeyCreateWithData(rsaData as CFData, attrs as CFDictionary, nil) {
             // Keys created before the RSA public key was persisted get it stored
@@ -1855,7 +2108,11 @@ public class BiometricSignaturePlugin: NSObject, FlutterPlugin, BiometricSignatu
 
     private func formatKey(_ key: SecKey, format: KeyFormat) -> String {
         guard let data = subjectPublicKeyInfo(for: key) else { return "" }
+        return formatSpki(data, format: format)
+    }
 
+    /// Formats a DER-encoded SubjectPublicKeyInfo.
+    private func formatSpki(_ data: Data, format: KeyFormat) -> String {
         switch format {
         case .base64, .raw:
             return data.base64EncodedString()

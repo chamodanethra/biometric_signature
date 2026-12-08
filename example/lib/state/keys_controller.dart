@@ -9,6 +9,26 @@ import 'controller_base.dart';
 import 'key_alias.dart';
 import 'result_fields.dart';
 
+/// A short name for [type], as shown on the Device and Keys screens.
+String signatureTypeLabel(SignatureType type) => switch (type) {
+      SignatureType.rsa => 'RSA-2048',
+      SignatureType.ecdsa => 'ECDSA P-256',
+      SignatureType.rsa3072 => 'RSA-3072',
+      SignatureType.ecdsaP384 => 'ECDSA P-384',
+      SignatureType.mlDsa65 => 'ML-DSA-65',
+      SignatureType.mlDsa87 => 'ML-DSA-87',
+    };
+
+/// Whether a key of [type] can decrypt: RSA keys do it themselves and a
+/// P-256 key through ECIES; P-384 and ML-DSA keys only sign.
+bool signatureTypeDecrypts(SignatureType type) => switch (type) {
+      SignatureType.rsa || SignatureType.ecdsa || SignatureType.rsa3072 => true,
+      SignatureType.ecdsaP384 ||
+      SignatureType.mlDsa65 ||
+      SignatureType.mlDsa87 =>
+        false,
+    };
+
 /// Attestation challenge lengths offered on the Keys screen. 0 means no
 /// challenge; 129 is one byte over the limit and returns `invalidInput`.
 const List<int> attestationChallengeLengths = [0, 32, 128, 129];
@@ -111,6 +131,9 @@ class KeysController extends ExplorerController {
         case KeyPreset.rsaWithDecryption:
           signatureType = SignatureType.rsa;
           enableDecryption = true;
+        case KeyPreset.postQuantum:
+          // Where the device can't create it, this demonstrates notSupported.
+          signatureType = SignatureType.mlDsa65;
         case KeyPreset.silentDeviceKey:
           signatureType = ec ? SignatureType.ecdsa : SignatureType.rsa;
           requireAuthentication = false;
@@ -191,6 +214,9 @@ enum KeyPreset {
 
   /// RSA key that signs and decrypts (OAEP).
   rsaWithDecryption('RSA + decryption'),
+
+  /// ML-DSA-65 signing key (Android 17+, iOS 26+, macOS 26+).
+  postQuantum('Post-quantum (ML-DSA-65)'),
 
   /// Non-interactive device key (`requireAuthentication: false`).
   silentDeviceKey('Silent device key'),

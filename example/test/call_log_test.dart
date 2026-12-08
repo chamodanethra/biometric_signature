@@ -75,6 +75,19 @@ Future<KeyCreationResult> reproduce() {
         resultType: 'SignatureResult',
         args: [('payload', BytesArg(Uint8List(0)))],
       );
+      expect(
+        renderDartSnippet(
+          method: 'isSignatureTypeSupported',
+          resultType: 'bool',
+          args: const [
+            ('type', EnumArg('SignatureType', SignatureType.mlDsa65))
+          ],
+          positional: const {'type'},
+        ),
+        contains('  return BiometricSignature().isSignatureTypeSupported(\n'
+            '    SignatureType.mlDsa65,\n'
+            '  );\n'),
+      );
       expect(empty, startsWith("import 'dart:typed_data';\n"));
       expect(empty, contains('payload: Uint8List(0),'));
       expect(empty, isNot(contains('dart:convert')));

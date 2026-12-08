@@ -39,6 +39,7 @@ void main() {
       'caiman/sdk36/SB_EC_RKP': TrustTier.strongBox,
       'caiman/sdk36/TEE_EC_RKP': TrustTier.tee,
       'frankel/sdk37/TEE_EC_2026': TrustTier.tee,
+      'tokay/sdk37/TEE_MLDSA_RKP': TrustTier.tee,
       'tegu/sdk36/SB_EC_2026_ROOT': TrustTier.strongBox,
     };
     for (final entry in expectedTier.entries) {
@@ -206,13 +207,24 @@ void main() {
       expect(r.passed, isTrue, reason: r.failures.join('\n'));
     });
 
-    test('ML-DSA key fails cleanly', () {
+    test('an attested ML-DSA key is not accepted for another ML-DSA key', () {
       final m = AttestationFixture('tokay/sdk37/TEE_MLDSA_RKP');
-      final r = verifyFixture(m);
+      final attested =
+          AttestationVerifier(trustedRootSpkiSha256: null, now: () => m.validAt)
+              .verify(
+        chain: m.chain,
+        expectedChallenge: m.challenge,
+        expectedPublicKey: m.leafPublicKey,
+      );
+      expect(attested.check(AttestationCheckIds.publicKey)!.detail,
+          contains('ML-DSA-65'));
+      expect(attested.keyDescription!.hardwareEnforced.mlDsaVariant, 1);
+
+      final other = SoftwareMlDsaKeyPair.fromSeed(
+          MlDsaParameterSet.mlDsa65, Uint8List(32));
+      final r = verifyFixture(m, publicKey: other.publicKey.base64);
       expect(status(r, AttestationCheckIds.chainLinks), CheckStatus.pass);
       expect(status(r, AttestationCheckIds.publicKey), CheckStatus.fail);
-      expect(r.check(AttestationCheckIds.publicKey)!.detail,
-          contains('ML-DSA-65'));
       expect(r.passed, isFalse);
     });
 

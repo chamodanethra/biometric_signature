@@ -8,7 +8,8 @@ import '../widgets/app_scaffold.dart';
 import '../widgets/labels.dart';
 
 /// The server's attestation report for a key — after registration (with
-/// the one-time recovery code), after a rejection, or from the records.
+/// the one-time recovery code), after a key upgrade, after a rejection, or
+/// from the records.
 class AttestationReportScreen extends StatelessWidget {
   /// Creates the screen.
   const AttestationReportScreen({
@@ -30,21 +31,25 @@ class AttestationReportScreen extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final reg = registration;
+    final code = reg?.recoveryCode;
     return AppScaffold(
       title: reg == null
           ? 'Attestation report'
-          : reg.isRecovery
-              ? 'Device re-bound'
-              : 'Account created',
+          : reg.isUpgrade
+              ? 'Key upgraded'
+              : reg.isRecovery
+                  ? 'Device re-bound'
+                  : 'Account created',
       body: PageList(children: [
         if (reg != null) _RegisteredCard(registration: reg),
-        if (reg != null) _RecoveryCodeCard(code: reg.recoveryCode),
+        if (code != null) _RecoveryCodeCard(code: code),
         if (reg != null)
           FilledButton(
             key: const Key('report-done'),
             onPressed: () =>
                 Navigator.of(context).popUntil((route) => route.isFirst),
-            child: const Text('I saved the code — continue'),
+            child:
+                Text(code == null ? 'Continue' : 'I saved the code — continue'),
           ),
         if (rejected)
           const CapabilityBanner(
@@ -74,7 +79,7 @@ class _RegisteredCard extends StatelessWidget {
   Widget build(BuildContext context) {
     final a = registration.account;
     return SectionCard(
-      title: registration.isRecovery
+      title: registration.isRecovery || registration.isUpgrade
           ? 'New key bound to ${a.username}'
           : 'Welcome, ${a.username}',
       subtitle: 'What the server stored',

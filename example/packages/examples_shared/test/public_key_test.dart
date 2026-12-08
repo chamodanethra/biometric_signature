@@ -83,6 +83,93 @@ void main() {
         throwsFormatException);
   });
 
+  group('ML-DSA keys', () {
+    final seed = Uint8List.fromList(List<int>.generate(32, (i) => i));
+
+    test('parse with their parameter set, from every plugin format', () {
+      for (final (set, spkiLength) in [
+        (MlDsaParameterSet.mlDsa65, 1974),
+        (MlDsaParameterSet.mlDsa87, 2614),
+      ]) {
+        final pair = SoftwareMlDsaKeyPair.fromSeed(set, seed);
+        expect(pair.spki, hasLength(spkiLength));
+        for (final encoded in [
+          base64.encode(pair.spki),
+          spkiToPem(pair.spki),
+          toHex(pair.spki),
+        ]) {
+          final key = ParsedPublicKey.parse(encoded);
+          expect(key, isA<MlDsaPublicKeyInfo>());
+          key as MlDsaPublicKeyInfo;
+          expect(key.parameterSet, set);
+          expect(key.rawKey, hasLength(set.publicKeyLength));
+          expect(key.algorithm, set.label);
+          expect(key.keySizeBits, set.publicKeyLength * 8);
+          expect(key.description, set.label);
+          expect(key.sameKeyAs(pair.publicKey), isTrue);
+        }
+      }
+    });
+
+    test('the SPKI is the OID without parameters, then the raw key', () {
+      final pair =
+          SoftwareMlDsaKeyPair.fromSeed(MlDsaParameterSet.mlDsa65, seed);
+      // SEQUENCE { SEQUENCE { OID 2.16.840.1.101.3.4.3.18 }, BIT STRING }
+      expect(
+        toHex(pair.spki.sublist(0, 22)),
+        '308207b2' '300b' '0609608648016503040312' '038207a1' '00',
+      );
+      expect(pair.spki.sublist(22), pair.publicKey.rawKey);
+      expect(
+        MlDsaPublicKeyInfo.fromRawKey(
+                MlDsaParameterSet.mlDsa65, pair.publicKey.rawKey)
+            .spki,
+        pair.spki,
+      );
+    });
+
+    test('different keys and parameter sets are not the same key', () {
+      final a = SoftwareMlDsaKeyPair.fromSeed(MlDsaParameterSet.mlDsa65, seed);
+      final b = SoftwareMlDsaKeyPair.fromSeed(
+          MlDsaParameterSet.mlDsa65, Uint8List(32));
+      final c = SoftwareMlDsaKeyPair.fromSeed(MlDsaParameterSet.mlDsa87, seed);
+      expect(a.publicKey.sameKeyAs(b.publicKey), isFalse);
+      expect(a.publicKey.sameKeyAs(c.publicKey), isFalse);
+      expect(a.publicKey.sameKeyAs(ParsedPublicKey.fromSpki(spki('p256'))),
+          isFalse);
+      expect(a.publicKey.fingerprint, isNot(b.publicKey.fingerprint));
+    });
+
+    test('a wrong key length or algorithm parameters is malformed', () {
+      Uint8List spkiWith(List<Uint8List> algorithm, int keyLength) =>
+          DerEncoder.sequence([
+            DerEncoder.sequence(algorithm),
+            DerEncoder.bitString(Uint8List(keyLength)),
+          ]);
+      final oid65 = DerEncoder.oid(KeyOids.mlDsa65);
+      expect(ParsedPublicKey.fromSpki(spkiWith([oid65], 1952)),
+          isA<MlDsaPublicKeyInfo>());
+      expect(() => ParsedPublicKey.fromSpki(spkiWith([oid65], 1951)),
+          throwsFormatException);
+      // An ML-DSA-87 key under the ML-DSA-65 OID.
+      expect(() => ParsedPublicKey.fromSpki(spkiWith([oid65], 2592)),
+          throwsFormatException);
+      expect(
+          () => ParsedPublicKey.fromSpki(
+              spkiWith([oid65, DerEncoder.nullValue()], 1952)),
+          throwsFormatException);
+    });
+
+    test('ML-DSA-44 is not supported', () {
+      final key = ParsedPublicKey.fromSpki(DerEncoder.sequence([
+        DerEncoder.sequence([DerEncoder.oid('2.16.840.1.101.3.4.3.17')]),
+        DerEncoder.bitString(Uint8List(1312)),
+      ]));
+      expect(key, isA<UnsupportedPublicKey>());
+      expect(key.algorithm, 'ML-DSA-44');
+    });
+  });
+
   test('unknown algorithms become UnsupportedPublicKey', () {
     final ed25519 = DerEncoder.sequence([
       DerEncoder.sequence([DerEncoder.oid('1.3.101.112')]),

@@ -149,7 +149,34 @@ void main() {
         issuer: rootName,
         subjectPublicKeySpki: SoftwareEcKeyPair.generate().spki,
         signer: CertificateSigner.ec(rootKey),
-        signatureAlgorithmOverride: '2.16.840.1.101.3.4.3.18', // ML-DSA-65
+        signatureAlgorithmOverride: '1.3.101.112', // Ed25519
+      );
+      final r = ChainValidator(
+        trustedRootSpkiSha256: {toHex(rootKey.publicKey.spkiSha256)},
+      ).validate([leaf, root]);
+      final links = check(r, AttestationCheckIds.chainLinks);
+      expect(links.status, CheckStatus.fail);
+      expect(links.detail, contains('Ed25519'));
+    });
+
+    test('a link signature that does not match the issuer key fails cleanly',
+        () {
+      final rootKey = SoftwareEcKeyPair.generate();
+      const rootName = [DnAttribute('2.5.4.3', 'Root')];
+      final root = buildCertificate(
+        subject: rootName,
+        issuer: rootName,
+        subjectPublicKeySpki: rootKey.spki,
+        signer: CertificateSigner.ec(rootKey),
+        isCa: true,
+      );
+      // Claims ML-DSA-65, but the issuer holds (and signed with) an EC key.
+      final leaf = buildCertificate(
+        subject: const [DnAttribute('2.5.4.3', 'Leaf')],
+        issuer: rootName,
+        subjectPublicKeySpki: SoftwareEcKeyPair.generate().spki,
+        signer: CertificateSigner.ec(rootKey),
+        signatureAlgorithmOverride: KeyOids.mlDsa65,
       );
       final r = ChainValidator(
         trustedRootSpkiSha256: {toHex(rootKey.publicKey.spkiSha256)},

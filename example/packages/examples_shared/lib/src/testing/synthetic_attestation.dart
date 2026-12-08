@@ -3,6 +3,7 @@ import 'dart:typed_data';
 
 import '../attestation/key_description.dart';
 import '../attestation/x509.dart';
+import '../crypto/ml_dsa.dart';
 import '../crypto/public_key.dart';
 import '../crypto/software_keys.dart';
 import '../encoding/bytes.dart';
@@ -201,21 +202,39 @@ class SyntheticAttestation {
 
   static List<Uint8List> _hardwareList(
       ParsedPublicKey key, SyntheticKeyProperties p) {
-    final isEc = key is EcPublicKeyInfo;
+    // KeyMint's numbering. Algorithm: RSA 1, EC 3, ML-DSA 4. Digest: NONE 0,
+    // SHA-256 4, SHA-384 5. EcCurve: P-256 1, P-384 2. MlDsaVariant:
+    // ML-DSA-65 1, ML-DSA-87 2. An ML-DSA key has no key size, digest of its
+    // own or padding, as in a real device's attestation.
+    final (algorithm, digest) = switch (key) {
+      RsaPublicKeyInfo() => (1, 4),
+      EcPublicKeyInfo(curve: EcCurve.p384) => (3, 5),
+      EcPublicKeyInfo() => (3, 4),
+      MlDsaPublicKeyInfo() => (4, 0),
+      UnsupportedPublicKey() => throw ArgumentError.value(
+          key.description, 'attestedSpki', 'cannot be attested'),
+    };
     return [
       authorizationEntry(
           KeyMintTag.purpose, DerEncoder.setOf([DerEncoder.integerInt(2)])),
       authorizationEntry(
-          KeyMintTag.algorithm, DerEncoder.integerInt(isEc ? 3 : 1)),
+          KeyMintTag.algorithm, DerEncoder.integerInt(algorithm)),
+      if (key is! MlDsaPublicKeyInfo)
+        authorizationEntry(
+            KeyMintTag.keySize, DerEncoder.integerInt(key.keySizeBits)),
       authorizationEntry(
-          KeyMintTag.keySize, DerEncoder.integerInt(key.keySizeBits)),
-      authorizationEntry(
-          KeyMintTag.digest, DerEncoder.setOf([DerEncoder.integerInt(4)])),
-      if (!isEc)
+          KeyMintTag.digest, DerEncoder.setOf([DerEncoder.integerInt(digest)])),
+      if (key is RsaPublicKeyInfo)
         authorizationEntry(
             KeyMintTag.padding, DerEncoder.setOf([DerEncoder.integerInt(5)])),
-      if (isEc)
-        authorizationEntry(KeyMintTag.ecCurve, DerEncoder.integerInt(1)),
+      if (key is EcPublicKeyInfo)
+        authorizationEntry(KeyMintTag.ecCurve,
+            DerEncoder.integerInt(key.curve == EcCurve.p384 ? 2 : 1)),
+      if (key is MlDsaPublicKeyInfo)
+        authorizationEntry(
+            KeyMintTag.mlDsaVariant,
+            DerEncoder.integerInt(
+                key.parameterSet == MlDsaParameterSet.mlDsa65 ? 1 : 2)),
       if (key is RsaPublicKeyInfo)
         authorizationEntry(
             KeyMintTag.rsaPublicExponent, DerEncoder.integer(key.exponent)),

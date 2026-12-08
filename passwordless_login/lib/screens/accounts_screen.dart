@@ -177,7 +177,22 @@ class _AccountsScreenState extends State<AccountsScreen> {
               result: _preflight,
               onOpen: () => _push(const PreflightScreen()),
             ),
-            if (pending != null)
+            if (pending != null && pending.kind == UploadKind.rotation)
+              CapabilityBanner(
+                kind: StatusKind.warning,
+                icon: Icons.cloud_upload_outlined,
+                title: 'A key upgrade got no answer',
+                message: 'The new key ${pending.alias} for '
+                    '"${pending.username}" was sent to the server, but no '
+                    'answer came back. Both keys are kept until the server '
+                    'says which one it accepts.',
+                action: FilledButton(
+                  key: const Key('retry-upload'),
+                  onPressed: _uploading ? null : _retryUpload,
+                  child: const Text('Check with the server'),
+                ),
+              )
+            else if (pending != null)
               CapabilityBanner(
                 kind: StatusKind.warning,
                 icon: Icons.cloud_upload_outlined,

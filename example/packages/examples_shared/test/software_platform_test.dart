@@ -20,6 +20,26 @@ void main() {
     return fake;
   }
 
+  /// What a key of each type reports about itself.
+  const reported = <SignatureType, (String, int)>{
+    SignatureType.rsa: ('RSA', 2048),
+    SignatureType.ecdsa: ('EC', 256),
+    SignatureType.rsa3072: ('RSA', 3072),
+    SignatureType.ecdsaP384: ('EC', 384),
+    SignatureType.mlDsa65: ('ML-DSA-65', 15616),
+    SignatureType.mlDsa87: ('ML-DSA-87', 20736),
+  };
+
+  /// The types each platform creates as asked, as the plugin does.
+  bool creates(DevicePlatform platform, SignatureType type) =>
+      switch (platform) {
+        DevicePlatform.android => true,
+        DevicePlatform.ios ||
+        DevicePlatform.macos =>
+          type != SignatureType.ecdsaP384,
+        _ => type == SignatureType.rsa,
+      };
+
   group('sign → verify', () {
     for (final platform in [
       DevicePlatform.android,
@@ -30,21 +50,39 @@ void main() {
       for (final type in SignatureType.values) {
         test('${platform.label} ${type.name}', () async {
           install(platform);
+          expect(await api.isSignatureTypeSupported(type),
+              creates(platform, type));
+
           final created = await api.createKeys(
             keyAlias: 'k',
             config: CreateKeysConfig(signatureType: type),
             keyFormat: KeyFormat.pem,
           );
+          // Windows creates an RSA-2048 key for ecdsa, as it always has.
+          final promoted =
+              platform == DevicePlatform.windows && type == SignatureType.ecdsa;
+          if (!creates(platform, type) && !promoted) {
+            expect(created.code, BiometricError.notSupported);
+            expect(created.publicKey, isNull);
+            expect(await api.listKeyAliases(), isEmpty);
+            return;
+          }
           expect(created.code, BiometricError.success);
-          final expectRsa =
-              platform == DevicePlatform.windows || type == SignatureType.rsa;
-          expect(created.algorithm, expectRsa ? 'RSA' : 'EC');
+          final (algorithm, keySize) =
+              reported[promoted ? SignatureType.rsa : type]!;
+          expect(created.algorithm, algorithm);
+          expect(created.keySize, keySize);
           expect(created.publicKey, startsWith('-----BEGIN PUBLIC KEY-----'));
+          final info = await api.getKeyInfo(keyAlias: 'k');
+          expect(info.algorithm, algorithm);
+          expect(info.keySize, keySize);
 
           final bytes = utf8.encode('canonical payload');
           final sig =
               await api.createSignatureFromBytes(payload: bytes, keyAlias: 'k');
           expect(sig.code, BiometricError.success);
+          expect(sig.algorithm, algorithm);
+          expect(sig.keySize, keySize);
           expect(
             verifySignature(
               publicKey: created.publicKey!,
@@ -69,6 +107,137 @@ void main() {
         });
       }
     }
+
+    test('P-384 keys sign with SHA-384, RSA-3072 keys with SHA-256', () async {
+      install(DevicePlatform.android);
+      final message = utf8.encode('digest check');
+      Future<VerifyOutcome> signed(
+          SignatureType type, SignatureAlgorithm algorithm) async {
+        await api.createKeys(config: CreateKeysConfig(signatureType: type));
+        final sig = await api.createSignatureFromBytes(
+            payload: Uint8List.fromList(message));
+        return verifySignature(
+          publicKey: sig.publicKey!,
+          message: message,
+          signature: sig.signatureBytes!,
+          algorithm: algorithm,
+        );
+      }
+
+      expect(
+          (await signed(
+                  SignatureType.ecdsaP384, SignatureAlgorithm.ecdsaSha384))
+              .isValid,
+          isTrue);
+      expect(
+          (await signed(
+                  SignatureType.ecdsaP384, SignatureAlgorithm.ecdsaSha256))
+              .isValid,
+          isFalse);
+      expect(
+          (await signed(
+                  SignatureType.rsa3072, SignatureAlgorithm.rsaPkcs1Sha256))
+              .isValid,
+          isTrue);
+      expect(
+          (await signed(
+                  SignatureType.rsa3072, SignatureAlgorithm.rsaPkcs1Sha384))
+              .isValid,
+          isFalse);
+    });
+
+    test('ML-DSA signatures are randomized and have the standard sizes',
+        () async {
+      install(DevicePlatform.ios);
+      final message = Uint8List.fromList(utf8.encode('same message'));
+      for (final (type, length) in [
+        (SignatureType.mlDsa65, 3309),
+        (SignatureType.mlDsa87, 4627),
+      ]) {
+        await api.createKeys(config: CreateKeysConfig(signatureType: type));
+        final first = await api.createSignatureFromBytes(payload: message);
+        final second = await api.createSignatureFromBytes(payload: message);
+        expect(first.signatureBytes, hasLength(length));
+        expect(first.signatureBytes, isNot(second.signatureBytes));
+      }
+    });
+  });
+
+  group('signature type support', () {
+    test('a device without ML-DSA reports and rejects it', () async {
+      for (final platform in [DevicePlatform.android, DevicePlatform.ios]) {
+        install(platform).mlDsaSupported = false;
+        for (final type in [SignatureType.mlDsa65, SignatureType.mlDsa87]) {
+          expect(await api.isSignatureTypeSupported(type), isFalse);
+          expect(
+              (await api.createKeys(
+                      config: CreateKeysConfig(signatureType: type)))
+                  .code,
+              BiometricError.notSupported);
+        }
+        expect(await api.isSignatureTypeSupported(SignatureType.ecdsa), isTrue);
+      }
+    });
+
+    test('an unsupported type leaves the existing key alone', () async {
+      install(DevicePlatform.ios);
+      final existing = await api.createKeys(
+          config: CreateKeysConfig(signatureType: SignatureType.ecdsa));
+      final rejected = await api.createKeys(
+          config: CreateKeysConfig(signatureType: SignatureType.ecdsaP384));
+      expect(rejected.code, BiometricError.notSupported);
+      expect((await api.getKeyInfo()).publicKey, existing.publicKey);
+
+      install(DevicePlatform.windows);
+      final hello = await api.createKeys();
+      for (final type in [
+        SignatureType.rsa3072,
+        SignatureType.ecdsaP384,
+        SignatureType.mlDsa65,
+        SignatureType.mlDsa87,
+      ]) {
+        expect(
+            (await api.createKeys(
+                    config: CreateKeysConfig(signatureType: type)))
+                .code,
+            BiometricError.notSupported);
+      }
+      expect((await api.getKeyInfo()).publicKey, hello.publicKey);
+    });
+
+    test('enableDecryption is rejected for types that only sign', () async {
+      for (final platform in [DevicePlatform.android, DevicePlatform.macos]) {
+        install(platform);
+        final existing = await api.createKeys(
+            config: CreateKeysConfig(signatureType: SignatureType.ecdsa));
+        for (final type in [
+          SignatureType.ecdsaP384,
+          SignatureType.mlDsa65,
+          SignatureType.mlDsa87,
+        ]) {
+          final rejected = await api.createKeys(
+            config:
+                CreateKeysConfig(signatureType: type, enableDecryption: true),
+          );
+          expect(rejected.code, BiometricError.invalidInput,
+              reason: '${platform.label} ${type.name}');
+        }
+        expect((await api.getKeyInfo()).publicKey, existing.publicKey);
+      }
+    });
+
+    test('an ML-DSA key cannot decrypt', () async {
+      for (final platform in [DevicePlatform.android, DevicePlatform.ios]) {
+        install(platform);
+        await api.createKeys(
+            config: CreateKeysConfig(signatureType: SignatureType.mlDsa65));
+        final result = await api.decrypt(
+          payload: base64.encode(List<int>.filled(128, 1)),
+          payloadFormat: PayloadFormat.base64,
+        );
+        expect(result.code, BiometricError.notSupported);
+      }
+    });
   });
 
   group('encrypt with EncryptionTarget → fake decrypt', () {
@@ -133,6 +302,32 @@ void main() {
             signatureType: SignatureType.rsa, enableDecryption: true),
         expectedScheme: RsaOaepScheme,
       );
+    });
+
+    test('RSA-3072 keys decrypt OAEP like RSA-2048 ones', () async {
+      await roundTrip(
+        DevicePlatform.android,
+        CreateKeysConfig(
+            signatureType: SignatureType.rsa3072, enableDecryption: true),
+        expectedScheme: RsaOaepScheme,
+      );
+      await roundTrip(
+        DevicePlatform.ios,
+        CreateKeysConfig(signatureType: SignatureType.rsa3072),
+        expectedScheme: RsaOaepScheme,
+      );
+    });
+
+    test('nothing can be encrypted to an ML-DSA key', () async {
+      install(DevicePlatform.ios);
+      final created = await api.createKeys(
+          config: CreateKeysConfig(signatureType: SignatureType.mlDsa65));
+      final scheme = EncryptionTarget.resolve(
+        platform: DevicePlatform.ios,
+        algorithm: created.algorithm,
+        publicKey: created.publicKey,
+      );
+      expect(scheme, isA<UnsupportedScheme>());
     });
 
     test('Apple EC (ECIES, Apple KDF)', () async {
@@ -449,6 +644,34 @@ void main() {
           chain);
     });
 
+    test('Android: P-384 and ML-DSA keys attest their own algorithm', () async {
+      install(DevicePlatform.android);
+      final challenge = secureRandomBytes(16);
+      for (final (type, algorithm, curve, variant) in [
+        (SignatureType.ecdsaP384, 3, 2, null),
+        (SignatureType.mlDsa65, 4, null, 1),
+        (SignatureType.mlDsa87, 4, null, 2),
+      ]) {
+        final created = await api.createKeys(
+          config: CreateKeysConfig(
+              signatureType: type, attestationChallenge: challenge),
+        );
+        final report = AttestationVerifier(
+          trustedRootSpkiSha256: {fake.syntheticRootSpkiSha256},
+        ).verify(
+          chain: created.attestationCertificateChain!,
+          expectedChallenge: challenge,
+          expectedPublicKey: created.publicKey!,
+        );
+        expect(report.passed, isTrue,
+            reason: '${type.name}: ${report.failures.join('; ')}');
+        final hardware = report.keyDescription!.hardwareEnforced;
+        expect(hardware.algorithm, algorithm, reason: type.name);
+        expect(hardware.ecCurve, curve, reason: type.name);
+        expect(hardware.mlDsaVariant, variant, reason: type.name);
+      }
+    });
+
     test('Android: silent keys attest noAuthRequired', () async {
       install(DevicePlatform.android);
       final challenge = secureRandomBytes(16);
@@ -612,6 +835,12 @@ void main() {
             KeySecurityLevel.secureEnclave,
         (DevicePlatform.macos, SignatureType.rsa): KeySecurityLevel.software,
         (DevicePlatform.windows, SignatureType.rsa): null,
+        (DevicePlatform.android, SignatureType.mlDsa65):
+            KeySecurityLevel.trustedEnvironment,
+        (DevicePlatform.ios, SignatureType.mlDsa87):
+            KeySecurityLevel.secureEnclave,
+        (DevicePlatform.macos, SignatureType.rsa3072):
+            KeySecurityLevel.software,
       };
       for (final MapEntry(key: (platform, type), value: level)
           in expected.entries) {
@@ -633,6 +862,27 @@ void main() {
       await api.createKeys();
       expect(
           (await api.getKeyInfo()).securityLevel, KeySecurityLevel.strongBox);
+    });
+
+    test('only RSA-2048 and P-256 keys are ever in StrongBox', () async {
+      fake = SoftwareBiometricPlatform(
+        androidSecurityLevel: KeySecurityLevel.strongBox,
+      );
+      BiometricSignaturePlatform.instance = fake;
+      final levels = <SignatureType, KeySecurityLevel?>{};
+      for (final type in SignatureType.values) {
+        levels[type] = (await api.createKeys(
+                config: CreateKeysConfig(signatureType: type)))
+            .securityLevel;
+      }
+      expect(levels, {
+        SignatureType.rsa: KeySecurityLevel.strongBox,
+        SignatureType.ecdsa: KeySecurityLevel.strongBox,
+        SignatureType.rsa3072: KeySecurityLevel.trustedEnvironment,
+        SignatureType.ecdsaP384: KeySecurityLevel.trustedEnvironment,
+        SignatureType.mlDsa65: KeySecurityLevel.trustedEnvironment,
+        SignatureType.mlDsa87: KeySecurityLevel.trustedEnvironment,
+      });
     });
 
     test('a passcode key on iOS is never invalidated by enrollment', () async {

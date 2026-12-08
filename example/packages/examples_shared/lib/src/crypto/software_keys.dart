@@ -6,6 +6,7 @@ import 'package:pointycastle/ecc/api.dart' show ECPoint;
 import '../encoding/bytes.dart';
 import '../encoding/der.dart';
 import 'hash.dart';
+import 'ml_dsa.dart';
 import 'public_key.dart';
 import 'signature_verifier.dart';
 
@@ -93,6 +94,52 @@ BigInt randomScalar(EcCurve curve, {SecureRandom? random}) {
   final bytes = random?.nextBytes(curve.fieldBytes + 8) ??
       secureRandomBytes(curve.fieldBytes + 8);
   return (bytesToBigInt(bytes) % (n - BigInt.one)) + BigInt.one;
+}
+
+/// A software ML-DSA key pair. Used by the fake platform and tests, like
+/// the other software keys.
+class SoftwareMlDsaKeyPair {
+  /// Derives the key pair from a 32-byte [seed] (FIPS 204 ξ), the same seed
+  /// form CryptoKit and OpenSSL use.
+  SoftwareMlDsaKeyPair.fromSeed(this.parameterSet, Uint8List seed)
+      : _keys = MlDsa.keyGen(parameterSet, seed);
+
+  /// Generates a fresh key pair.
+  factory SoftwareMlDsaKeyPair.generate({
+    MlDsaParameterSet parameterSet = MlDsaParameterSet.mlDsa65,
+    SecureRandom? random,
+  }) =>
+      SoftwareMlDsaKeyPair.fromSeed(
+          parameterSet, random?.nextBytes(32) ?? secureRandomBytes(32));
+
+  /// ML-DSA-65 or ML-DSA-87.
+  final MlDsaParameterSet parameterSet;
+
+  final MlDsaKeyPair _keys;
+
+  /// The public key.
+  late final MlDsaPublicKeyInfo publicKey =
+      MlDsaPublicKeyInfo.fromRawKey(parameterSet, _keys.publicKey);
+
+  /// SubjectPublicKeyInfo DER of the public key.
+  Uint8List get spki => publicKey.spki;
+
+  /// Signs [message] with the pure variant and an empty context string, as
+  /// the platforms do. Like theirs, the signature is randomized ("hedged")
+  /// unless [deterministic] is set.
+  Uint8List sign(
+    List<int> message, {
+    bool deterministic = false,
+    SecureRandom? random,
+  }) =>
+      MlDsa.sign(
+        parameterSet,
+        _keys.secretKey,
+        Uint8List.fromList(message),
+        randomness: deterministic
+            ? null
+            : random?.nextBytes(32) ?? secureRandomBytes(32),
+      );
 }
 
 /// A software RSA key pair (CRT form).

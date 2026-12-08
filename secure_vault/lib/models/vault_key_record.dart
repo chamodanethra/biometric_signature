@@ -3,6 +3,10 @@ import 'package:examples_shared/crypto.dart';
 import 'sealed_item.dart';
 
 /// The two vault key types offered at setup.
+///
+/// Both can decrypt, which a vault key has to. The plugin's P-384 and ML-DSA
+/// types only sign (`createKeys` rejects `enableDecryption` for them), so
+/// they are not offered here.
 enum VaultKeyChoice {
   /// `SignatureType.ecdsa`: Android hybrid ECIES, Apple Secure Enclave ECIES.
   ec('EC (ECIES)'),

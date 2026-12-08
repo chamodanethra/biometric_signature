@@ -35,7 +35,8 @@ abstract final class ApiRoutes {
   /// Like [registerFinish], plus the recovery code; supersedes old keys.
   static const String recoveryFinish = '/recovery/finish';
 
-  /// `{userId, deviceKeyId}` → the server's record of a device key.
+  /// `{userId, deviceKeyId}` → the server's record of a device key, and the
+  /// algorithm policy (`allowedAlgorithms`, `minimumRsaBits`).
   static const String deviceStatus = '/devices/status';
 
   /// `{userId, deviceKeyId}` → nonce for a signed unbind request.
@@ -43,6 +44,17 @@ abstract final class ApiRoutes {
 
   /// `{userId, deviceKeyId, challengeId, signature}` → key unbound.
   static const String unbindFinish = '/devices/unbind/finish';
+
+  /// `{userId, deviceKeyId, platform}` → nonce for replacing the key with a
+  /// new one ("upgrade key algorithm"). It is also the new key's
+  /// attestation challenge.
+  static const String rotateBegin = '/devices/rotate/begin';
+
+  /// `{userId, deviceKeyId, challengeId, signature, newKeySignature,
+  /// publicKey, attestationChain, …}` → the new key is registered and the
+  /// old one superseded. Both keys sign the same payload, which names the
+  /// new key.
+  static const String rotateFinish = '/devices/rotate/finish';
 
   /// `{token}` → session revoked.
   static const String logout = '/logout';
@@ -76,6 +88,10 @@ abstract final class Purposes {
 
   /// Nonce for the signed "unbind this device" request.
   static const String unbind = 'unbind';
+
+  /// Nonce for the signed "replace this key with a new one" request, and
+  /// attestation challenge for the new key.
+  static const String rotate = 'rotate';
 }
 
 /// The exact bytes a device signs to answer a nonce.
@@ -84,12 +100,19 @@ abstract final class Purposes {
 /// `{challengeId, nonce, purpose, rp, userId}`. The server rebuilds these
 /// bytes from its **own** stored challenge; it never re-serializes JSON the
 /// client sent back.
+///
+/// A `rotate` request adds `deviceKeyId` (the key being replaced) and
+/// `newKeyFingerprint` (SHA-256 of the new key's SPKI, hex), so the old
+/// key's signature authorises exactly that new key. Without them the bytes
+/// are the same as before these fields existed.
 Uint8List signedChallengePayload({
   required String purpose,
   required String rp,
   required String userId,
   required String challengeId,
   required String nonceBase64,
+  String? deviceKeyId,
+  String? newKeyFingerprint,
 }) =>
     canonicalJsonBytes(signedChallengeFields(
       purpose: purpose,
@@ -97,6 +120,8 @@ Uint8List signedChallengePayload({
       userId: userId,
       challengeId: challengeId,
       nonceBase64: nonceBase64,
+      deviceKeyId: deviceKeyId,
+      newKeyFingerprint: newKeyFingerprint,
     ));
 
 /// The fields of [signedChallengePayload], for display.
@@ -106,6 +131,8 @@ Map<String, Object?> signedChallengeFields({
   required String userId,
   required String challengeId,
   required String nonceBase64,
+  String? deviceKeyId,
+  String? newKeyFingerprint,
 }) =>
     {
       'purpose': purpose,
@@ -113,6 +140,8 @@ Map<String, Object?> signedChallengeFields({
       'userId': userId,
       'challengeId': challengeId,
       'nonce': nonceBase64,
+      if (deviceKeyId != null) 'deviceKeyId': deviceKeyId,
+      if (newKeyFingerprint != null) 'newKeyFingerprint': newKeyFingerprint,
     };
 
 /// Lifecycle of a device key on the server.
@@ -120,7 +149,8 @@ enum DeviceKeyStatus {
   /// Accepted for login.
   active,
 
-  /// Replaced by a key registered with the recovery code.
+  /// Replaced by a newer key: one registered with the recovery code, or
+  /// one this key itself authorised (a key upgrade).
   superseded,
 
   /// Removed by a signed unbind request.
@@ -262,8 +292,9 @@ class DeviceKeyRecord {
   /// SPKI DER, base64 (the plugin's `publicKey`).
   final String publicKey;
 
-  /// Signature algorithm derived from the key type at registration
-  /// (ECDSA P-256 SHA-256, or RSA PKCS#1 v1.5 SHA-256 on Windows).
+  /// Signature algorithm derived from the key type at registration: the
+  /// one the plugin signs with (`SignatureAlgorithm.defaultFor`), e.g. ECDSA
+  /// with SHA-256 for P-256, RSA PKCS#1 v1.5 with SHA-256, or ML-DSA-65.
   final SignatureAlgorithm algorithm;
 
   /// The platform the client **declared**. Only the attestation (Android)
@@ -448,7 +479,8 @@ abstract final class ServerErrors {
   /// The attestation chain failed verification.
   static const String attestationFailed = 'attestation_failed';
 
-  /// The public key is malformed or of an unsupported type.
+  /// The public key is malformed, of an unsupported type, or not accepted
+  /// by the algorithm policy.
   static const String badKey = 'unsupported_key';
 
   /// This public key is already registered.
@@ -456,6 +488,14 @@ abstract final class ServerErrors {
 
   /// The device key is unknown, not the user's, superseded or unbound.
   static const String deviceInactive = 'device_inactive';
+
+  /// The device key is active, but the algorithm policy no longer accepts
+  /// its algorithm (or RSA size) for sign-in. The device has to upgrade its
+  /// key (`/devices/rotate/*`); the old key can still authorise that.
+  static const String upgradeRequired = 'key_upgrade_required';
+
+  /// The new key of a rotation is weaker than the key it would replace.
+  static const String downgrade = 'key_downgrade';
 
   /// The signature does not verify.
   static const String badSignature = 'bad_signature';

@@ -38,10 +38,28 @@ sequenceDiagram
     Server-->>App: session
 ```
 
-Two further flows use the same building blocks:
+Three further flows use the same building blocks:
 
 - **Recovery (re-bind).** `/recovery/begin` and `/recovery/finish` take the one-time recovery code. The server verifies a fresh attestation for a replacement key, marks the old key `superseded`, and issues a new code.
 - **Removal.** `/devices/unbind/begin` and `/devices/unbind/finish` accept a signed request with purpose `unbind`, after which the key stops working.
+- **Key upgrade (rotation).** `/devices/rotate/begin` and `/devices/rotate/finish` replace an account's key with one of another signature type, without the recovery code. See [Algorithm policy and key upgrades](#algorithm-policy-and-key-upgrades).
+
+## Algorithm policy and key upgrades
+
+The server doesn't hard-code which keys it accepts. Its policy (`lib/server/policy.dart`, editable under *Policy* in the server console) has a set of accepted signature algorithms and a minimum RSA size. The algorithm is always derived from the registered public key (`SignatureAlgorithm.defaultFor`), never from the request: RSA PKCS#1 v1.5 with SHA-256, ECDSA with SHA-256 (P-256) or SHA-384 (P-384), ML-DSA-65 and ML-DSA-87. All five are accepted by default.
+
+Switching an algorithm off (or raising the minimum RSA size) does two things: new keys of that kind are rejected with `unsupported_key`, and a device that still uses one is refused at sign-in with `key_upgrade_required`, which the app shows as "Upgrade your key" instead of a failed sign-in. The retired key can no longer sign in, but it can still authorize its own replacement or remove itself.
+
+*Upgrade key algorithm* on an account's detail screen replaces the key:
+
+1. The app lists the types that `isSignatureTypeSupported` reports for this device, that the policy accepts, and that are not weaker than the current key.
+2. `/devices/rotate/begin` issues a single-use nonce bound to the user and the key being replaced. On Android it is also the attestation challenge of the new key.
+3. The app creates the new key under a **fresh alias**, so the current key keeps working until the end.
+4. Both keys sign the same canonical payload: the usual challenge fields plus `deviceKeyId` (the old key) and `newKeyFingerprint`. The old key's signature authorizes exactly this new key; the new key's proves the client holds it and that the server can verify its algorithm before the old key is retired.
+5. `/devices/rotate/finish` consumes the nonce, verifies the old signature, puts the new key through the same checks as a registration (policy, reuse, attestation), refuses a weaker key (`key_downgrade`), verifies the new signature, and only then registers the new key and marks the old one `superseded`.
+6. The app deletes the old alias once the server has confirmed. If the server refuses, the new key is deleted and the old one stays. If no answer arrives, both are kept and *Check with the server* asks which one the server accepts.
+
+Expect three prompts: one to create the key and one signature from each key. The recovery code doesn't change.
 
 ## Plugin APIs and flags used
 
@@ -93,13 +111,15 @@ Keys and app data can drift apart, and `client/reconcile.dart` handles both dire
 lib/
   main.dart, app.dart, app_scope.dart   wiring (ChangeNotifier + InheritedWidget, Navigator 1.0)
   server/   auth_server.dart            routes, attestation + signature verification, audit
-            policy.dart                 requireAttestation, security levels, package, TTLs
+            policy.dart                 requireAttestation, security levels, package, TTLs,
+                                        accepted algorithms, keyStrengthRank
             models.dart                 records, canonical payload, recovery codes, routes
-  client/   auth_client.dart            register / recover / retry upload / login / unbind
+  client/   auth_client.dart            register / recover / retry upload / login / unbind /
+                                        upgrade key
             outcome.dart                Success | NeedsRebind | Retryable | Blocked | Rejected
             preflight.dart, reconcile.dart, accounts.dart, aliases.dart
   screens/  accounts, register, attestation_report, login (signing trace), session,
-            account_detail, recovery, preflight, server_console
+            account_detail, upgrade_key, recovery, preflight, server_console
 test/       auth_server_test.dart (protocol), flows_widget_test.dart (UI on a fake platform)
 ```
 
@@ -143,8 +163,9 @@ Both are the correct outcome. To continue on an emulator, turn off **Require att
    - *Fail the next registration upload*, then register → the key is kept. *Retry upload* re-reads the chain with `getKeyInfo`, and the server accepts it because it had not consumed the challenge yet.
 4. **Invalidate the key.** Enroll a new fingerprint or face in system Settings, then sign in. You get `keyInvalidated` and "This device needs a new key". *Re-bind* first asks to delete the old key, because `failIfExists` protected it. Then enter the recovery code. The server verifies a fresh attestation, marks the old key *superseded*, and shows a new code.
 5. **Change the policy.** On iOS, macOS or Windows, registration is rejected. Turn *Require attestation* off in *Policy* to register as "Not attested". Deselect TEE to accept StrongBox keys only.
-6. **Use several accounts.** Register a second username. Each account has its own `acct_…` alias, and *Remove from this device* signs an unbind request that affects only that account.
-7. **Wipe and restore.** *Wipe device keys* calls `deleteAllKeys`. The server's records then show as *orphaned* under *Records*, and *Recover with a code* binds the device again.
+6. **Upgrade the key.** Open an account and tap *Upgrade key algorithm*, then pick ML-DSA-65 where the device offers it (Android 17+, iOS 26+, macOS 26+), or P-384 or RSA-3072 on Android. Sign in again: the trace shows the new algorithm, and *Records* shows the old key as *superseded*. Then deselect the account's algorithm under *Policy* and sign in: the server answers `key_upgrade_required` and the app offers the upgrade.
+7. **Use several accounts.** Register a second username. Each account has its own `acct_…` alias, and *Remove from this device* signs an unbind request that affects only that account.
+8. **Wipe and restore.** *Wipe device keys* calls `deleteAllKeys`. The server's records then show as *orphaned* under *Records*, and *Recover with a code* binds the device again.
 
 ## What a real server must add
 

@@ -77,6 +77,10 @@ class PlatformCapabilities {
               'EC decryption needs enableDecryption (hybrid mode: a '
                   'separate software EC key wrapped by a keystore AES key).',
               'RSA decryption is OAEP with SHA-256 and MGF1-SHA-1.',
+              'RSA-3072 and P-384 keys are always created in the TEE: '
+                  'StrongBox only holds RSA-2048 and P-256.',
+              'ML-DSA keys need Android 17 and a TEE running KeyMint 5; '
+                  'they only sign.',
             ],
           ),
         DevicePlatform.ios || DevicePlatform.macos => PlatformCapabilities._(
@@ -90,8 +94,11 @@ class PlatformCapabilities {
             notes: const [
               'EC keys live in the Secure Enclave and decrypt with Apple '
                   'ECIES (X9.63-SHA256, AES-GCM).',
-              'RSA keys are software keys wrapped by a Secure Enclave key; '
-                  'decryption is OAEP with SHA-256 and MGF1-SHA-256.',
+              'RSA keys (2048 or 3072 bits) are software keys wrapped by a '
+                  'Secure Enclave key; decryption is OAEP with SHA-256 and '
+                  'MGF1-SHA-256.',
+              'ML-DSA keys live in the Secure Enclave from iOS 26 / macOS '
+                  '26; they only sign. P-384 keys are not supported.',
               'No per-key attestation: attestationChallenge returns '
                   'notSupported.',
               'authenticationType is inferred from the prompt policy.',
@@ -106,8 +113,8 @@ class PlatformCapabilities {
             supportsEnrollmentInvalidation: false,
             authTypeReliability: AuthTypeReliability.notReported,
             notes: [
-              'Windows Hello keys are RSA-2048 only; signatureType is '
-                  'ignored.',
+              'Windows Hello keys are RSA-2048 only: ecdsa creates an RSA '
+                  'key too, and the other signature types are rejected.',
               'decrypt() returns notAvailable.',
               'Every signature prompts, even for requireAuthentication: '
                   'false keys.',

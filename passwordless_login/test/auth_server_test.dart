@@ -46,11 +46,12 @@ void main() {
       transport.call(ApiRoutes.registerBegin,
           {'username': username, 'platform': platform.name});
 
-  Future<KeyCreationResult> createKey(String alias, Uint8List? challenge) =>
+  Future<KeyCreationResult> createKey(String alias, Uint8List? challenge,
+          {SignatureType type = SignatureType.ecdsa}) =>
       api.createKeys(
         keyAlias: alias,
         config: CreateKeysConfig(
-          signatureType: SignatureType.ecdsa,
+          signatureType: type,
           enforceBiometric: true,
           failIfExists: true,
           attestationChallenge: challenge,
@@ -80,7 +81,8 @@ void main() {
 
   /// Registers [username] under alias `acct_<username>`.
   Future<Map<String, dynamic>> register(String username,
-      {DevicePlatform platform = DevicePlatform.android}) async {
+      {DevicePlatform platform = DevicePlatform.android,
+      SignatureType type = SignatureType.ecdsa}) async {
     fake.simulatedPlatform = platform;
     final begin = await registerBegin(username, platform: platform);
     expect(begin['ok'], isTrue, reason: '$begin');
@@ -90,6 +92,7 @@ void main() {
       platform == DevicePlatform.android
           ? base64.decode(begin['challenge'] as String)
           : null,
+      type: type,
     );
     expect(key.code, BiometricError.success);
     return transport.call(
@@ -133,6 +136,55 @@ void main() {
       'authenticationType': signed.authenticationType?.name,
     });
   }
+
+  /// Replaces the key of the registration [reg] (under `acct_<username>`)
+  /// with a new [type] key under `acct_<username>2`. The overrides simulate
+  /// attacks.
+  Future<Map<String, dynamic>> rotate(
+    String username,
+    Map<String, dynamic> reg, {
+    required SignatureType type,
+    String? signWithAlias,
+    String? proveWithAlias,
+    String? presentPublicKey,
+  }) async {
+    final ids = {'userId': reg['userId'], 'deviceKeyId': reg['deviceKeyId']};
+    final begin = await transport
+        .call(ApiRoutes.rotateBegin, {...ids, 'platform': 'android'});
+    expect(begin['ok'], isTrue, reason: '$begin');
+    final alias = 'acct_${username}2';
+    final key = await createKey(
+        alias, base64.decode(begin['challenge'] as String),
+        type: type);
+    expect(key.code, BiometricError.success);
+    final payload = signedChallengePayload(
+      purpose: Purposes.rotate,
+      rp: begin['rp'] as String,
+      userId: reg['userId'] as String,
+      challengeId: begin['challengeId'] as String,
+      nonceBase64: begin['nonce'] as String,
+      deviceKeyId: reg['deviceKeyId'] as String,
+      newKeyFingerprint: ParsedPublicKey.parse(key.publicKey!).fingerprint,
+    );
+    final authorised = await api.createSignatureFromBytes(
+        payload: payload, keyAlias: signWithAlias ?? 'acct_$username');
+    final proof = await api.createSignatureFromBytes(
+        payload: payload, keyAlias: proveWithAlias ?? alias);
+    return transport.call(ApiRoutes.rotateFinish, {
+      ...finishBody(username, alias, begin['challengeId'] as String,
+          presentPublicKey ?? key.publicKey!, key.attestationCertificateChain),
+      ...ids,
+      'signature': authorised.signature,
+      'newKeySignature': proof.signature,
+    });
+  }
+
+  /// Signs in with the key a rotation replaced.
+  Future<Map<String, dynamic>> loginWithOldKey(
+          String username, Map<String, dynamic> reg) =>
+      login(username,
+          signWithAlias: 'acct_$username',
+          presentDeviceKeyId: reg['deviceKeyId'] as String);
 
   group('registration', () {
     test('verifies the attestation and stores a TEE-tier key', () async {
@@ -498,6 +550,402 @@ void main() {
       final next =
           await transport.call(ApiRoutes.loginBegin, {'username': 'alice'});
       expect(next['error'], ServerErrors.deviceInactive);
+    });
+  });
+
+  group('algorithm policy', () {
+    test('every key type the plugin signs with registers and signs in',
+        () async {
+      const algorithms = {
+        SignatureType.rsa: SignatureAlgorithm.rsaPkcs1Sha256,
+        SignatureType.ecdsa: SignatureAlgorithm.ecdsaSha256,
+        SignatureType.rsa3072: SignatureAlgorithm.rsaPkcs1Sha256,
+        SignatureType.ecdsaP384: SignatureAlgorithm.ecdsaSha384,
+        SignatureType.mlDsa65: SignatureAlgorithm.mlDsa65,
+        SignatureType.mlDsa87: SignatureAlgorithm.mlDsa87,
+      };
+      for (final type in SignatureType.values) {
+        final username = 'user-${type.name.toLowerCase()}';
+        final r = await register(username, type: type);
+        expect(r['ok'], isTrue, reason: '${type.name}: $r');
+        expect(r['trustTier'], TrustTier.tee.name);
+        expect(server.deviceKey(r['deviceKeyId'] as String)!.algorithm,
+            algorithms[type]);
+        expect((await login(username))['ok'], isTrue, reason: type.name);
+      }
+    });
+
+    test('a key whose algorithm is not allowed cannot be registered', () async {
+      await server.updatePolicy(server.policy.copyWith(allowedAlgorithms: {
+        SignatureAlgorithm.ecdsaSha384,
+        SignatureAlgorithm.mlDsa65,
+      }));
+      final r = await register('alice');
+      expect(r['ok'], isFalse);
+      expect(r['error'], ServerErrors.badKey);
+      expect(r['reason'], contains('does not accept SHA256withECDSA'));
+      expect(r['reason'], contains('SHA384withECDSA, ML-DSA-65'));
+      expect(server.users, isEmpty);
+
+      expect(
+          (await register('bob', type: SignatureType.ecdsaP384))['ok'], isTrue);
+    });
+
+    test('minimumRsaBits is enforced', () async {
+      await server.updatePolicy(server.policy.copyWith(minimumRsaBits: 3072));
+      final small = await register('alice', type: SignatureType.rsa);
+      expect(small['ok'], isFalse);
+      expect(small['error'], ServerErrors.badKey);
+      expect(small['reason'], contains('at least 3072 bits, not RSA 2048'));
+      expect(server.users, isEmpty);
+
+      final large = await register('bob', type: SignatureType.rsa3072);
+      expect(large['ok'], isTrue, reason: '$large');
+      expect((await login('bob'))['ok'], isTrue);
+    });
+
+    test(
+        'sign-in with an algorithm that was switched off asks for a key '
+        'upgrade, and the old key can still authorise one', () async {
+      final reg = await register('alice');
+      expect((await login('alice'))['ok'], isTrue);
+
+      await server.updatePolicy(server.policy.copyWith(
+          allowedAlgorithms: {...server.policy.allowedAlgorithms}
+            ..remove(SignatureAlgorithm.ecdsaSha256)));
+      final refused = await login('alice');
+      expect(refused['ok'], isFalse);
+      expect(refused['error'], ServerErrors.upgradeRequired);
+      expect(refused['reason'], contains('does not accept SHA256withECDSA'));
+      expect(refused['reason'], contains('Upgrade'));
+      // The key is not retired: it is the one way to upgrade without the
+      // recovery code.
+      expect(server.deviceKey(reg['deviceKeyId'] as String)!.isActive, isTrue);
+
+      final r = await rotate('alice', reg, type: SignatureType.mlDsa65);
+      expect(r['ok'], isTrue, reason: '$r');
+      expect((await login('alice'))['ok'], isTrue);
+    });
+
+    test('raising minimumRsaBits asks RSA-2048 devices for a key upgrade',
+        () async {
+      await register('alice', type: SignatureType.rsa);
+      await server.updatePolicy(server.policy.copyWith(minimumRsaBits: 3072));
+      final refused = await login('alice');
+      expect(refused['error'], ServerErrors.upgradeRequired);
+      expect(refused['reason'], contains('at least 3072 bits'));
+    });
+
+    test('the device status lists what the policy accepts', () async {
+      final reg = await register('alice');
+      await server.updatePolicy(server.policy.copyWith(
+        allowedAlgorithms: {SignatureAlgorithm.mlDsa87},
+        minimumRsaBits: 3072,
+      ));
+      final status = await transport.call(ApiRoutes.deviceStatus,
+          {'userId': reg['userId'], 'deviceKeyId': reg['deviceKeyId']});
+      expect(status['ok'], isTrue);
+      expect(status['allowedAlgorithms'], ['mlDsa87']);
+      expect(status['minimumRsaBits'], 3072);
+    });
+
+    test('the policy survives a JSON round trip', () {
+      final policy = const ServerPolicy().copyWith(
+        allowedAlgorithms: {
+          SignatureAlgorithm.ecdsaSha384,
+          SignatureAlgorithm.mlDsa87,
+        },
+        minimumRsaBits: 3072,
+      );
+      final json =
+          jsonDecode(jsonEncode(policy.toJson())) as Map<String, dynamic>;
+      expect(json['allowedAlgorithms'], ['ecdsaSha384', 'mlDsa87']);
+      expect(json['minimumRsaBits'], 3072);
+      final restored = ServerPolicy.fromJson(json);
+      expect(restored.allowedAlgorithms, policy.allowedAlgorithms);
+      expect(restored.minimumRsaBits, 3072);
+      expect(restored.toJson(), policy.toJson());
+      expect(restored.describe(),
+          contains('algorithms=SHA384withECDSA+ML-DSA-87, minRsaBits=3072'));
+    });
+
+    test('a policy stored before the algorithm fields loads with the defaults',
+        () async {
+      await store.write('policy', {
+        'requireAttestation': false,
+        'allowedSecurityLevels': ['strongBox'],
+        'expectedPackage': null,
+        'requireLockedBootloader': true,
+        'registrationChallengeTtlSeconds': 600,
+        'loginNonceTtlSeconds': 30,
+        'sessionTtlSeconds': 900,
+      });
+      final restarted = newServer();
+      await restarted.load();
+      final policy = restarted.policy;
+      expect(policy.requireAttestation, isFalse);
+      expect(policy.allowedSecurityLevels, {SecurityLevel.strongBox});
+      expect(policy.loginNonceTtl, const Duration(seconds: 30));
+      expect(policy.allowedAlgorithms, {
+        SignatureAlgorithm.rsaPkcs1Sha256,
+        SignatureAlgorithm.ecdsaSha256,
+        SignatureAlgorithm.ecdsaSha384,
+        SignatureAlgorithm.mlDsa65,
+        SignatureAlgorithm.mlDsa87,
+      });
+      expect(policy.minimumRsaBits, 2048);
+    });
+
+    test('keyStrengthRank orders the key types', () async {
+      const ranks = {
+        SignatureType.rsa: 1,
+        SignatureType.ecdsa: 2,
+        SignatureType.rsa3072: 2,
+        SignatureType.ecdsaP384: 3,
+        SignatureType.mlDsa65: 4,
+        SignatureType.mlDsa87: 5,
+      };
+      for (final type in SignatureType.values) {
+        final key = await createKey('rank_${type.name.toLowerCase()}', null,
+            type: type);
+        expect(
+            keyStrengthRank(ParsedPublicKey.parse(key.publicKey!)), ranks[type],
+            reason: type.name);
+      }
+      int rsaRank(int bits) => keyStrengthRank(RsaPublicKeyInfo.fromComponents(
+          (BigInt.one << (bits - 1)) + BigInt.one, BigInt.from(65537)));
+      expect(rsaRank(1024), 1);
+      expect(rsaRank(3071), 1);
+      expect(rsaRank(3072), 2);
+      expect(rsaRank(4096), 2);
+      final ed25519 = ParsedPublicKey.fromSpki(DerEncoder.sequence([
+        DerEncoder.sequence([DerEncoder.oid('1.3.101.112')]),
+        DerEncoder.bitString(List.filled(32, 7)),
+      ]));
+      expect(ed25519, isA<UnsupportedPublicKey>());
+      expect(keyStrengthRank(ed25519), 0);
+    });
+  });
+
+  group('key rotation', () {
+    const upgrades = {
+      'P-256 → P-384': (SignatureType.ecdsa, SignatureType.ecdsaP384),
+      'P-256 → ML-DSA-65': (SignatureType.ecdsa, SignatureType.mlDsa65),
+      'ML-DSA-65 → ML-DSA-87': (SignatureType.mlDsa65, SignatureType.mlDsa87),
+      'RSA-2048 → RSA-3072': (SignatureType.rsa, SignatureType.rsa3072),
+    };
+    for (final MapEntry(key: name, value: (from, to)) in upgrades.entries) {
+      test('$name: the old key authorises the new one and is retired',
+          () async {
+        final reg = await register('alice', type: from);
+        expect(reg['ok'], isTrue, reason: '$reg');
+        final session = await login('alice');
+        expect(session['ok'], isTrue, reason: '$session');
+        expect(server.sessions, hasLength(1));
+
+        final r = await rotate('alice', reg, type: to);
+        expect(r['ok'], isTrue, reason: '$r');
+        expect(r['userId'], reg['userId']);
+        expect(r['superseded'], [reg['deviceKeyId']]);
+        expect(r['trustTier'], TrustTier.tee.name);
+        // Rotation leaves the recovery code alone.
+        expect(r.containsKey('recoveryCode'), isFalse);
+        final checks = [
+          for (final c in r['checks'] as List)
+            AttestationCheck.fromJson(c as Map<String, dynamic>),
+        ];
+        expect(checks.where((c) => c.status == CheckStatus.fail), isEmpty);
+        expect(
+            checks.map((c) => c.id), containsAll(['strength', 'possession']));
+
+        final old = server.deviceKey(reg['deviceKeyId'] as String)!;
+        expect(old.status, DeviceKeyStatus.superseded);
+        expect(old.supersededBy, r['deviceKeyId']);
+        final device = server.deviceKey(r['deviceKeyId'] as String)!;
+        expect(device.isActive, isTrue);
+        expect(device.alias, 'acct_alice2');
+        expect(device.userId, reg['userId']);
+        expect(keyStrengthRank(ParsedPublicKey.parse(device.publicKey)),
+            greaterThan(keyStrengthRank(ParsedPublicKey.parse(old.publicKey))));
+        // The old key's sessions went with it.
+        expect(server.sessions, isEmpty);
+
+        // The old key can no longer sign in; the new one can.
+        final stale = await loginWithOldKey('alice', reg);
+        expect(stale['error'], ServerErrors.deviceInactive);
+        expect((await login('alice'))['ok'], isTrue);
+      });
+    }
+
+    test('a key of the same strength is a plain re-enrollment', () async {
+      final reg = await register('alice');
+      final r = await rotate('alice', reg, type: SignatureType.rsa3072);
+      expect(r['ok'], isTrue, reason: '$r');
+      expect((await login('alice'))['ok'], isTrue);
+    });
+
+    test('a downgrade is rejected and the old key stays', () async {
+      final reg = await register('alice', type: SignatureType.ecdsaP384);
+      final r = await rotate('alice', reg, type: SignatureType.ecdsa);
+      expect(r['ok'], isFalse);
+      expect(r['error'], ServerErrors.downgrade);
+      expect(r['reason'],
+          contains('EC P-256 key (strength rank 2) cannot replace'));
+      expect(server.deviceKeys, hasLength(1));
+      expect(server.deviceKey(reg['deviceKeyId'] as String)!.isActive, isTrue);
+      expect((await login('alice'))['ok'], isTrue);
+    });
+
+    test('a new key whose algorithm is not allowed is rejected', () async {
+      final reg = await register('alice');
+      await server.updatePolicy(server.policy.copyWith(
+          allowedAlgorithms: {...server.policy.allowedAlgorithms}
+            ..remove(SignatureAlgorithm.ecdsaSha384)));
+      final r = await rotate('alice', reg, type: SignatureType.ecdsaP384);
+      expect(r['ok'], isFalse);
+      expect(r['error'], ServerErrors.badKey);
+      expect(r['reason'], contains('does not accept SHA384withECDSA'));
+      expect(server.deviceKeys, hasLength(1));
+      expect((await login('alice'))['ok'], isTrue);
+    });
+
+    test('a new RSA key below minimumRsaBits is rejected', () async {
+      final reg = await register('alice', type: SignatureType.rsa);
+      await server.updatePolicy(server.policy.copyWith(minimumRsaBits: 3072));
+      final r = await rotate('alice', reg, type: SignatureType.rsa);
+      expect(r['error'], ServerErrors.badKey);
+      expect(r['reason'], contains('at least 3072 bits'));
+      expect(server.deviceKey(reg['deviceKeyId'] as String)!.isActive, isTrue);
+    });
+
+    test('a request the old key did not sign is rejected', () async {
+      final reg = await register('alice');
+      await register('bob');
+      final r = await rotate('alice', reg,
+          type: SignatureType.ecdsaP384, signWithAlias: 'acct_bob');
+      expect(r['ok'], isFalse);
+      expect(r['error'], ServerErrors.badSignature);
+      expect(server.deviceKeys, hasLength(2));
+      expect(server.deviceKey(reg['deviceKeyId'] as String)!.isActive, isTrue);
+      expect((await login('alice'))['ok'], isTrue);
+    });
+
+    test('the old key authorises one new key, not whichever is uploaded',
+        () async {
+      final reg = await register('alice');
+      // An attacker swaps in their own public key in transit.
+      final mallory = await createKey('acct_mallory', null);
+      final r = await rotate('alice', reg,
+          type: SignatureType.ecdsaP384, presentPublicKey: mallory.publicKey);
+      expect(r['ok'], isFalse);
+      expect(r['error'], ServerErrors.badSignature);
+      expect(server.deviceKeys, hasLength(1));
+      expect(server.deviceKey(reg['deviceKeyId'] as String)!.isActive, isTrue);
+    });
+
+    test(
+        'without proof of possession of the new key the old key stays '
+        'active, and the nonce is spent', () async {
+      final reg = await register('alice');
+      // The second signature is made by the old key instead of the new one.
+      final r = await rotate('alice', reg,
+          type: SignatureType.ecdsaP384, proveWithAlias: 'acct_alice');
+      expect(r['ok'], isFalse);
+      expect(r['error'], ServerErrors.badSignature);
+      final checks = [
+        for (final c in r['checks'] as List)
+          AttestationCheck.fromJson(c as Map<String, dynamic>),
+      ];
+      expect(checks.last.id, 'possession');
+      expect(checks.last.status, CheckStatus.fail);
+      // The old key's own signature had verified.
+      expect(checks.firstWhere((c) => c.id == 'signature').status,
+          CheckStatus.pass);
+      expect(server.deviceKeys, hasLength(1));
+      expect(server.deviceKey(reg['deviceKeyId'] as String)!.isActive, isTrue);
+
+      // A failed attempt cannot be repeated with the same nonce.
+      final replay = await transport.replayLast(ApiRoutes.rotateFinish);
+      expect(replay['error'], ServerErrors.challenge);
+      expect(replay['reason'], contains('already used'));
+      expect((await login('alice'))['ok'], isTrue);
+    });
+
+    test('a replayed rotation is rejected: the nonce was consumed', () async {
+      final reg = await register('alice');
+      final r = await rotate('alice', reg, type: SignatureType.ecdsaP384);
+      expect(r['ok'], isTrue, reason: '$r');
+      final replay = await transport.replayLast(ApiRoutes.rotateFinish);
+      expect(replay['ok'], isFalse);
+      expect(replay['error'], ServerErrors.challenge);
+      expect(replay['reason'], contains('already used'));
+      expect(server.deviceKeys, hasLength(2));
+    });
+
+    test('a rotation nonce is bound to the key it replaces', () async {
+      final alice = await register('alice');
+      final bob = await register('bob');
+      final begin = await transport.call(ApiRoutes.rotateBegin, {
+        'userId': alice['userId'],
+        'deviceKeyId': alice['deviceKeyId'],
+        'platform': 'android',
+      });
+      expect(begin['boundTo'], '${alice['userId']}/${alice['deviceKeyId']}');
+      final r = await transport.call(ApiRoutes.rotateFinish, {
+        'userId': bob['userId'],
+        'deviceKeyId': bob['deviceKeyId'],
+        'challengeId': begin['challengeId'],
+        'signature': 'AAAA',
+        'newKeySignature': 'AAAA',
+      });
+      expect(r['error'], ServerErrors.challenge);
+      expect(r['reason'], contains('different subject'));
+
+      // Nor does a login nonce start a rotation.
+      final login =
+          await transport.call(ApiRoutes.loginBegin, {'username': 'alice'});
+      final wrongPurpose = await transport.call(ApiRoutes.rotateFinish, {
+        'userId': alice['userId'],
+        'deviceKeyId': alice['deviceKeyId'],
+        'challengeId': login['challengeId'],
+        'signature': 'AAAA',
+        'newKeySignature': 'AAAA',
+      });
+      expect(wrongPurpose['reason'], contains('not "rotate"'));
+      expect(server.deviceKeys.every((d) => d.isActive), isTrue);
+    });
+
+    test('a retired key cannot start a rotation', () async {
+      final reg = await register('alice');
+      expect((await rotate('alice', reg, type: SignatureType.ecdsaP384))['ok'],
+          isTrue);
+      final begin = await transport.call(ApiRoutes.rotateBegin, {
+        'userId': reg['userId'],
+        'deviceKeyId': reg['deviceKeyId'],
+        'platform': 'android',
+      });
+      expect(begin['error'], ServerErrors.deviceInactive);
+    });
+
+    test('the signed payload of the existing flows is unchanged', () {
+      Uint8List payload({String? deviceKeyId, String? newKeyFingerprint}) =>
+          signedChallengePayload(
+            purpose: Purposes.login,
+            rp: 'rp',
+            userId: 'u_1',
+            challengeId: 'c_1',
+            nonceBase64: 'bm9uY2U=',
+            deviceKeyId: deviceKeyId,
+            newKeyFingerprint: newKeyFingerprint,
+          );
+      expect(
+          utf8.decode(payload()),
+          '{"challengeId":"c_1","nonce":"bm9uY2U=","purpose":"login",'
+          '"rp":"rp","userId":"u_1"}');
+      expect(
+          utf8.decode(payload(deviceKeyId: 'dk_1', newKeyFingerprint: 'ab')),
+          '{"challengeId":"c_1","deviceKeyId":"dk_1","newKeyFingerprint":"ab",'
+          '"nonce":"bm9uY2U=","purpose":"login","rp":"rp","userId":"u_1"}');
     });
   });
 

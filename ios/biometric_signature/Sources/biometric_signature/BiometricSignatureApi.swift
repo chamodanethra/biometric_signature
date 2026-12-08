@@ -259,7 +259,7 @@ enum KeySecurityLevel: Int {
   case strongBox = 0
   /// [Android] The Trusted Execution Environment of the main processor.
   case trustedEnvironment = 1
-  /// [iOS/macOS] The Secure Enclave. EC keys only; RSA keys report
+  /// [iOS/macOS] The Secure Enclave. P-256 and ML-DSA keys; RSA keys report
   /// [software].
   case secureEnclave = 2
   /// [Android] Secure hardware that can't be told apart further.
@@ -280,11 +280,46 @@ enum KeySecurityLevel: Int {
 }
 
 /// The cryptographic algorithm to use for key generation.
+///
+/// Not every platform or device can create every type. `createKeys` fails with
+/// [BiometricError.notSupported] instead of substituting another algorithm
+/// (the one exception is Windows, which has always created an RSA-2048 key for
+/// [ecdsa]). Check `isSignatureTypeSupported` first when the choice matters.
+///
+/// More types may be added in minor releases, so avoid exhaustive switches
+/// over this enum.
 enum SignatureType: Int {
-  /// RSA-2048 (Android: native, iOS/macOS: hybrid mode with Secure Enclave EC).
+  /// RSA-2048, signing with RSASSA-PKCS1-v1_5 and SHA-256 (Android: native,
+  /// iOS/macOS: hybrid mode with Secure Enclave EC, Windows: Windows Hello).
   case rsa = 0
-  /// ECDSA P-256 (hardware-backed on all platforms).
+  /// ECDSA P-256 with SHA-256 (hardware-backed on Android, iOS and macOS).
   case ecdsa = 1
+  /// RSA-3072, signing with RSASSA-PKCS1-v1_5 and SHA-256.
+  ///
+  /// - **Android**: generated in the TEE. StrongBox only supports RSA-2048,
+  ///   so this type never uses it.
+  /// - **iOS/macOS**: the same hybrid mode as [rsa], with a larger key.
+  /// - **Windows**: not supported.
+  case rsa3072 = 2
+  /// ECDSA P-384 with SHA-384.
+  ///
+  /// - **Android**: generated in the TEE. StrongBox only supports P-256, so
+  ///   this type never uses it.
+  /// - **iOS/macOS**: not supported, the Secure Enclave only holds P-256 keys.
+  /// - **Windows**: not supported.
+  case ecdsaP384 = 3
+  /// ML-DSA-65 (FIPS 204), a post-quantum signature algorithm. Signs with the
+  /// pure variant and an empty context string.
+  ///
+  /// - **Android**: Android 17+ on devices whose TEE runs KeyMint 5 or later.
+  /// - **iOS/macOS**: iOS 26+ / macOS 26+, in the Secure Enclave.
+  /// - **Windows**: not supported.
+  ///
+  /// ML-DSA keys can only sign: `enableDecryption` and `decrypt` are rejected.
+  case mlDsa65 = 4
+  /// ML-DSA-87 (FIPS 204), the higher-security parameter set. Same platform
+  /// support and limits as [mlDsa65].
+  case mlDsa87 = 5
 }
 
 /// How `createKeys` treats [CreateKeysConfig.attestationChallenge] when the
@@ -394,7 +429,9 @@ struct KeyCreationResult: Hashable {
   var publicKeyBytes: FlutterStandardTypedData? = nil
   var error: String? = nil
   var code: BiometricError? = nil
+  /// The algorithm of the new signing key. See [KeyInfo.algorithm].
   var algorithm: String? = nil
+  /// The size of the new signing key. See [KeyInfo.keySize].
   var keySize: Int64? = nil
   var decryptingPublicKey: String? = nil
   var decryptingAlgorithm: String? = nil
@@ -500,7 +537,9 @@ struct SignatureResult: Hashable {
   var publicKey: String? = nil
   var error: String? = nil
   var code: BiometricError? = nil
+  /// The algorithm of the key that signed. See [KeyInfo.algorithm].
   var algorithm: String? = nil
+  /// The size of the key that signed. See [KeyInfo.keySize].
   var keySize: Int64? = nil
   /// The type of authentication used to complete this operation.
   ///
@@ -602,9 +641,12 @@ struct KeyInfo: Hashable {
   /// Whether the key is still valid (not invalidated by biometric changes).
   /// Only populated when `checkValidity: true` is passed.
   var isValid: Bool? = nil
-  /// The algorithm of the signing key (e.g., "RSA", "EC").
+  /// The algorithm of the signing key: `"RSA"`, `"EC"`, `"ML-DSA-65"` or
+  /// `"ML-DSA-87"`.
   var algorithm: String? = nil
-  /// The key size in bits (e.g., 2048 for RSA, 256 for EC).
+  /// The key size in bits: the modulus size for RSA (2048 or 3072), the curve
+  /// size for EC (256 or 384), and the public key size for ML-DSA (15616 for
+  /// ML-DSA-65, 20736 for ML-DSA-87).
   var keySize: Int64? = nil
   /// Whether the key is in hybrid mode (separate signing and decryption keys).
   var isHybridMode: Bool? = nil
@@ -727,8 +769,12 @@ struct KeyInfo: Hashable {
 ///
 /// Generated class from Pigeon that represents data sent in messages.
 struct CreateKeysConfig: Hashable {
-  /// [Android/iOS/macOS] The cryptographic algorithm to use.
-  /// Windows only supports RSA and ignores this field.
+  /// The cryptographic algorithm to use. Defaults to [SignatureType.rsa].
+  ///
+  /// A type the device cannot create fails with [BiometricError.notSupported]
+  /// and leaves any existing key for the alias in place. Windows only
+  /// supports RSA-2048: it also creates one for [SignatureType.ecdsa], and
+  /// rejects every other type.
   var signatureType: SignatureType? = nil
   /// [Android/iOS/macOS] Whether to require biometric authentication
   /// during key creation. Windows always authenticates via Windows Hello.
@@ -756,7 +802,12 @@ struct CreateKeysConfig: Hashable {
   /// as fallback for biometric authentication. Not supported on Windows.
   var useDeviceCredentials: Bool? = nil
   /// [Android] Whether to enable decryption capability for the key.
-  /// On iOS/macOS, decryption is always available with EC keys.
+  /// On iOS/macOS, decryption is always available with RSA and P-256 keys.
+  ///
+  /// Only [SignatureType.rsa], [SignatureType.rsa3072] and
+  /// [SignatureType.ecdsa] keys can decrypt. On Android, iOS and macOS,
+  /// setting this for [SignatureType.ecdsaP384] or an ML-DSA type fails with
+  /// [BiometricError.invalidInput].
   var enableDecryption: Bool? = nil
   /// [Android] Subtitle text for the biometric prompt.
   var promptSubtitle: String? = nil
@@ -1383,6 +1434,22 @@ protocol BiometricSignatureApi {
   /// Returns `true` if the device has a screen lock configured (or the
   /// platform-specific equivalent described above).
   func isDeviceLockSet(completion: @escaping (Result<Bool, Error>) -> Void)
+  /// Whether `createKeys` can create a key of exactly this [type] on this
+  /// device, without prompting or creating anything that persists.
+  ///
+  /// This is about the algorithm only: it does not look at biometric
+  /// enrollment or the screen lock (see `biometricAuthAvailable` and
+  /// `isDeviceLockSet`).
+  ///
+  /// - **Android**: [SignatureType.mlDsa65] and [SignatureType.mlDsa87] need
+  ///   Android 17+ and a TEE running KeyMint 5 or later. The other types are
+  ///   always supported.
+  /// - **iOS/macOS**: the ML-DSA types need iOS 26+ / macOS 26+ and a Secure
+  ///   Enclave that can generate them. [SignatureType.ecdsaP384] is never
+  ///   supported.
+  /// - **Windows**: only [SignatureType.rsa]. `createKeys` still accepts
+  ///   [SignatureType.ecdsa] there, but creates an RSA-2048 key for it.
+  func isSignatureTypeSupported(type: SignatureType, completion: @escaping (Result<Bool, Error>) -> Void)
 }
 
 /// Generated setup class from Pigeon to handle messages through the `binaryMessenger`.
@@ -1681,6 +1748,38 @@ class BiometricSignatureApiSetup {
       }
     } else {
       isDeviceLockSetChannel.setMessageHandler(nil)
+    }
+    /// Whether `createKeys` can create a key of exactly this [type] on this
+    /// device, without prompting or creating anything that persists.
+    ///
+    /// This is about the algorithm only: it does not look at biometric
+    /// enrollment or the screen lock (see `biometricAuthAvailable` and
+    /// `isDeviceLockSet`).
+    ///
+    /// - **Android**: [SignatureType.mlDsa65] and [SignatureType.mlDsa87] need
+    ///   Android 17+ and a TEE running KeyMint 5 or later. The other types are
+    ///   always supported.
+    /// - **iOS/macOS**: the ML-DSA types need iOS 26+ / macOS 26+ and a Secure
+    ///   Enclave that can generate them. [SignatureType.ecdsaP384] is never
+    ///   supported.
+    /// - **Windows**: only [SignatureType.rsa]. `createKeys` still accepts
+    ///   [SignatureType.ecdsa] there, but creates an RSA-2048 key for it.
+    let isSignatureTypeSupportedChannel = FlutterBasicMessageChannel(name: "dev.flutter.pigeon.biometric_signature.BiometricSignatureApi.isSignatureTypeSupported\(channelSuffix)", binaryMessenger: binaryMessenger, codec: codec)
+    if let api = api {
+      isSignatureTypeSupportedChannel.setMessageHandler { message, reply in
+        let args = message as! [Any?]
+        let typeArg = args[0] as! SignatureType
+        api.isSignatureTypeSupported(type: typeArg) { result in
+          switch result {
+          case .success(let res):
+            reply(wrapResult(res))
+          case .failure(let error):
+            reply(wrapError(error))
+          }
+        }
+      }
+    } else {
+      isSignatureTypeSupportedChannel.setMessageHandler(nil)
     }
   }
 }

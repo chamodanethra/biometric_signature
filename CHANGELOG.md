@@ -1,3 +1,31 @@
+## [13.4.0] - 2026-12-08
+
+### Added
+* **Post-quantum and stronger signing keys.** `SignatureType` gains four values. `rsa` (RSA-2048) and `ecdsa` (P-256) are unchanged, and `rsa` is still the default.
+  * `mlDsa65` and `mlDsa87` create ML-DSA (FIPS 204) keys, which sign with the pure variant and an empty context string. Android creates them in the keystore's TEE, on Android 17+ devices whose TEE runs KeyMint 5 or later. iOS and macOS create them in the Secure Enclave on iOS 26+ / macOS 26+, through CryptoKit, with the same access control as P-256 keys and no P-256 key alongside. `algorithm` is `"ML-DSA-65"` or `"ML-DSA-87"`, `keySize` is the public key size (15616 or 20736 bits), and `publicKey` is a SubjectPublicKeyInfo like every other key. These keys only sign.
+  * `rsa3072` creates an RSA-3072 key that signs with PKCS#1 v1.5 and SHA-256, like `rsa`. Android creates it in the TEE; iOS and macOS use the same software key wrapped by a Secure Enclave key as for `rsa`.
+  * `ecdsaP384` creates an ECDSA P-384 key that signs with SHA-384, in the Android TEE. It isn't available on iOS and macOS, where the Secure Enclave only holds P-256 keys, and it only signs.
+  * StrongBox only implements RSA-2048 and P-256, so Android creates the new types in the TEE on every device, including those that have StrongBox. `securityLevel` reports where a key ended up.
+  * Windows Hello only creates RSA-2048 keys, so Windows rejects the four new types. `ecdsa` still creates an RSA key there, as before.
+* **`isSignatureTypeSupported(type)`** says whether `createKeys` can create a key of exactly that type on this device, without a prompt. ML-DSA support depends on the OS version and the secure hardware. On iOS and macOS every type needs a Secure Enclave, so a Mac without one supports none. Android checks for API 37, the `android.hardware.hardware_keystore` feature at version 500 and the keystore's ML-DSA key generator; iOS and macOS generate one throwaway Secure Enclave key per process to find out. On Windows it is `true` for `rsa` only.
+* **A type the device can't create now fails with `notSupported`**, before any prompt and before the key already stored under the alias is deleted. Apart from `ecdsa` on Windows, the plugin never creates another algorithm than the one asked for. `enableDecryption` with `ecdsaP384` or an ML-DSA type returns `invalidInput` in the same way, and `decrypt()` returns `notSupported` for an ML-DSA key.
+* **Platform interface:** `BiometricSignaturePlatform` gains `isSignatureTypeSupported`. It throws `UnimplementedError` until implemented, so implementations that extend the class keep compiling. Classes that implement the interface, which mocks usually do, need the new method.
+
+### Changed
+* **`SignatureType` has new values**, so an exhaustive `switch` over it needs the new cases or a default. More may follow in minor releases, as its documentation now says.
+* **iOS/macOS:** the plugin now imports CryptoKit. Its ML-DSA types only exist in the Xcode 26 SDKs: with an older Xcode the plugin still builds, and reports the ML-DSA types as unsupported.
+* **iOS/macOS:** `keySize` for RSA keys is read from the key instead of being a fixed 2048.
+
+### Documentation
+* The README has a [Signature Types](https://github.com/chamodanethra/biometric_signature#signature-types) table, backend verification snippets that pick the algorithm from the registered key (Node.js, Python, Go and OpenSSL; RSA, ECDSA P-256 / P-384 and ML-DSA), and a guide to algorithm agility and replacing a key through key aliases.
+
+### Examples
+* **API Explorer:** the Device screen calls `isSignatureTypeSupported` for every type, and the Keys screen offers all six, says what each one is on the current platform and flags the ones the device can't create.
+* **Passwordless Login:** the server's accepted algorithms and minimum RSA size are a policy instead of a fixed list, and an account's key can be upgraded to a stronger algorithm from the app: the new key is created under a fresh alias, the old key authorizes it, the new key proves possession, and only then is the old one retired.
+* **Step-up Banking:** `KeySetup` takes a `signatureType`; the bank already verified with whatever algorithm the registered key has.
+* `examples_shared` has a pure-Dart ML-DSA-65 / ML-DSA-87 (key generation, signing, verification), checked against OpenSSL, CryptoKit, NIST's ACVP vectors and signatures made in a Secure Enclave. Its verifier and its software test platform handle all six types.
+* The example app has a device integration test for every signature type, `integration_test/signature_types_test.dart` (`flutter test integration_test/signature_types_test.dart -d <device>`), and an Android instrumented test, `SignatureTypesTest`, that does the same against the keystore directly.
+
 ## [13.3.0] - 2026-10-24
 
 ### Added

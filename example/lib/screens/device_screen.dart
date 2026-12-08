@@ -9,8 +9,8 @@ import '../version.dart';
 import '../widgets/form_widgets.dart';
 import '../widgets/result_card.dart';
 
-/// `biometricAuthAvailable`, `isDeviceLockSet` and the platform capability
-/// matrix.
+/// `biometricAuthAvailable`, `isDeviceLockSet`, `isSignatureTypeSupported`
+/// and the platform capability matrix.
 class DeviceScreen extends StatelessWidget {
   /// Creates the screen.
   const DeviceScreen({super.key});
@@ -108,6 +108,43 @@ class DeviceScreen extends StatelessWidget {
                     ),
                   const SizedBox(height: 8),
                   Text(_lockSemantics(platform)),
+                ],
+              ),
+            ),
+            SectionCard(
+              title: 'isSignatureTypeSupported(type)',
+              subtitle: 'Returns bool, once per SignatureType',
+              trailing: RunButton(
+                key: const ValueKey('device.signatureTypes'),
+                label: 'Check',
+                icon: Icons.refresh,
+                tonal: true,
+                busy: c.isBusy(DeviceController.signatureTypesOp),
+                onPressed: c.checkSignatureTypes,
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  if (c.signatureTypeSupport.isEmpty)
+                    const Text('Not checked yet.')
+                  else
+                    for (final type in SignatureType.values)
+                      if (c.signatureTypeSupport[type] != null)
+                        KeyValueRow(
+                          label: signatureTypeLabel(type),
+                          value: '${c.signatureTypeSupport[type]}',
+                          copyable: false,
+                        ),
+                  const SizedBox(height: 8),
+                  const NoteList([
+                    'true means createKeys creates exactly that algorithm '
+                        'here. For any other type it returns notSupported '
+                        'and leaves the existing key alone.',
+                    'ML-DSA depends on the OS version and the secure '
+                        'hardware, so check before offering it.',
+                    'Never prompts; says nothing about enrolled biometrics '
+                        'or the screen lock.',
+                  ]),
                 ],
               ),
             ),
@@ -216,7 +253,25 @@ class _CapabilityMatrix extends StatelessWidget {
               header(p == current ? '${p.label}\n(this device)' : p.label,
                   highlight: p == current),
           ]),
+          row('RSA-2048 keys',
+              (c) => yesNo(c.platform != DevicePlatform.other)),
           row('EC P-256 keys', (c) => yesNo(c.supportsEcKeys)),
+          row(
+            'RSA-3072 keys',
+            (c) => yesNo(
+                c.platform == DevicePlatform.android || c.platform.isApple),
+          ),
+          row('EC P-384 keys',
+              (c) => yesNo(c.platform == DevicePlatform.android)),
+          row(
+            'ML-DSA-65 / ML-DSA-87 keys',
+            (c) => switch (c.platform) {
+              DevicePlatform.android => text('Android 17+,\nKeyMint 5 TEE'),
+              DevicePlatform.ios => text('iOS 26+'),
+              DevicePlatform.macos => text('macOS 26+'),
+              _ => yesNo(false),
+            },
+          ),
           row('decrypt()', (c) => yesNo(c.supportsDecrypt)),
           row('Key attestation', (c) => yesNo(c.supportsAttestation)),
           row('Silent keys never prompt', (c) => yesNo(c.supportsSilentKeys)),

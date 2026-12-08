@@ -13,6 +13,7 @@ Even if an attacker bypasses or hooks biometric APIs, your backend will still re
 ## Features
 
 - **Cryptographic Proof Of Identity:** Hardware-backed RSA (Android) or ECDSA (all platforms) signatures that your backend can independently verify.
+- **Post-Quantum And Stronger Keys:** ML-DSA-65 / ML-DSA-87 (FIPS 204) keys in the Secure Enclave (iOS 26+, macOS 26+) and the Android keystore (Android 17+), plus RSA-3072 and ECDSA P-384. `isSignatureTypeSupported()` says which ones a device can create. See [Signature Types](#signature-types).
 - **Decryption Support:** 
   - **RSA**: RSA-OAEP with a SHA-256 main digest (Android native, iOS/macOS via wrapped software key). The MGF1 digest differs by platform — see [Encrypting a payload](#encrypting-a-payload).
   - **EC**: ECIES over P-256 with AES-GCM (Apple's `eciesEncryptionStandardX963SHA256AESGCM` on iOS/macOS). The key derivation differs on Android — see [Encrypting a payload](#encrypting-a-payload).
@@ -39,11 +40,45 @@ walkthrough of each.
 | App | What it shows |
 |-----|---------------|
 | [API Explorer](https://github.com/chamodanethra/biometric_signature/tree/main/example) | Every method, option, output format and error code, with local signature verification and attestation-chain inspection |
-| [Passwordless Login](https://github.com/chamodanethra/biometric_signature/tree/main/passwordless_login) | Per-account keys, Android key attestation verified by the server, replay-resistant challenge-response sign-in, and re-binding after a biometric enrollment change |
+| [Passwordless Login](https://github.com/chamodanethra/biometric_signature/tree/main/passwordless_login) | Per-account keys, Android key attestation verified by the server, replay-resistant challenge-response sign-in, re-binding after a biometric enrollment change, and a server algorithm policy with in-app upgrades to a stronger key type |
 | [Step-up Banking](https://github.com/chamodanethra/biometric_signature/tree/main/banking_app) | A silent device key that signs every API request, a biometric key that approves transfers, and risk tiers that require an attested biometric-only key for large amounts |
 | [Secure Vault](https://github.com/chamodanethra/biometric_signature/tree/main/secure_vault) | Secrets sealed to the device key and revealed only by biometric decryption (ECIES or RSA-OAEP), sharing between devices, and what an enrollment change does to sealed data |
 
 ## Security Architecture
+
+### Signature Types
+
+`CreateKeysConfig.signatureType` picks the algorithm of the signing key:
+
+| `SignatureType` | Signs with | Android | iOS / macOS | Windows |
+|-----------------|------------|---------|-------------|---------|
+| `rsa` (default) | RSA-2048, PKCS#1 v1.5, SHA-256 | Keystore (TEE or StrongBox) | Software key wrapped by a Secure Enclave key | Windows Hello |
+| `ecdsa` | ECDSA P-256, SHA-256 | Keystore (TEE or StrongBox) | Secure Enclave | Creates an RSA-2048 key instead |
+| `rsa3072` | RSA-3072, PKCS#1 v1.5, SHA-256 | Keystore, TEE only | Software key wrapped by a Secure Enclave key | Not supported |
+| `ecdsaP384` | ECDSA P-384, SHA-384 | Keystore, TEE only | Not supported | Not supported |
+| `mlDsa65`, `mlDsa87` | ML-DSA (FIPS 204), pure variant, empty context | Keystore TEE, Android 17+ with KeyMint 5 | Secure Enclave, iOS 26+ / macOS 26+ | Not supported |
+
+The newer types depend on the OS version and the device's secure hardware, so ask before offering one:
+
+```dart
+Future<SignatureType> pickSignatureType(BiometricSignature plugin) async {
+  // Your order of preference. The device decides what is possible.
+  for (final type in [SignatureType.mlDsa65, SignatureType.ecdsa]) {
+    if (await plugin.isSignatureTypeSupported(type)) return type;
+  }
+  return SignatureType.rsa;
+}
+```
+
+`createKeys` never substitutes another algorithm: a type the device can't create fails with `BiometricError.notSupported`, before any prompt and without touching the key already stored under the alias. (Windows creating an RSA key for `ecdsa` is the one, long-standing exception.)
+
+What to weigh when choosing:
+
+- **StrongBox only implements RSA-2048 and P-256.** `rsa3072`, `ecdsaP384` and ML-DSA keys always live in the TEE, even on devices that have StrongBox, so on those devices you choose between the stronger algorithm and the separate secure element. `securityLevel` reports where a key ended up.
+- **The Secure Enclave only holds P-256 and ML-DSA keys.** RSA keys of either size are software keys that a Secure Enclave key wraps (`securityLevel: software`), and there is no P-384 option on iOS/macOS.
+- **P-384 and ML-DSA keys only sign.** `enableDecryption` with them returns `invalidInput`, and `decrypt()` returns `notSupported` for an ML-DSA key.
+- **ML-DSA is big.** An ML-DSA-65 public key is 1952 bytes and a signature 3309 bytes; ML-DSA-87 needs 2592 and 4627. Check size limits wherever you carry them (HTTP headers, QR codes, database columns).
+- **ML-DSA on iOS/macOS needs Xcode 26 or newer to build.** With an older Xcode the plugin still builds and reports these types as unsupported.
 
 ### Key Modes
 
@@ -51,16 +86,16 @@ The plugin supports different operational modes depending on the platform:
 
 #### Android
 
-Android supports three key modes:
+Android supports four key modes:
 
-1. **RSA Mode** (`SignatureType.rsa`):
-   - Hardware-backed RSA-2048 signing (Keystore/StrongBox)
+1. **RSA Mode** (`SignatureType.rsa`, `SignatureType.rsa3072`):
+   - Hardware-backed RSA-2048 signing (Keystore/StrongBox), or RSA-3072 (TEE)
    - Optional RSA decryption (OAEP padding, SHA-256 main digest, SHA-1 MGF1 digest)
    - Private key never leaves secure hardware
 
-2. **EC Signing-Only** (`SignatureType.ecdsa`, `enableDecryption: false`):
-   - Hardware-backed P-256 key in Keystore/StrongBox
-   - ECDSA signing only
+2. **EC Signing-Only** (`SignatureType.ecdsa` with `enableDecryption: false`, `SignatureType.ecdsaP384`):
+   - Hardware-backed P-256 key in Keystore/StrongBox, or P-384 key in the TEE
+   - ECDSA signing only (SHA-256 for P-256, SHA-384 for P-384)
    - No decryption support
 
 3. **Hybrid EC Mode** (`SignatureType.ecdsa`, `enableDecryption: true`):
@@ -69,9 +104,14 @@ Android supports three key modes:
    - Software EC private key encrypted using AES-256 GCM master key (Keystore/StrongBox)
    - Per-operation biometric authentication required for decryption
 
+4. **ML-DSA Mode** (`SignatureType.mlDsa65`, `SignatureType.mlDsa87`):
+   - Hardware-backed ML-DSA key in the TEE (Android 17+, KeyMint 5)
+   - Signing only
+   - Supports [key attestation](#hardware-key-attestation) like the other keystore keys
+
 #### iOS / macOS
 
-Apple platforms support two key modes (Secure Enclave only supports EC keys natively):
+Apple platforms support three key modes (the Secure Enclave holds P-256 keys and, from iOS 26 / macOS 26, ML-DSA keys):
 
 1. **EC Mode** (`SignatureType.ecdsa`):
    - Hardware-backed P-256 key in Secure Enclave
@@ -79,12 +119,17 @@ Apple platforms support two key modes (Secure Enclave only supports EC keys nati
    - Native ECIES decryption (`eciesEncryptionStandardX963SHA256AESGCM`)
    - Single key for both operations
 
-2. **RSA Mode** (`SignatureType.rsa`) - Hybrid Architecture:
-   - Software RSA-2048 key for **both signing and decryption**
+2. **RSA Mode** (`SignatureType.rsa`, `SignatureType.rsa3072`) - Hybrid Architecture:
+   - Software RSA-2048 or RSA-3072 key for **both signing and decryption**
    - RSA private key wrapped using ECIES with Secure Enclave EC public key
    - Hardware EC key is **only** used for wrapping/unwrapping the RSA key
    - Wrapped RSA key stored in Keychain as `kSecClassGenericPassword`
    - Per-operation biometric authentication required to unwrap RSA key
+
+3. **ML-DSA Mode** (`SignatureType.mlDsa65`, `SignatureType.mlDsa87`):
+   - ML-DSA key generated in the Secure Enclave (CryptoKit `SecureEnclave.MLDSA65` / `MLDSA87`), with the same access control as the EC key
+   - Signing only; no P-256 key is involved
+   - The Secure Enclave returns the key as an opaque blob only it can use, which the plugin stores in the Keychain
 
 
 
@@ -115,68 +160,203 @@ Apple platforms support two key modes (Secure Enclave only supports EC keys nati
 
 ## Backend Verification
 
-Perform verification on the server. Below are reference implementations.
+Perform verification on the server, against the public key you registered at enrollment.
+
+Which algorithm to verify with follows from that key:
+
+| Registered key | Signature | Verify as |
+|----------------|-----------|-----------|
+| RSA (2048 or 3072 bits) | RSASSA-PKCS1-v1_5, 256 or 384 bytes | SHA-256 with RSA |
+| EC P-256 | ECDSA, DER-encoded (`r`, `s`) | ECDSA with SHA-256 |
+| EC P-384 | ECDSA, DER-encoded (`r`, `s`) | ECDSA with SHA-384 |
+| ML-DSA-65 / ML-DSA-87 | 3309 / 4627 bytes | ML-DSA (FIPS 204), pure variant, empty context string |
+
+Take the algorithm from the registered key, never from a field sent along with a signature, and only accept the key types you expect. `publicKey` is a standard X.509 SubjectPublicKeyInfo on every platform, so every library below can tell the key type itself.
+
+The snippets take the plugin's `publicKey` (with `KeyFormat.pem`), the payload you asked the client to sign, and its `signature` (Base64).
 
 ### Node.js
 ```javascript
 const crypto = require('crypto');
 
 function verifySignature(publicKeyPem, payload, signatureBase64) {
-    const verify = crypto.createVerify('SHA256');
-    verify.update(payload); // The original string you sent to the plugin
-    verify.end();
+  const key = crypto.createPublicKey(publicKeyPem);
+  const signature = Buffer.from(signatureBase64, 'base64');
+  const data = Buffer.from(payload); // The original string you sent to the plugin
 
-    // Returns true if valid
-    return verify.verify(publicKeyPem, Buffer.from(signatureBase64, 'base64'));
+  switch (key.asymmetricKeyType) {
+    case 'rsa': // RSA-2048 and RSA-3072
+      return crypto.verify('sha256', data, key, signature);
+    case 'ec': {
+      // SHA-256 for P-256, SHA-384 for P-384
+      const digest = { prime256v1: 'sha256', secp384r1: 'sha384' }[
+        key.asymmetricKeyDetails.namedCurve
+      ];
+      return digest ? crypto.verify(digest, data, key, signature) : false;
+    }
+    case 'ml-dsa-65':
+    case 'ml-dsa-87': // Node.js 24.7 or newer
+      return crypto.verify(null, data, key, signature);
+    default:
+      return false; // Not a key type the plugin creates
+  }
 }
 ```
 ### Python
 ```python
-from cryptography.hazmat.primitives import hashes
-from cryptography.hazmat.primitives.asymmetric import padding
-from cryptography.hazmat.primitives import serialization
 import base64
+
+from cryptography.exceptions import InvalidSignature
+from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives.asymmetric import ec, padding, rsa
 
 def verify_signature(public_key_pem_str, payload_str, signature_base64_str):
     public_key = serialization.load_pem_public_key(public_key_pem_str.encode())
     signature = base64.b64decode(signature_base64_str)
-    
+    data = payload_str.encode()
+
     try:
-        # Assuming RSA (For EC, use ec.ECDSA(hashes.SHA256()))
-        public_key.verify(
-            signature,
-            payload_str.encode(),
-            padding.PKCS1v15(),
-            hashes.SHA256()
-        )
+        if isinstance(public_key, rsa.RSAPublicKey):  # RSA-2048 and RSA-3072
+            public_key.verify(signature, data, padding.PKCS1v15(), hashes.SHA256())
+        elif isinstance(public_key, ec.EllipticCurvePublicKey):
+            # SHA-256 for P-256, SHA-384 for P-384
+            digests = {"secp256r1": hashes.SHA256(), "secp384r1": hashes.SHA384()}
+            if public_key.curve.name not in digests:
+                return False
+            public_key.verify(signature, data, ec.ECDSA(digests[public_key.curve.name]))
+        else:
+            return False  # See below for ML-DSA
         return True
-    except Exception:
+    except InvalidSignature:
         return False
 ```
+
+Recent `cryptography` releases also load ML-DSA public keys (`cryptography.hazmat.primitives.asymmetric.mldsa`). Verify with their `verify(signature, data)`, without a context string.
 
 ### Go
 ```go
 import (
 	"crypto"
+	"crypto/ecdsa"
+	"crypto/elliptic"
 	"crypto/rsa"
 	"crypto/sha256"
+	"crypto/sha512"
 	"crypto/x509"
 	"encoding/base64"
 	"encoding/pem"
+	"errors"
 	"fmt"
 )
 
 func verify(pubPemStr, payload, sigBase64 string) error {
 	block, _ := pem.Decode([]byte(pubPemStr))
-	pub, _ := x509.ParsePKIXPublicKey(block.Bytes)
-	rsaPub := pub.(*rsa.PublicKey)
+	if block == nil {
+		return errors.New("not a PEM public key")
+	}
+	pub, err := x509.ParsePKIXPublicKey(block.Bytes)
+	if err != nil {
+		return err
+	}
+	sig, err := base64.StdEncoding.DecodeString(sigBase64)
+	if err != nil {
+		return err
+	}
 
-	hashed := sha256.Sum256([]byte(payload))
-	sig, _ := base64.StdEncoding.DecodeString(sigBase64)
-
-	return rsa.VerifyPKCS1v15(rsaPub, crypto.SHA256, hashed[:], sig)
+	switch key := pub.(type) {
+	case *rsa.PublicKey: // RSA-2048 and RSA-3072
+		hashed := sha256.Sum256([]byte(payload))
+		return rsa.VerifyPKCS1v15(key, crypto.SHA256, hashed[:], sig)
+	case *ecdsa.PublicKey: // SHA-256 for P-256, SHA-384 for P-384
+		var hashed []byte
+		switch key.Curve {
+		case elliptic.P256():
+			sum := sha256.Sum256([]byte(payload))
+			hashed = sum[:]
+		case elliptic.P384():
+			sum := sha512.Sum384([]byte(payload))
+			hashed = sum[:]
+		default:
+			return errors.New("unsupported curve")
+		}
+		if !ecdsa.VerifyASN1(key, hashed, sig) {
+			return errors.New("invalid signature")
+		}
+		return nil
+	default:
+		return fmt.Errorf("unsupported key type %T", pub)
+	}
 }
 ```
+
+Go's standard library gained ML-DSA with `crypto/mldsa` in Go 1.27. Go 1.26 and older reject an ML-DSA key in `ParsePKIXPublicKey` ("unknown public key algorithm").
+
+### OpenSSL
+```bash
+# RSA (2048 or 3072 bits) and ECDSA P-256
+openssl dgst -sha256 -verify public_key.pem -signature signature.bin payload.txt
+
+# ECDSA P-384
+openssl dgst -sha384 -verify public_key.pem -signature signature.bin payload.txt
+
+# ML-DSA-65 and ML-DSA-87 (OpenSSL 3.5 or newer)
+openssl pkeyutl -verify -pubin -inkey public_key.pem -rawin -in payload.txt -sigfile signature.bin
+```
+
+## Algorithm Agility And Key Rotation
+
+Signing keys can be replaced without a flag day. A forged signature only helps an attacker while your server still trusts the key it was forged for, so what protects you when an algorithm weakens is how quickly you can move users to another one. Two things make that possible.
+
+**On the server**
+
+- Store each registered public key as you received it and derive the algorithm from it, as in [Backend Verification](#backend-verification). Don't hard-code one algorithm in your schema or your verification code.
+- Keep the list of accepted algorithms (and a minimum RSA size) in configuration. Switching one off should tell the affected clients to upgrade their key, not just fail their sign-ins.
+- Refuse a replacement key that is weaker than the one it replaces.
+
+**In the app**, replace a key with named key aliases (the `keyAlias` parameter), so the old key keeps working until the server has accepted the new one:
+
+```dart
+const oldAlias = 'login-2025';
+const newAlias = 'login-2026';
+
+// 1. Create the new key next to the old one. Nothing is replaced yet.
+final created = await biometricSignature.createKeys(
+  keyAlias: newAlias,
+  keyFormat: KeyFormat.pem,
+  config: CreateKeysConfig(
+    signatureType: await pickSignatureType(biometricSignature),
+    failIfExists: true,
+  ),
+);
+if (created.code != BiometricError.success) return; // The old key still works.
+
+// 2. Sign a server challenge together with the new public key, with both keys.
+//    Each signature shows one prompt.
+final message = jsonEncode({
+  'challenge': challengeFromServer,
+  'newPublicKey': created.publicKey,
+});
+final byOldKey = await biometricSignature.createSignature(
+  payload: message,
+  keyAlias: oldAlias,
+);
+final byNewKey = await biometricSignature.createSignature(
+  payload: message,
+  keyAlias: newAlias,
+);
+
+// 3. Send the message and both signatures. The server checks the old key's
+//    signature (the registered key authorizes exactly this replacement) and the
+//    new key's (the client holds it, and the server can verify its algorithm),
+//    applies its policy, then swaps the keys.
+
+// 4. Only once the server has confirmed:
+await biometricSignature.deleteKeys(keyAlias: oldAlias);
+```
+
+If step 2 or 3 fails, delete the new alias and keep using the old key. `listKeyAliases()` finds a key that a crash left behind in between.
+
+The [Passwordless Login](https://github.com/chamodanethra/biometric_signature/tree/main/passwordless_login) example implements this flow end to end, with a server-side algorithm policy.
 
 ## Getting Started
 
@@ -186,7 +366,7 @@ To get started with Biometric Signature, follow these steps:
 
 ```yaml
 dependencies:
-  biometric_signature: ^13.3.0
+  biometric_signature: ^13.4.0
 ```
 
 |             | Android | iOS   | macOS  | Windows |
@@ -194,6 +374,8 @@ dependencies:
 | **Support** | SDK 23+ | 13.0+ | 10.15+ | 10+    |
 
 Minimum Flutter SDK: `3.24.5` (Dart `3.5.0`).
+
+ML-DSA keys need Android 17, iOS 26 or macOS 26 (see [Signature Types](#signature-types)). The minimum versions above are unchanged: on older systems those key types are simply reported as unsupported.
 
 #### Required Android build configuration
 
@@ -337,7 +519,7 @@ platform :osx, '10.15'
 This plugin uses **Windows Hello** (`Windows.Security.Credentials.KeyCredentialManager`) for biometric authentication on Windows 10 and later. Keys are typically backed by the device's **TPM (Trusted Platform Module)** for hardware-grade security.
 
 **Platform Limitations:**
-- **Key Type**: Windows Hello only supports **RSA-2048** keys (ECDSA requests are automatically promoted to RSA).
+- **Key Type**: Windows Hello only supports **RSA-2048** keys. `SignatureType.ecdsa` requests are automatically promoted to RSA; the other signature types return `notSupported`, and `isSignatureTypeSupported` is only `true` for `rsa`.
 - **Authentication**: Windows Hello **always authenticates** during key creation (`enforceBiometric` is effectively always `true`).
 - **Configuration**: `setInvalidatedByBiometricEnrollment` and `useDeviceCredentials` arguments are ignored on this platform.
 - **Decryption**: **Not supported**. The Windows Hello API is designed primarily for authentication (signing) and does not expose general decryption capabilities for these keys.
@@ -373,7 +555,7 @@ The plugin also supports secure decryption, ensuring that sensitive data transmi
 
 ![Biometric Decryption Lifecycle](https://raw.githubusercontent.com/chamodanethra/biometric_signature/main/assets/usecase-2.jpeg)
 
-1.  **Key Creation**: The device generates a key pair (EC or RSA) in secure hardware.
+1.  **Key Creation**: The device generates a key pair (EC or RSA) in secure hardware. Only `rsa`, `rsa3072` and `ecdsa` keys can decrypt; P-384 and ML-DSA keys only sign.
 2.  **Registration**: The public key is sent to the backend server.
 3.  **Encryption**: The server encrypts the sensitive payload using the public key.
 4.  **Authentication**: The encrypted payload is sent to the device. The user must authenticate biometrically to proceed.
@@ -593,7 +775,7 @@ This class provides methods to manage and utilize biometric authentication for s
 
 ### `createKeys({ keyAlias, config, keyFormat, promptMessage })`
 
-Generates a new key pair (RSA 2048 or EC) for biometric authentication. The private key is securely stored on the device.
+Generates a new key pair (RSA, ECDSA or ML-DSA; see [Signature Types](#signature-types)) for biometric authentication. The private key is securely stored on the device.
 
 - **Parameters**:
   - `keyAlias`: Optional name for this key pair. Different aliases create independent key pairs. When `null`, the default alias is used.
@@ -603,8 +785,9 @@ Generates a new key pair (RSA 2048 or EC) for biometric authentication. The priv
 
 - **Returns**: `Future<KeyCreationResult>`.
   - `publicKey`: The formatted public key string (Base64 or PEM).
-  - `code`: `BiometricError` code (e.g., `success`, `userCanceled`, `keyAlreadyExists`).
+  - `code`: `BiometricError` code (e.g., `success`, `userCanceled`, `keyAlreadyExists`, `notSupported`).
   - `error`: Descriptive error message.
+  - `algorithm` / `keySize`: what was created, as `getKeyInfo` reports it.
   - `attestationCertificateChain`: DER X.509 attestation chain of the new key, leaf first. Android only, and only when `attestationChallenge` was set; see [Hardware Key Attestation](#hardware-key-attestation).
   - `attestationErrorCode` / `attestationError`: why the key was created without attestation although `attestationChallenge` was set. Only when `attestationMode` fell back; see [Falling back to an unattested key](#falling-back-to-an-unattested-key).
   - `securityLevel`: where the new key lives; see [Key security level and policy](#key-security-level-and-policy).
@@ -613,12 +796,12 @@ Generates a new key pair (RSA 2048 or EC) for biometric authentication. The priv
 
 | Option | Platforms | Default | Description |
 |--------|-----------|---------|-------------|
-| `signatureType` | Android/iOS/macOS | `SignatureType.rsa` | `SignatureType.rsa` or `SignatureType.ecdsa` |
+| `signatureType` | All | `SignatureType.rsa` | `rsa`, `ecdsa`, `rsa3072`, `ecdsaP384`, `mlDsa65` or `mlDsa87`. Returns `notSupported` for a type the device can't create; see [Signature Types](#signature-types) |
 | `enforceBiometric` | Android/iOS/macOS | `false` | Require biometric during key creation |
 | `setInvalidatedByBiometricEnrollment` | Android/iOS/macOS | `true` | Invalidate key on biometric changes |
 | `useDeviceCredentials` | Android/iOS/macOS | `false` | Allow PIN/passcode fallback |
 | `requireAuthentication` | Android/iOS/macOS | `true` | Require authentication at signing/decryption time. With `false`, the key signs and decrypts without a prompt, which on Android also works without a foreground activity |
-| `enableDecryption` | Android | `false` | Enable decryption capability |
+| `enableDecryption` | Android | `false` | Enable decryption capability. Returns `invalidInput` with `ecdsaP384` and the ML-DSA types, which only sign |
 | `failIfExists` | All | `false` | Fail with `keyAlreadyExists` if key already exists |
 | `promptSubtitle` | Android | none | Subtitle for biometric prompt |
 | `promptDescription` | Android | none | Description for biometric prompt |
@@ -866,6 +1049,28 @@ if (availability.canAuthenticate) {
 }
 ```
 
+### `isSignatureTypeSupported(type)`
+
+Whether `createKeys` can create a key of exactly this `SignatureType` on this device. It never prompts and creates nothing that persists.
+
+- **Parameters**:
+  - `type`: The `SignatureType` to ask about.
+- **Returns**: `Future<bool>`.
+  - **Android**: `mlDsa65` and `mlDsa87` need Android 17 and a TEE running KeyMint 5 or later. Every other type is supported.
+  - **iOS/macOS**: `mlDsa65` and `mlDsa87` need iOS 26 / macOS 26 and a Secure Enclave that can generate them. `ecdsaP384` is never supported.
+  - **Windows**: only `rsa`. (`createKeys` still accepts `ecdsa` there, but creates an RSA-2048 key for it.)
+
+It only looks at the algorithm, not at biometric enrollment or the screen lock: use `biometricAuthAvailable()` and `isDeviceLockSet()` for those.
+
+```dart
+final type = await biometricSignature.isSignatureTypeSupported(SignatureType.mlDsa65)
+    ? SignatureType.mlDsa65
+    : SignatureType.ecdsa;
+final result = await biometricSignature.createKeys(
+  config: CreateKeysConfig(signatureType: type),
+);
+```
+
 ### `getKeyInfo({ keyAlias, checkValidity, keyFormat })`
 
 Retrieves detailed information about existing biometric keys without prompting for authentication.
@@ -877,8 +1082,8 @@ Retrieves detailed information about existing biometric keys without prompting f
 - **Returns**: `Future<KeyInfo>`.
   - `exists`: Whether any biometric key exists.
   - `isValid`: Key validity status (only populated when `checkValidity: true`).
-  - `algorithm`: `"RSA"` or `"EC"`.
-  - `keySize`: Key size in bits (e.g., 2048, 256).
+  - `algorithm`: `"RSA"`, `"EC"`, `"ML-DSA-65"` or `"ML-DSA-87"`.
+  - `keySize`: Key size in bits: the modulus for RSA (2048 or 3072), the curve for EC (256 or 384), and the public key for ML-DSA (15616 for ML-DSA-65, 20736 for ML-DSA-87).
   - `isHybridMode`: Whether using hybrid signing/decryption keys.
   - `publicKey`: The signing public key.
   - `decryptingPublicKey`: Decryption key (hybrid mode only).
@@ -905,10 +1110,10 @@ if (info.exists && (info.isValid ?? true)) {
 
 | `KeySecurityLevel` | Platforms | Meaning |
 |--------------------|-----------|---------|
-| `strongBox` | Android 9+ | A StrongBox secure element (a separate chip). |
+| `strongBox` | Android 9+ | A StrongBox secure element (a separate chip). Only RSA-2048 and P-256 keys can be there. |
 | `trustedEnvironment` | Android | The Trusted Execution Environment. |
 | `secureHardware` | Android | Secure hardware the OS can't name further. Android 9–11 can't tell StrongBox from the TEE, so keys on devices that have StrongBox report this there. |
-| `secureEnclave` | iOS/macOS | The Secure Enclave (EC keys). |
+| `secureEnclave` | iOS/macOS | The Secure Enclave (P-256 and ML-DSA keys). |
 | `software` | Android, iOS/macOS | Outside secure hardware. On iOS/macOS this is every RSA key: the Secure Enclave can't hold RSA keys, so the RSA private key is stored encrypted by a Secure Enclave key but signs and decrypts in app memory. |
 
 It is `null` on Windows (Windows Hello doesn't say whether the TPM holds the key). In Android hybrid mode it describes the signing key; the decryption key is a software key wrapped by a keystore AES key. New values may be added in minor releases, so avoid exhaustive switches over `KeySecurityLevel`.
@@ -1378,3 +1583,58 @@ In v11.x and earlier, callers had to opt into the legacy v2.x → Secure Enclave
 v12 removes the flag. The iOS plugin now checks the keychain itself: a migration is performed only when *(a)* `keyAlias == nil`, *(b)* no modern EC key exists, and *(c)* a legacy unwrapped RSA private key is actually present. If any of those is false, the call routes straight to the EC path (or, if a wrapped RSA already exists, the hybrid RSA path). Apps no longer need to know or care.
 
 If you were already passing `shouldMigrate: false`, deleting the line is a no-op. If you were passing `shouldMigrate: true`, deleting the line is also safe — the auto-detection will run the migration in exactly the same scenarios where it would have succeeded under v11.x, and skip it cleanly in the scenarios where v11.x would have errored.
+
+### Migrating from v12 to v13
+
+**v13.0.0** has two breaking changes. Everything added since (13.1 to 13.4) is opt-in, but some
+of it needs a line or two in code that switches over enums or implements the platform interface.
+
+#### Breaking in 13.0.0
+
+- **`setInvalidatedByBiometricEnrollment` now defaults to `true` on every platform.** Android
+  already behaved that way. On iOS and macOS, a `createKeys` call that leaves the flag unset now
+  creates a `.biometryCurrentSet` key, which is permanently invalidated when a face or
+  fingerprint is enrolled or removed. Keys that already exist are not affected. To keep the old
+  behaviour for new keys, pass it explicitly:
+
+  ```dart
+  CreateKeysConfig(setInvalidatedByBiometricEnrollment: false)
+  ```
+
+  Otherwise, handle `BiometricError.keyInvalidated` by creating a new key and registering its
+  public key again; `getKeyInfo(checkValidity: true)` detects it ahead of time.
+- **`BiometricError` has two new values**, `authenticationFailed` and `notInteractive`, and
+  several failures that used to be `unknown` are now reported as these, as `systemCanceled` or
+  as `notAvailable`. Add the cases to exhaustive `switch`es, and check code that treated
+  `unknown` as "try again": a failed biometric attempt is now `authenticationFailed`.
+
+#### Behaviour that changed in 13.1 to 13.4
+
+- **iOS/macOS RSA keys** report `isHybridMode: false` and return their key in `publicKey` from
+  `getKeyInfo` (13.1.0). Encrypt RSA-OAEP payloads against `publicKey`, not
+  `decryptingPublicKey`. Keys created with 11.1.0 or later decrypt RSA-OAEP only.
+- **`decrypt` and `createSignature` validate their input before any prompt** (13.1.0): an
+  empty, malformed or impossible payload is `invalidInput`, and base64 is decoded strictly.
+- **A missing key is `keyNotFound` on Android too** (13.1.0), and an invalidated key is
+  `keyInvalidated` on iOS/macOS without a prompt.
+- **An invalid `attestationChallenge` is `invalidInput` on every platform** (13.2.0).
+- **A key type the device can't create is `notSupported`** (13.4.0), before any prompt and
+  before the key under the alias is deleted. Only `ecdsa` on Windows still creates an RSA key.
+
+#### Source changes you may need
+
+- **Exhaustive switches:** `SignatureType` gained `rsa3072`, `ecdsaP384`, `mlDsa65` and `mlDsa87`
+  (13.4.0), and `KeySecurityLevel` and `AttestationMode` are new enums that may gain values in
+  minor releases. Give such switches a default.
+- **Classes that `implements BiometricSignaturePlatform`** (usually mocks) need the methods added
+  since v12: `biometricAuthAvailableWithStrength` and `listKeyAliases` (13.3.0), and
+  `isSignatureTypeSupported` (13.4.0). Classes that `extends` it keep compiling.
+
+#### New in v13, all opt-in
+
+- Android [hardware key attestation](#hardware-key-attestation) with `attestationChallenge` and
+  `attestationMode` (13.1.0, 13.2.0).
+- `securityLevel` and the key's effective policy in `getKeyInfo`, `listKeyAliases()`,
+  `cancelButtonText` on iOS/macOS and `biometricAuthAvailable(biometricStrength:)` (13.3.0).
+- RSA-3072, ECDSA P-384 and ML-DSA [signature types](#signature-types) with
+  `isSignatureTypeSupported()` (13.4.0).

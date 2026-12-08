@@ -12,6 +12,7 @@ import '../widgets/signing_trace.dart';
 import 'preflight_screen.dart';
 import 'recovery_screen.dart';
 import 'session_screen.dart';
+import 'upgrade_key_screen.dart';
 
 /// Signs in by signing a server nonce, and shows the signing trace.
 ///
@@ -160,6 +161,10 @@ class _LoginScreenState extends State<LoginScreen> {
             onRetry: _signIn,
             onUnlock: _unlockThenSignIn,
             onPreflight: () => _open(const PreflightScreen()),
+            onUpgradeKey: account == null
+                ? null
+                : () =>
+                    _open(UpgradeKeyScreen(account: account), replace: true),
             onRebind: () => _open(
               RecoveryScreen(
                 account: outcome is NeedsRebind<SignIn>
