@@ -3,6 +3,7 @@ import 'package:examples_shared/ui.dart';
 import 'package:flutter/material.dart';
 
 import '../client/auth_client.dart';
+import '../client/key_types.dart';
 
 String _time(DateTime t) {
   final l = t.toLocal();
@@ -107,9 +108,7 @@ class SigningTraceView extends StatelessWidget {
               children: [
                 KeyValueRow(
                   label: 'Algorithm',
-                  value: t.algorithm == null
-                      ? ''
-                      : '${t.algorithm} ${t.keySize ?? ''}'.trim(),
+                  value: t.keyType?.label ?? '',
                   copyable: false,
                 ),
                 if (t.signature != null)

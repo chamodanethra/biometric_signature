@@ -205,7 +205,7 @@ class _AliasCard extends StatelessWidget {
       title: alias.isDefault ? 'Default alias (keyAlias: null)' : alias.label,
       subtitle: record == null
           ? null
-          : 'Created in this session (${record.result.algorithm ?? '?'}'
+          : 'Created in this session (${record.result.keyType?.name ?? '?'}'
               '${record.isSilent ? ', silent' : ''})',
       trailing: status,
       child: Column(

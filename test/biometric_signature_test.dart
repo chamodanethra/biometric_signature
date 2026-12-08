@@ -6,8 +6,8 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:plugin_platform_interface/plugin_platform_interface.dart';
 
 /// A platform written before `biometricAuthAvailableWithStrength`,
-/// `listKeyAliases` and `isSignatureTypeSupported` existed: it only overrides
-/// `biometricAuthAvailable()`.
+/// `listKeyAliases`, `supportedKeyTypes` and `supportedDecryptionAlgorithms`
+/// existed: it only overrides `biometricAuthAvailable()`.
 class LegacyBiometricSignaturePlatform extends BiometricSignaturePlatform {
   @override
   Future<BiometricAvailability> biometricAuthAvailable() async =>
@@ -24,10 +24,9 @@ class MockBiometricSignaturePlatform
     reason: null,
   );
   bool _shouldThrowError = false;
-  SignatureType _signatureType = SignatureType.rsa;
 
   /// The types this fake device can create, as a real one reports them.
-  Set<SignatureType> supportedTypes = SignatureType.values.toSet();
+  Set<KeyType> supportedTypes = KeyType.values.toSet();
 
   // Track which aliases have been "created" to test failIfExists
   final Set<String> _createdAliases = {};
@@ -51,10 +50,6 @@ class MockBiometricSignaturePlatform
 
   void setShouldThrowError(bool value) {
     _shouldThrowError = value;
-  }
-
-  void setSignatureType(SignatureType type) {
-    _signatureType = type;
   }
 
   void addCreatedAlias(String alias) {
@@ -88,8 +83,7 @@ class MockBiometricSignaturePlatform
     return KeyInfo(
       exists: true,
       isValid: true,
-      algorithm: 'RSA',
-      keySize: 2048,
+      keyType: KeyType.rsa2048,
       isHybridMode: false,
       publicKey: 'test_public_key_$effectiveAlias',
       attestationCertificateChain:
@@ -125,20 +119,17 @@ class MockBiometricSignaturePlatform
       _attestedAliases.remove(effectiveAlias);
     }
 
-    final type = config?.signatureType ?? _signatureType;
-    final (algorithm, keySize) = switch (type) {
-      SignatureType.rsa => ('RSA', 2048),
-      SignatureType.ecdsa => ('EC', 256),
-      SignatureType.rsa3072 => ('RSA', 3072),
-      SignatureType.ecdsaP384 => ('EC', 384),
-      SignatureType.mlDsa65 => ('ML-DSA-65', 15616),
-      SignatureType.mlDsa87 => ('ML-DSA-87', 20736),
-    };
+    // Like the plugin: the first requested type the device can create.
+    final requested = config?.keyTypes ?? const [KeyType.rsa2048];
+    final type = requested.where(supportedTypes.contains).firstOrNull;
+    if (type == null) {
+      _createdAliases.remove(effectiveAlias);
+      return KeyCreationResult(code: BiometricError.notSupported);
+    }
     return KeyCreationResult(
       publicKey: 'test_public_key_$effectiveAlias',
       code: BiometricError.success,
-      algorithm: algorithm,
-      keySize: keySize,
+      keyType: type,
       attestationCertificateChain: attested ? attestationChain : null,
     );
   }
@@ -159,8 +150,7 @@ class MockBiometricSignaturePlatform
       signature: 'test_signature_$effectiveAlias',
       publicKey: 'test_public_key_$effectiveAlias',
       code: BiometricError.success,
-      algorithm: 'RSA',
-      keySize: 2048,
+      keyType: KeyType.rsa2048,
     );
   }
 
@@ -180,8 +170,7 @@ class MockBiometricSignaturePlatform
       signature: 'test_signature_bytes_$effectiveAlias',
       publicKey: 'test_public_key_$effectiveAlias',
       code: BiometricError.success,
-      algorithm: 'RSA',
-      keySize: 2048,
+      keyType: KeyType.rsa2048,
     );
   }
 
@@ -246,8 +235,23 @@ class MockBiometricSignaturePlatform
   }
 
   @override
-  Future<bool> isSignatureTypeSupported(SignatureType type) async =>
-      supportedTypes.contains(type);
+  Future<Set<KeyType>> supportedKeyTypes(Set<KeyType>? typesToCheck) async =>
+      typesToCheck == null
+          ? {...supportedTypes}
+          : supportedTypes.intersection(typesToCheck);
+
+  /// The decryption algorithms this fake device can create keys for.
+  Set<DecryptionAlgorithm> decryptionAlgorithms = {
+    DecryptionAlgorithm.classical,
+  };
+
+  @override
+  Future<Set<DecryptionAlgorithm>> supportedDecryptionAlgorithms(
+    Set<DecryptionAlgorithm>? algorithmsToCheck,
+  ) async =>
+      algorithmsToCheck == null
+          ? {...decryptionAlgorithms}
+          : decryptionAlgorithms.intersection(algorithmsToCheck);
 }
 
 void main() {
@@ -321,13 +325,17 @@ void main() {
         throwsUnimplementedError,
       );
       await expectLater(
-        BiometricSignature().isSignatureTypeSupported(SignatureType.mlDsa65),
+        BiometricSignature().supportedKeyTypes(),
+        throwsUnimplementedError,
+      );
+      await expectLater(
+        BiometricSignature().supportedDecryptionAlgorithms(),
         throwsUnimplementedError,
       );
     });
   });
 
-  group('isSignatureTypeSupported', () {
+  group('supportedKeyTypes', () {
     late BiometricSignature biometricSignature;
     late MockBiometricSignaturePlatform fakePlatform;
 
@@ -337,39 +345,88 @@ void main() {
       BiometricSignaturePlatform.instance = fakePlatform;
     });
 
-    test('reports each type as the platform does', () async {
+    test('reports the types the platform does, as a set', () async {
       fakePlatform.supportedTypes = {
-        SignatureType.rsa,
-        SignatureType.ecdsa,
-        SignatureType.mlDsa65,
+        KeyType.rsa2048,
+        KeyType.ecdsaP256,
+        KeyType.mlDsa65,
       };
 
-      expect(
-        [
-          for (final type in SignatureType.values)
-            if (await biometricSignature.isSignatureTypeSupported(type)) type,
-        ],
-        [SignatureType.rsa, SignatureType.ecdsa, SignatureType.mlDsa65],
-      );
+      expect(await biometricSignature.supportedKeyTypes(), {
+        KeyType.rsa2048,
+        KeyType.ecdsaP256,
+        KeyType.mlDsa65,
+      });
     });
 
-    test('new key types report their own algorithm and size', () async {
-      final sizes = <SignatureType, (String?, int?)>{};
-      for (final type in SignatureType.values) {
+    test('typesToCheck limits the answer', () async {
+      fakePlatform.supportedTypes = {KeyType.rsa2048, KeyType.mlDsa65};
+
+      expect(
+        await biometricSignature.supportedKeyTypes(
+          {KeyType.mlDsa65, KeyType.mlDsa87},
+        ),
+        {KeyType.mlDsa65},
+      );
+      expect(await biometricSignature.supportedKeyTypes({}), isEmpty);
+    });
+
+    test('createKeys reports the type it created', () async {
+      final created = <KeyType, KeyType?>{};
+      for (final type in KeyType.values) {
         final result = await biometricSignature.createKeys(
-          config: CreateKeysConfig(signatureType: type),
+          config: CreateKeysConfig(keyTypes: [type]),
         );
-        sizes[type] = (result.algorithm, result.keySize);
+        created[type] = result.keyType;
       }
 
-      expect(sizes, {
-        SignatureType.rsa: ('RSA', 2048),
-        SignatureType.ecdsa: ('EC', 256),
-        SignatureType.rsa3072: ('RSA', 3072),
-        SignatureType.ecdsaP384: ('EC', 384),
-        SignatureType.mlDsa65: ('ML-DSA-65', 15616),
-        SignatureType.mlDsa87: ('ML-DSA-87', 20736),
-      });
+      expect(created, {for (final type in KeyType.values) type: type});
+    });
+
+    test('createKeys takes the first type of the list the device has',
+        () async {
+      fakePlatform.supportedTypes = {KeyType.ecdsaP256, KeyType.rsa2048};
+
+      final result = await biometricSignature.createKeys(
+        config: CreateKeysConfig(
+          keyTypes: [KeyType.mlDsa87, KeyType.ecdsaP256, KeyType.rsa2048],
+        ),
+      );
+      expect(result.code, BiometricError.success);
+      expect(result.keyType, KeyType.ecdsaP256);
+
+      final none = await biometricSignature.createKeys(
+        config: CreateKeysConfig(keyTypes: [KeyType.mlDsa87, KeyType.mlDsa65]),
+      );
+      expect(none.code, BiometricError.notSupported);
+      expect(none.keyType, isNull);
+    });
+  });
+
+  group('supportedDecryptionAlgorithms', () {
+    test('reports the algorithms the platform does, as a set', () async {
+      final fakePlatform = MockBiometricSignaturePlatform();
+      BiometricSignaturePlatform.instance = fakePlatform;
+      final biometricSignature = BiometricSignature();
+
+      expect(
+        await biometricSignature.supportedDecryptionAlgorithms(),
+        {DecryptionAlgorithm.classical},
+      );
+      expect(
+        await biometricSignature
+            .supportedDecryptionAlgorithms({DecryptionAlgorithm.classical}),
+        {DecryptionAlgorithm.classical},
+      );
+
+      // A platform whose keys can't decrypt, as on Windows.
+      fakePlatform.decryptionAlgorithms = {};
+      expect(await biometricSignature.supportedDecryptionAlgorithms(), isEmpty);
+      expect(
+        await biometricSignature
+            .supportedDecryptionAlgorithms({DecryptionAlgorithm.classical}),
+        isEmpty,
+      );
     });
   });
 
@@ -417,8 +474,7 @@ void main() {
 
       final result = await biometricSignature.createKeys();
       expect(result.publicKey, 'test_public_key_biometric_key');
-      expect(result.algorithm, 'RSA');
-      expect(result.keySize, 2048);
+      expect(result.keyType, KeyType.rsa2048);
       expect(result.code, BiometricError.success);
     });
 
@@ -429,10 +485,9 @@ void main() {
       BiometricSignaturePlatform.instance = fakePlatform;
 
       final result = await biometricSignature.createKeys(
-        config: CreateKeysConfig(signatureType: SignatureType.ecdsa),
+        config: CreateKeysConfig(keyTypes: [KeyType.ecdsaP256]),
       );
-      expect(result.algorithm, 'EC');
-      expect(result.keySize, 256);
+      expect(result.keyType, KeyType.ecdsaP256);
     });
 
     test('with config options', () async {
@@ -443,7 +498,7 @@ void main() {
 
       final result = await biometricSignature.createKeys(
         config: CreateKeysConfig(
-          enableDecryption: true,
+          decryptionAlgorithms: [DecryptionAlgorithm.classical],
           promptSubtitle: 'Test subtitle',
           enforceBiometric: true,
           setInvalidatedByBiometricEnrollment: true,
@@ -918,7 +973,7 @@ void main() {
         () async {
       final result = await biometricSignature.createKeys(
         config: CreateKeysConfig(
-          signatureType: SignatureType.ecdsa,
+          keyTypes: [KeyType.ecdsaP256],
           attestationChallenge: challenge,
         ),
       );
@@ -988,7 +1043,8 @@ void main() {
         'getKeyInfo',
         'biometricAuthAvailable',
         'listKeyAliases',
-        'isSignatureTypeSupported',
+        'supportedKeyTypes',
+        'supportedDecryptionAlgorithms',
       ]) {
         messenger().setMockMessageHandler('$channelPrefix.$method', null);
       }
@@ -1171,11 +1227,11 @@ void main() {
       expect(sent, [null]);
     });
 
-    test('SignatureType keeps its wire indices', () {
+    test('KeyType keeps its wire indices', () {
       // The codec sends the index, so values may only ever be appended.
-      expect(SignatureType.values.map((type) => type.name), [
-        'rsa',
-        'ecdsa',
+      expect(KeyType.values.map((type) => type.name), [
+        'rsa2048',
+        'ecdsaP256',
         'rsa3072',
         'ecdsaP384',
         'mlDsa65',
@@ -1183,49 +1239,70 @@ void main() {
       ]);
     });
 
-    test('createKeys sends every signatureType', () async {
-      final sentTypes = <SignatureType?>[];
+    test('createKeys sends keyTypes in order, and decodes the chosen type',
+        () async {
+      final sentTypes = <List<KeyType>?>[];
       messenger().setMockMessageHandler('$channelPrefix.createKeys', (
         ByteData? message,
       ) async {
         final args = codec.decodeMessage(message)! as List<Object?>;
-        sentTypes.add((args[1] as CreateKeysConfig?)?.signatureType);
+        final keyTypes = (args[1] as CreateKeysConfig?)?.keyTypes;
+        sentTypes.add(keyTypes);
         return codec.encodeMessage(<Object?>[
-          KeyCreationResult(code: BiometricError.success),
+          KeyCreationResult(
+            code: BiometricError.success,
+            keyType: keyTypes?.last,
+          ),
         ]);
       });
 
-      for (final type in SignatureType.values) {
-        await BiometricSignature().createKeys(
-          config: CreateKeysConfig(signatureType: type),
+      final preference = [KeyType.mlDsa87, KeyType.ecdsaP384, KeyType.rsa2048];
+      final chosen = await BiometricSignature().createKeys(
+        config: CreateKeysConfig(keyTypes: preference),
+      );
+      for (final type in KeyType.values) {
+        final result = await BiometricSignature().createKeys(
+          config: CreateKeysConfig(keyTypes: [type]),
         );
+        expect(result.keyType, type);
       }
-      await BiometricSignature().createKeys(config: CreateKeysConfig());
+      final unset = await BiometricSignature().createKeys(
+        config: CreateKeysConfig(),
+      );
 
-      expect(sentTypes, [...SignatureType.values, null]);
+      expect(sentTypes, [
+        preference,
+        for (final type in KeyType.values) [type],
+        null,
+      ]);
+      expect(chosen.keyType, KeyType.rsa2048);
+      expect(unset.keyType, isNull);
     });
 
-    test('isSignatureTypeSupported sends the type and decodes the answer',
+    test('supportedKeyTypes sends the types to check and decodes the answer',
         () async {
-      final sentTypes = <Object?>[];
-      messenger()
-          .setMockMessageHandler('$channelPrefix.isSignatureTypeSupported', (
+      final sent = <Object?>[];
+      messenger().setMockMessageHandler('$channelPrefix.supportedKeyTypes', (
         ByteData? message,
       ) async {
         final args = codec.decodeMessage(message)! as List<Object?>;
-        sentTypes.add(args.single);
+        sent.add(args.single);
         return codec.encodeMessage(<Object?>[
-          args.single == SignatureType.mlDsa87,
+          <KeyType>[KeyType.rsa2048, KeyType.mlDsa87],
         ]);
       });
 
-      final answers = [
-        for (final type in SignatureType.values)
-          await BiometricSignature().isSignatureTypeSupported(type),
-      ];
+      final all = await BiometricSignature().supportedKeyTypes();
+      final some = await BiometricSignature().supportedKeyTypes(
+        {KeyType.mlDsa87, KeyType.mlDsa65},
+      );
 
-      expect(sentTypes, SignatureType.values);
-      expect(answers, [false, false, false, false, false, true]);
+      expect(sent, [
+        null,
+        [KeyType.mlDsa87, KeyType.mlDsa65],
+      ]);
+      expect(all, {KeyType.rsa2048, KeyType.mlDsa87});
+      expect(some, {KeyType.rsa2048, KeyType.mlDsa87});
     });
 
     test('listKeyAliases decodes null for the default alias', () async {
@@ -1241,6 +1318,73 @@ void main() {
         await BiometricSignature().listKeyAliases(),
         [null, 'auth', 'payment'],
       );
+    });
+
+    test('DecryptionAlgorithm keeps its wire indices', () {
+      // Pigeon sends an enum as its index: values may only be appended.
+      expect(DecryptionAlgorithm.values, [DecryptionAlgorithm.classical]);
+    });
+
+    test('createKeys sends decryptionAlgorithms in order', () async {
+      final sent = <List<DecryptionAlgorithm>?>[];
+      messenger().setMockMessageHandler('$channelPrefix.createKeys', (
+        ByteData? message,
+      ) async {
+        final args = codec.decodeMessage(message)! as List<Object?>;
+        sent.add((args[1] as CreateKeysConfig?)?.decryptionAlgorithms);
+        return codec.encodeMessage(<Object?>[
+          KeyCreationResult(
+            code: BiometricError.success,
+            keyType: KeyType.ecdsaP256,
+            isHybridMode: true,
+            decryptionAlgorithm: DecryptionAlgorithm.classical,
+            decryptingPublicKey: 'spki',
+          ),
+        ]);
+      });
+
+      const preference = [DecryptionAlgorithm.classical];
+      KeyCreationResult? last;
+      for (final algorithms in [preference, <DecryptionAlgorithm>[], null]) {
+        last = await BiometricSignature().createKeys(
+          config: CreateKeysConfig(
+            keyTypes: [KeyType.ecdsaP256],
+            decryptionAlgorithms: algorithms,
+          ),
+        );
+      }
+
+      expect(sent, [preference, <DecryptionAlgorithm>[], null]);
+      expect(last?.isHybridMode, isTrue);
+      expect(last?.keyType, KeyType.ecdsaP256);
+      expect(last?.decryptionAlgorithm, DecryptionAlgorithm.classical);
+      expect(last?.decryptingPublicKey, 'spki');
+    });
+
+    test('supportedDecryptionAlgorithms sends what to check', () async {
+      final sent = <Object?>[];
+      messenger().setMockMessageHandler(
+          '$channelPrefix.supportedDecryptionAlgorithms', (
+        ByteData? message,
+      ) async {
+        final args = codec.decodeMessage(message)! as List<Object?>;
+        sent.add(args.single);
+        return codec.encodeMessage(<Object?>[
+          <DecryptionAlgorithm>[DecryptionAlgorithm.classical],
+        ]);
+      });
+
+      final all = await BiometricSignature().supportedDecryptionAlgorithms();
+      final one = await BiometricSignature().supportedDecryptionAlgorithms(
+        {DecryptionAlgorithm.classical},
+      );
+
+      expect(sent, [
+        null,
+        [DecryptionAlgorithm.classical],
+      ]);
+      expect(all, {DecryptionAlgorithm.classical});
+      expect(one, {DecryptionAlgorithm.classical});
     });
   });
 }

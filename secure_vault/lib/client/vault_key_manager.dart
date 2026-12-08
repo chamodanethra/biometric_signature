@@ -86,14 +86,17 @@ class VaultKeyManager {
       keyFormat: KeyFormat.base64,
       promptMessage: 'Create your vault key',
       config: CreateKeysConfig(
-        signatureType: choice == VaultKeyChoice.rsa
-            ? SignatureType.rsa
-            : SignatureType.ecdsa,
-        // Android only: EC becomes hybrid (hardware signing key + a software
-        // EC decryption key wrapped by a biometric-bound AES key), RSA gets
-        // the OAEP decrypt purpose. iOS/macOS keys always decrypt and ignore
-        // this flag.
-        enableDecryption: true,
+        // One entry in each list: the user chose a key type, so nothing else
+        // may be created in its place. (An app that just wants the best key
+        // a device has lists several, in order of preference.)
+        keyTypes: [
+          choice == VaultKeyChoice.rsa ? KeyType.rsa2048 : KeyType.ecdsaP256,
+        ],
+        // A vault key has to decrypt. On Android this makes an EC key hybrid
+        // (hardware signing key + a software EC decryption key wrapped by a
+        // biometric-bound AES key) and gives an RSA key the OAEP decrypt
+        // purpose; iOS/macOS RSA and P-256 keys always decrypt.
+        decryptionAlgorithms: [DecryptionAlgorithm.classical],
         // A new fingerprint or face permanently disables the key: items
         // sealed to it become unreadable (crypto-shredding).
         setInvalidatedByBiometricEnrollment: true,
@@ -130,30 +133,28 @@ class VaultKeyManager {
   /// Resolves how to seal items for [key] on this platform.
   EncryptionScheme resolveScheme(KeyMaterial key) => EncryptionTarget.resolve(
         platform: platform,
-        algorithm: key.algorithm,
+        keyType: key.keyType,
         publicKey: key.publicKey,
         decryptingPublicKey: key.decryptingPublicKey,
-        decryptingAlgorithm: key.decryptingAlgorithm,
+        decryptionAlgorithm: key.decryptionAlgorithm,
         isHybridMode: key.isHybridMode,
       );
 
   /// Key material from a `createKeys` result.
   static KeyMaterial materialFromCreation(KeyCreationResult r) => KeyMaterial(
-        algorithm: r.algorithm,
-        keySize: r.keySize,
+        keyType: r.keyType?.name,
         publicKey: r.publicKey,
         decryptingPublicKey: r.decryptingPublicKey,
-        decryptingAlgorithm: r.decryptingAlgorithm,
+        decryptionAlgorithm: r.decryptionAlgorithm?.name,
         isHybridMode: r.isHybridMode,
       );
 
   /// Key material from a `getKeyInfo` result.
   static KeyMaterial materialFromInfo(KeyInfo i) => KeyMaterial(
-        algorithm: i.algorithm,
-        keySize: i.keySize,
+        keyType: i.keyType?.name,
         publicKey: i.publicKey,
         decryptingPublicKey: i.decryptingPublicKey,
-        decryptingAlgorithm: i.decryptingAlgorithm,
+        decryptionAlgorithm: i.decryptionAlgorithm?.name,
         isHybridMode: i.isHybridMode,
       );
 
@@ -179,7 +180,7 @@ class VaultKeyManager {
         return choice == VaultKeyChoice.ec
             ? 'One Secure Enclave P-256 key that signs and decrypts. Items are '
                 "sealed with Apple's ECIES (X9.63-SHA256, AES-GCM) to "
-                'publicKey. enableDecryption is not needed here.'
+                'publicKey. It decrypts whether asked to or not.'
             : 'An RSA-2048 key stored wrapped by a Secure Enclave key; it '
                 'signs and decrypts. Items are sealed with RSA-OAEP (SHA-256, '
                 'MGF1-SHA-256) to publicKey: at most 190 bytes each, so longer '

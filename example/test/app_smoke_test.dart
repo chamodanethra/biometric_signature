@@ -116,15 +116,17 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
-  testWidgets('the Device screen asks about every signature type on launch',
+  testWidgets('the Device screen asks for the supported key types on launch',
       (tester) async {
     final fake = await _pumpExplorer(tester, DevicePlatform.ios);
+    // One call for the whole set, not one per type.
     expect(
       [
         for (final call in fake.calls)
-          if (call.method == 'isSignatureTypeSupported') call.arguments['type'],
+          if (call.method == 'supportedKeyTypes')
+            call.arguments['typesToCheck'],
       ],
-      SignatureType.values,
+      [null],
     );
     // P-384 is the one type the Secure Enclave can't hold.
     for (final (label, supported) in [
@@ -146,6 +148,63 @@ void main() {
     }
   });
 
+  testWidgets('the Device screen asks about every decryption algorithm',
+      (tester) async {
+    final fake = await _pumpExplorer(tester, DevicePlatform.android);
+    expect(
+      [
+        for (final call in fake.calls)
+          if (call.method == 'supportedDecryptionAlgorithms')
+            call.arguments['algorithmsToCheck'],
+      ],
+      [null],
+    );
+    for (final label in ['Classical']) {
+      expect(
+        find.descendant(
+          of: find.ancestor(
+            of: find.text(label),
+            matching: find.byType(KeyValueRow),
+          ),
+          matching: find.text('true'),
+        ),
+        findsOneWidget,
+        reason: label,
+      );
+    }
+  });
+
+  testWidgets('Best available: preference lists pick what each device has',
+      (tester) async {
+    final fake = await _pumpExplorer(tester, DevicePlatform.ios);
+    fake.mlDsaSupported = false;
+    await _tapKey(tester, 'device.keyTypes');
+
+    await _go(tester, ExplorerDestination.keys);
+    await _tapKey(tester, 'keys.preset.bestAvailable');
+    // ML-DSA-87 and ML-DSA-65 are skipped on this device.
+    expect(find.text('createKeys will create: ECDSA P-256'), findsOneWidget);
+    expect(find.textContaining('It skips 2 earlier choices'), findsOneWidget);
+    await _tapKey(tester, 'keys.create');
+    expect(find.byKey(const ValueKey('keys.result')), findsOneWidget);
+    final key = fake.keyFor('explorer_a')!;
+    expect(key.keyType, KeyType.ecdsaP256);
+    final config = fake.calls
+        .lastWhere((c) => c.method == 'createKeys')
+        .arguments['config']! as CreateKeysConfig;
+    expect(config.keyTypes, [
+      KeyType.mlDsa87,
+      KeyType.mlDsa65,
+      KeyType.ecdsaP256,
+      KeyType.rsa2048,
+    ]);
+
+    // With ML-DSA the first choice is taken.
+    fake.mlDsaSupported = true;
+    await _tapKey(tester, 'keys.create');
+    expect(fake.keyFor('explorer_a')!.keyType, KeyType.mlDsa87);
+  });
+
   testWidgets('ML-DSA: the preset creates a key that signs and verifies',
       (tester) async {
     final fake = await _pumpExplorer(tester, DevicePlatform.android,
@@ -153,7 +212,8 @@ void main() {
 
     await _go(tester, ExplorerDestination.keys);
     await _tapKey(tester, 'keys.preset.postQuantum');
-    expect(find.byKey(const ValueKey('keys.unsupportedType')), findsNothing);
+    expect(
+        find.byKey(const ValueKey('keys.unsupportedSelection')), findsNothing);
     await _tapKey(tester, 'keys.create');
     expect(find.byKey(const ValueKey('keys.result')), findsOneWidget);
     expect(fake.keyFor('explorer_a')!.algorithm, 'ML-DSA-65');
@@ -171,16 +231,30 @@ void main() {
     final fake = await _pumpExplorer(tester, DevicePlatform.macos);
 
     await _go(tester, ExplorerDestination.keys);
-    await _choose(tester, 'keys.signatureType', 'ECDSA P-384');
-    expect(find.byKey(const ValueKey('keys.unsupportedType')), findsOneWidget);
+    // Take out the default first choice, then ask for P-384 alone.
+    await _choose(tester, 'keys.keyTypes', 'ECDSA P-256');
+    expect(
+        find.textContaining('An empty list is invalidInput'), findsOneWidget);
+    await _choose(tester, 'keys.keyTypes', 'ECDSA P-384');
+    expect(find.byKey(const ValueKey('keys.unsupportedSelection')),
+        findsOneWidget);
     await _tapKey(tester, 'keys.create');
     expect(fake.keyFor('explorer_a'), isNull);
     expect(find.textContaining('notSupported'), findsWidgets);
 
-    // A type that only signs can't be asked to decrypt.
-    await _choose(tester, 'keys.signatureType', 'ML-DSA-87');
-    expect(find.byKey(const ValueKey('keys.unsupportedType')), findsNothing);
-    expect(find.byKey(const ValueKey('keys.cannotDecrypt')), findsNothing);
+    // A second choice the device has makes the same request work.
+    await _choose(tester, 'keys.keyTypes', 'ML-DSA-87');
+    expect(
+        find.byKey(const ValueKey('keys.unsupportedSelection')), findsNothing);
+    expect(find.text('createKeys will create: ML-DSA-87'), findsOneWidget);
+    expect(find.textContaining('It skips 1 earlier choice '), findsOneWidget);
+    await _tapKey(tester, 'keys.create');
+    expect(fake.keyFor('explorer_a')!.keyType, KeyType.mlDsa87);
+
+    // A type that only signs is skipped when asked to decrypt classically.
+    await _choose(tester, 'keys.decryptionAlgorithms', 'Classical');
+    expect(find.byKey(const ValueKey('keys.unsupportedSelection')),
+        findsOneWidget);
   });
 
   testWidgets(

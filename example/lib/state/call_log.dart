@@ -78,6 +78,32 @@ final class EnumArg extends ArgValue {
   String toDart(String indent) => display;
 }
 
+/// A list or set of enum values, e.g. `[KeyType.mlDsa65, KeyType.ecdsaP256]`.
+final class EnumListArg extends ArgValue {
+  /// Creates the argument. [isSet] renders it with braces.
+  const EnumListArg(this.typeName, this.values, {this.isSet = false});
+
+  /// Enum type name (see [EnumArg]).
+  final String typeName;
+
+  /// The values, in order.
+  final List<Enum> values;
+
+  /// Whether the argument is a `Set`.
+  final bool isSet;
+
+  @override
+  String get display {
+    final items = values.map((v) => '$typeName.${v.name}').join(', ');
+    // An empty set literal needs its type, or it is a map.
+    if (isSet) return values.isEmpty ? '<$typeName>{}' : '{$items}';
+    return '[$items]';
+  }
+
+  @override
+  String toDart(String indent) => display;
+}
+
 /// A `Uint8List` argument, rendered as `base64.decode('…')`.
 final class BytesArg extends ArgValue {
   /// Creates the argument.

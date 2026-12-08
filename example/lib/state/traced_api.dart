@@ -97,16 +97,20 @@ class TracedApi {
 
   static ArgValue? _bytes(Uint8List? v) => v == null ? null : BytesArg(v);
 
+  static ArgValue? _enums(String type, Iterable<Enum>? v) =>
+      v == null ? null : EnumListArg(type, v.toList(), isSet: v is Set<Enum>);
+
   /// [CreateKeysConfig] as an [ArgValue].
   static ArgValue? createKeysConfigArg(CreateKeysConfig? c) => c == null
       ? null
       : ObjectArg('CreateKeysConfig', {
-          'signatureType': _enum('SignatureType', c.signatureType),
+          'keyTypes': _enums('KeyType', c.keyTypes),
           'enforceBiometric': _bool(c.enforceBiometric),
           'setInvalidatedByBiometricEnrollment':
               _bool(c.setInvalidatedByBiometricEnrollment),
           'useDeviceCredentials': _bool(c.useDeviceCredentials),
-          'enableDecryption': _bool(c.enableDecryption),
+          'decryptionAlgorithms':
+              _enums('DecryptionAlgorithm', c.decryptionAlgorithms),
           'promptSubtitle': _str(c.promptSubtitle),
           'promptDescription': _str(c.promptDescription),
           'cancelButtonText': _str(c.cancelButtonText),
@@ -165,13 +169,28 @@ class TracedApi {
         run: _api.isDeviceLockSet,
       );
 
-  /// See [BiometricSignature.isSignatureTypeSupported].
-  Future<bool> isSignatureTypeSupported(SignatureType type) => _trace(
-        method: 'isSignatureTypeSupported',
-        resultType: 'bool',
-        args: [('type', EnumArg('SignatureType', type))],
-        positional: const {'type'},
-        run: () => _api.isSignatureTypeSupported(type),
+  /// See [BiometricSignature.supportedKeyTypes].
+  Future<Set<KeyType>> supportedKeyTypes([Set<KeyType>? typesToCheck]) =>
+      _trace(
+        method: 'supportedKeyTypes',
+        resultType: 'Set<KeyType>',
+        args: _args({'typesToCheck': _enums('KeyType', typesToCheck)}),
+        positional: const {'typesToCheck'},
+        run: () => _api.supportedKeyTypes(typesToCheck),
+      );
+
+  /// See [BiometricSignature.supportedDecryptionAlgorithms].
+  Future<Set<DecryptionAlgorithm>> supportedDecryptionAlgorithms([
+    Set<DecryptionAlgorithm>? algorithmsToCheck,
+  ]) =>
+      _trace(
+        method: 'supportedDecryptionAlgorithms',
+        resultType: 'Set<DecryptionAlgorithm>',
+        args: _args({
+          'algorithmsToCheck': _enums('DecryptionAlgorithm', algorithmsToCheck),
+        }),
+        positional: const {'algorithmsToCheck'},
+        run: () => _api.supportedDecryptionAlgorithms(algorithmsToCheck),
       );
 
   /// See [BiometricSignature.createKeys].

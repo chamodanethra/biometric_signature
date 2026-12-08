@@ -296,7 +296,7 @@ class VaultController extends ChangeNotifier {
       final material = VaultKeyManager.materialFromInfo(health.info);
       return await _register(
         material,
-        choice: VaultKeyChoice.fromAlgorithm(material.algorithm),
+        choice: VaultKeyChoice.fromKeyType(material.keyType),
         useDeviceCredentials: useDeviceCredentials,
       );
     } finally {
@@ -375,8 +375,7 @@ class VaultController extends ChangeNotifier {
       platform: platform,
       choice: choice,
       useDeviceCredentials: useDeviceCredentials,
-      algorithm: material.algorithm ?? '',
-      keySize: material.keySize,
+      keyType: material.keyType ?? '',
       isHybridMode: material.isHybridMode ?? false,
       publicKey: material.publicKey,
       decryptingPublicKey: material.decryptingPublicKey,

@@ -207,26 +207,34 @@ enum class KeySecurityLevel {
   kSoftware = 4
 };
 
-// The cryptographic algorithm to use for key generation.
+// The type of a signing key: its algorithm and size in one value.
 //
-// Not every platform or device can create every type. `createKeys` fails with
-// [BiometricError.notSupported] instead of substituting another algorithm
-// (the one exception is Windows, which has always created an RSA-2048 key for
-// [ecdsa]). Check `isSignatureTypeSupported` first when the choice matters.
+// [CreateKeysConfig.keyTypes] lists the types `createKeys` may create, in
+// order of preference, and [KeyInfo.keyType], [KeyCreationResult.keyType]
+// and [SignatureResult.keyType] report the type of an existing key.
+//
+// Not every platform or device can create every type; `supportedKeyTypes`
+// says which ones this device can.
 //
 // More types may be added in minor releases, so avoid exhaustive switches
 // over this enum.
-enum class SignatureType {
-  // RSA-2048, signing with RSASSA-PKCS1-v1_5 and SHA-256 (Android: native,
-  // iOS/macOS: hybrid mode with Secure Enclave EC, Windows: Windows Hello).
-  kRsa = 0,
-  // ECDSA P-256 with SHA-256 (hardware-backed on Android, iOS and macOS).
-  kEcdsa = 1,
+enum class KeyType {
+  // RSA-2048, signing with RSASSA-PKCS1-v1_5 and SHA-256.
+  //
+  // - **Android**: in the keystore (TEE or StrongBox).
+  // - **iOS/macOS**: a software key stored encrypted by a Secure Enclave
+  //   key.
+  // - **Windows**: Windows Hello. The only type Windows supports.
+  kRsa2048 = 0,
+  // ECDSA P-256 with SHA-256, hardware-backed on Android, iOS and macOS.
+  //
+  // - **Windows**: not supported.
+  kEcdsaP256 = 1,
   // RSA-3072, signing with RSASSA-PKCS1-v1_5 and SHA-256.
   //
   // - **Android**: generated in the TEE. StrongBox only supports RSA-2048,
   //   so this type never uses it.
-  // - **iOS/macOS**: the same hybrid mode as [rsa], with a larger key.
+  // - **iOS/macOS**: like [rsa2048], with a larger key.
   // - **Windows**: not supported.
   kRsa3072 = 2,
   // ECDSA P-384 with SHA-384.
@@ -243,7 +251,8 @@ enum class SignatureType {
   // - **iOS/macOS**: iOS 26+ / macOS 26+, in the Secure Enclave.
   // - **Windows**: not supported.
   //
-  // ML-DSA keys can only sign: `enableDecryption` and `decrypt` are rejected.
+  // ML-DSA keys only sign: `createKeys` passes over them when a key that
+  // decrypts is asked for.
   kMlDsa65 = 4,
   // ML-DSA-87 (FIPS 204), the higher-security parameter set. Same platform
   // support and limits as [mlDsa65].
@@ -280,6 +289,21 @@ enum class AttestationMode {
   // Ignore the challenge and create an unattested key, e.g. to switch
   // attestation off remotely without changing call sites.
   kDisabled = 3
+};
+
+// An algorithm a key created by `createKeys` can decrypt with.
+//
+// [CreateKeysConfig.decryptionAlgorithms] lists the ones wanted, in order
+// of preference, and [KeyInfo.decryptionAlgorithm] and
+// [KeyCreationResult.decryptionAlgorithm] report what a key decrypts with.
+// `supportedDecryptionAlgorithms` says which ones this device supports.
+//
+// More algorithms may be added in minor releases, so avoid exhaustive
+// switches over this enum.
+enum class DecryptionAlgorithm {
+  // The signing key's own algorithm: RSA-OAEP for RSA keys and ECIES for
+  // P-256 keys. P-384 and ML-DSA keys can't decrypt this way.
+  kClassical = 0
 };
 
 // Output format for public keys.
@@ -368,11 +392,9 @@ class KeyCreationResult {
     const std::vector<uint8_t>* public_key_bytes,
     const std::string* error,
     const BiometricError* code,
-    const std::string* algorithm,
-    const int64_t* key_size,
+    const KeyType* key_type,
     const std::string* decrypting_public_key,
-    const std::string* decrypting_algorithm,
-    const int64_t* decrypting_key_size,
+    const DecryptionAlgorithm* decryption_algorithm,
     const bool* is_hybrid_mode,
     const AuthenticationType* authentication_type,
     const flutter::EncodableList* attestation_certificate_chain,
@@ -396,27 +418,23 @@ class KeyCreationResult {
   void set_code(const BiometricError* value_arg);
   void set_code(const BiometricError& value_arg);
 
-  // The algorithm of the new signing key. See [KeyInfo.algorithm].
-  const std::string* algorithm() const;
-  void set_algorithm(const std::string_view* value_arg);
-  void set_algorithm(std::string_view value_arg);
+  // The type of the new signing key: the first entry of
+  // [CreateKeysConfig.keyTypes] that could be created.
+  const KeyType* key_type() const;
+  void set_key_type(const KeyType* value_arg);
+  void set_key_type(const KeyType& value_arg);
 
-  // The size of the new signing key. See [KeyInfo.keySize].
-  const int64_t* key_size() const;
-  void set_key_size(const int64_t* value_arg);
-  void set_key_size(int64_t value_arg);
-
+  // The public key of a separate decryption key, if one was created. See
+  // [KeyInfo.decryptingPublicKey].
   const std::string* decrypting_public_key() const;
   void set_decrypting_public_key(const std::string_view* value_arg);
   void set_decrypting_public_key(std::string_view value_arg);
 
-  const std::string* decrypting_algorithm() const;
-  void set_decrypting_algorithm(const std::string_view* value_arg);
-  void set_decrypting_algorithm(std::string_view value_arg);
-
-  const int64_t* decrypting_key_size() const;
-  void set_decrypting_key_size(const int64_t* value_arg);
-  void set_decrypting_key_size(int64_t value_arg);
+  // What the new key decrypts with, or null if it can't decrypt. See
+  // [KeyInfo.decryptionAlgorithm].
+  const DecryptionAlgorithm* decryption_algorithm() const;
+  void set_decryption_algorithm(const DecryptionAlgorithm* value_arg);
+  void set_decryption_algorithm(const DecryptionAlgorithm& value_arg);
 
   const bool* is_hybrid_mode() const;
   void set_is_hybrid_mode(const bool* value_arg);
@@ -475,11 +493,9 @@ class KeyCreationResult {
   std::optional<std::vector<uint8_t>> public_key_bytes_;
   std::optional<std::string> error_;
   std::optional<BiometricError> code_;
-  std::optional<std::string> algorithm_;
-  std::optional<int64_t> key_size_;
+  std::optional<KeyType> key_type_;
   std::optional<std::string> decrypting_public_key_;
-  std::optional<std::string> decrypting_algorithm_;
-  std::optional<int64_t> decrypting_key_size_;
+  std::optional<DecryptionAlgorithm> decryption_algorithm_;
   std::optional<bool> is_hybrid_mode_;
   std::optional<AuthenticationType> authentication_type_;
   std::optional<flutter::EncodableList> attestation_certificate_chain_;
@@ -502,8 +518,7 @@ class SignatureResult {
     const std::string* public_key,
     const std::string* error,
     const BiometricError* code,
-    const std::string* algorithm,
-    const int64_t* key_size,
+    const KeyType* key_type,
     const AuthenticationType* authentication_type);
 
   const std::string* signature() const;
@@ -526,15 +541,11 @@ class SignatureResult {
   void set_code(const BiometricError* value_arg);
   void set_code(const BiometricError& value_arg);
 
-  // The algorithm of the key that signed. See [KeyInfo.algorithm].
-  const std::string* algorithm() const;
-  void set_algorithm(const std::string_view* value_arg);
-  void set_algorithm(std::string_view value_arg);
-
-  // The size of the key that signed. See [KeyInfo.keySize].
-  const int64_t* key_size() const;
-  void set_key_size(const int64_t* value_arg);
-  void set_key_size(int64_t value_arg);
+  // The type of the key that signed, which says how to verify the
+  // signature. See [KeyType].
+  const KeyType* key_type() const;
+  void set_key_type(const KeyType* value_arg);
+  void set_key_type(const KeyType& value_arg);
 
   // The type of authentication used to complete this operation.
   //
@@ -555,8 +566,7 @@ class SignatureResult {
   std::optional<std::string> public_key_;
   std::optional<std::string> error_;
   std::optional<BiometricError> code_;
-  std::optional<std::string> algorithm_;
-  std::optional<int64_t> key_size_;
+  std::optional<KeyType> key_type_;
   std::optional<AuthenticationType> authentication_type_;
 };
 
@@ -619,13 +629,11 @@ class KeyInfo {
   explicit KeyInfo(
     const bool* exists,
     const bool* is_valid,
-    const std::string* algorithm,
-    const int64_t* key_size,
+    const KeyType* key_type,
     const bool* is_hybrid_mode,
     const std::string* public_key,
     const std::string* decrypting_public_key,
-    const std::string* decrypting_algorithm,
-    const int64_t* decrypting_key_size,
+    const DecryptionAlgorithm* decryption_algorithm,
     const flutter::EncodableList* attestation_certificate_chain,
     const KeySecurityLevel* security_level,
     const bool* requires_authentication,
@@ -643,18 +651,13 @@ class KeyInfo {
   void set_is_valid(const bool* value_arg);
   void set_is_valid(bool value_arg);
 
-  // The algorithm of the signing key: `"RSA"`, `"EC"`, `"ML-DSA-65"` or
-  // `"ML-DSA-87"`.
-  const std::string* algorithm() const;
-  void set_algorithm(const std::string_view* value_arg);
-  void set_algorithm(std::string_view value_arg);
-
-  // The key size in bits: the modulus size for RSA (2048 or 3072), the curve
-  // size for EC (256 or 384), and the public key size for ML-DSA (15616 for
-  // ML-DSA-65, 20736 for ML-DSA-87).
-  const int64_t* key_size() const;
-  void set_key_size(const int64_t* value_arg);
-  void set_key_size(int64_t value_arg);
+  // The type of the signing key: its algorithm and size in one value.
+  //
+  // Null when no key exists, and for a key this plugin version can't name
+  // (it only creates the types of [KeyType]).
+  const KeyType* key_type() const;
+  void set_key_type(const KeyType* value_arg);
+  void set_key_type(const KeyType& value_arg);
 
   // Whether the key is in hybrid mode (separate signing and decryption keys).
   const bool* is_hybrid_mode() const;
@@ -666,20 +669,25 @@ class KeyInfo {
   void set_public_key(const std::string_view* value_arg);
   void set_public_key(std::string_view value_arg);
 
-  // Decryption key public key for hybrid mode.
+  // Decryption key public key for hybrid mode, formatted like [publicKey]:
+  // the P-256 ECIES key of Android's hybrid mode.
   const std::string* decrypting_public_key() const;
   void set_decrypting_public_key(const std::string_view* value_arg);
   void set_decrypting_public_key(std::string_view value_arg);
 
-  // Algorithm of the decryption key (hybrid mode only).
-  const std::string* decrypting_algorithm() const;
-  void set_decrypting_algorithm(const std::string_view* value_arg);
-  void set_decrypting_algorithm(std::string_view value_arg);
-
-  // Key size of the decryption key in bits (hybrid mode only).
-  const int64_t* decrypting_key_size() const;
-  void set_decrypting_key_size(const int64_t* value_arg);
-  void set_decrypting_key_size(int64_t value_arg);
+  // What the alias decrypts with, or null if it can't decrypt.
+  //
+  // [DecryptionAlgorithm.classical] is RSA-OAEP to [publicKey] for an RSA
+  // key. For a P-256 key it is ECIES, to [decryptingPublicKey] on Android
+  // (hybrid mode) and to [publicKey] on iOS and macOS.
+  //
+  // On iOS and macOS every RSA and P-256 key reports
+  // [DecryptionAlgorithm.classical], because those keys can always decrypt.
+  // On Android a key reports it only if it was created to decrypt. Always
+  // null on Windows.
+  const DecryptionAlgorithm* decryption_algorithm() const;
+  void set_decryption_algorithm(const DecryptionAlgorithm* value_arg);
+  void set_decryption_algorithm(const DecryptionAlgorithm& value_arg);
 
   // [Android] DER-encoded X.509 key attestation certificate chain of the
   // signing key, leaf first.
@@ -745,13 +753,11 @@ class KeyInfo {
   friend class PigeonInternalCodecSerializer;
   std::optional<bool> exists_;
   std::optional<bool> is_valid_;
-  std::optional<std::string> algorithm_;
-  std::optional<int64_t> key_size_;
+  std::optional<KeyType> key_type_;
   std::optional<bool> is_hybrid_mode_;
   std::optional<std::string> public_key_;
   std::optional<std::string> decrypting_public_key_;
-  std::optional<std::string> decrypting_algorithm_;
-  std::optional<int64_t> decrypting_key_size_;
+  std::optional<DecryptionAlgorithm> decryption_algorithm_;
   std::optional<flutter::EncodableList> attestation_certificate_chain_;
   std::optional<KeySecurityLevel> security_level_;
   std::optional<bool> requires_authentication_;
@@ -774,11 +780,11 @@ class CreateKeysConfig {
 
   // Constructs an object setting all fields.
   explicit CreateKeysConfig(
-    const SignatureType* signature_type,
+    const flutter::EncodableList* key_types,
     const bool* enforce_biometric,
     const bool* set_invalidated_by_biometric_enrollment,
     const bool* use_device_credentials,
-    const bool* enable_decryption,
+    const flutter::EncodableList* decryption_algorithms,
     const std::string* prompt_subtitle,
     const std::string* prompt_description,
     const std::string* cancel_button_text,
@@ -787,15 +793,23 @@ class CreateKeysConfig {
     const std::vector<uint8_t>* attestation_challenge,
     const AttestationMode* attestation_mode);
 
-  // The cryptographic algorithm to use. Defaults to [SignatureType.rsa].
+  // The key types `createKeys` may create, in order of preference.
+  // Defaults to `[KeyType.rsa2048]`.
   //
-  // A type the device cannot create fails with [BiometricError.notSupported]
-  // and leaves any existing key for the alias in place. Windows only
-  // supports RSA-2048: it also creates one for [SignatureType.ecdsa], and
-  // rejects every other type.
-  const SignatureType* signature_type() const;
-  void set_signature_type(const SignatureType* value_arg);
-  void set_signature_type(const SignatureType& value_arg);
+  // The plugin creates the first type in the list that the device supports
+  // and that can decrypt with one of [decryptionAlgorithms], when any are
+  // asked for. [KeyCreationResult.keyType] says which one it was. For
+  // example, `[KeyType.mlDsa65, KeyType.ecdsaP256]` creates an ML-DSA-65
+  // key where the device has them and a P-256 key everywhere else.
+  //
+  // If no entry can be created, `createKeys` fails with
+  // [BiometricError.notSupported] before any prompt and leaves an existing
+  // key for the alias in place. It never creates a type that isn't in the
+  // list: Windows, which only has RSA-2048, needs [KeyType.rsa2048] in it.
+  // An empty list is [BiometricError.invalidInput].
+  const flutter::EncodableList* key_types() const;
+  void set_key_types(const flutter::EncodableList* value_arg);
+  void set_key_types(const flutter::EncodableList& value_arg);
 
   // [Android/iOS/macOS] Whether to require biometric authentication
   // during key creation. Windows always authenticates via Windows Hello.
@@ -831,16 +845,32 @@ class CreateKeysConfig {
   void set_use_device_credentials(const bool* value_arg);
   void set_use_device_credentials(bool value_arg);
 
-  // [Android] Whether to enable decryption capability for the key.
-  // On iOS/macOS, decryption is always available with RSA and P-256 keys.
+  // [Android/iOS/macOS] The algorithms the key should decrypt with, in
+  // order of preference. Null or empty (the default) asks for a key that
+  // signs.
   //
-  // Only [SignatureType.rsa], [SignatureType.rsa3072] and
-  // [SignatureType.ecdsa] keys can decrypt. On Android, iOS and macOS,
-  // setting this for [SignatureType.ecdsaP384] or an ML-DSA type fails with
-  // [BiometricError.invalidInput].
-  const bool* enable_decryption() const;
-  void set_enable_decryption(const bool* value_arg);
-  void set_enable_decryption(bool value_arg);
+  // With a non-empty list, `createKeys` only creates a key that decrypts
+  // with one of the entries. It goes through [keyTypes] in order, and for
+  // each type the device supports it takes the first entry here that works
+  // with that type. [DecryptionAlgorithm.classical] works with
+  // [KeyType.rsa2048], [KeyType.rsa3072] and [KeyType.ecdsaP256]; the other
+  // types only sign, so they are passed over.
+  //
+  // So `keyTypes: [mlDsa65, ecdsaP256]` with
+  // `decryptionAlgorithms: [classical]` creates a P-256 key that decrypts
+  // with ECIES, also on a device that has ML-DSA.
+  // [KeyCreationResult.decryptionAlgorithm] says what was chosen.
+  //
+  // If no combination works, `createKeys` fails with
+  // [BiometricError.notSupported] before any prompt and leaves an existing
+  // key for the alias in place. That is always the case on Windows, whose
+  // keys only sign.
+  //
+  // On iOS and macOS, RSA and P-256 keys can decrypt whether asked to or
+  // not. On Android a key only decrypts when asked to here.
+  const flutter::EncodableList* decryption_algorithms() const;
+  void set_decryption_algorithms(const flutter::EncodableList* value_arg);
+  void set_decryption_algorithms(const flutter::EncodableList& value_arg);
 
   // [Android] Subtitle text for the biometric prompt.
   const std::string* prompt_subtitle() const;
@@ -924,9 +954,9 @@ class CreateKeysConfig {
   //
   // If StrongBox key generation fails, the plugin retries once in the TEE;
   // the chain's `attestationSecurityLevel` tells your server which one
-  // produced the key. In hybrid mode (`signatureType: ecdsa` +
-  // `enableDecryption: true`) only the keystore EC *signing* key is attested;
-  // the software-generated decryption key cannot be.
+  // produced the key. In Android's hybrid mode (a P-256 key that decrypts)
+  // only the keystore *signing* key is attested; the software decryption key
+  // cannot be.
   //
   // **iOS/macOS/Windows**: setting this field to a valid challenge makes
   // `createKeys` return [BiometricError.notSupported] without touching
@@ -951,11 +981,11 @@ class CreateKeysConfig {
   flutter::EncodableList ToEncodableList() const;
   friend class BiometricSignatureApi;
   friend class PigeonInternalCodecSerializer;
-  std::optional<SignatureType> signature_type_;
+  std::optional<flutter::EncodableList> key_types_;
   std::optional<bool> enforce_biometric_;
   std::optional<bool> set_invalidated_by_biometric_enrollment_;
   std::optional<bool> use_device_credentials_;
-  std::optional<bool> enable_decryption_;
+  std::optional<flutter::EncodableList> decryption_algorithms_;
   std::optional<std::string> prompt_subtitle_;
   std::optional<std::string> prompt_description_;
   std::optional<std::string> cancel_button_text_;
@@ -1288,6 +1318,20 @@ class BiometricSignatureApi {
     const DecryptConfig* config,
     const std::string* prompt_message,
     std::function<void(ErrorOr<DecryptResult> reply)> result) = 0;
+  // The decryption algorithms `createKeys` can create a key for on this
+  // device, without prompting or creating anything.
+  //
+  // [algorithmsToCheck] limits the answer to those algorithms; null checks
+  // every one. Like `supportedKeyTypes`, this is about the algorithms
+  // only: it does not look at biometric enrollment or the screen lock.
+  //
+  // - **Android**: [DecryptionAlgorithm.classical] always.
+  // - **iOS/macOS**: [DecryptionAlgorithm.classical], where there is a
+  //   Secure Enclave.
+  // - **Windows**: none. Windows Hello keys can't decrypt.
+  virtual void SupportedDecryptionAlgorithms(
+    const flutter::EncodableList* algorithms_to_check,
+    std::function<void(ErrorOr<flutter::EncodableList> reply)> result) = 0;
   // Deletes keys for a specific alias.
   //
   // [keyAlias] specifies which key to delete. When null, deletes the
@@ -1309,7 +1353,7 @@ class BiometricSignatureApi {
   // Gets detailed information about existing biometric keys.
   //
   // [keyAlias] specifies which key to query. Defaults to the default alias.
-  // Returns key metadata including algorithm, size, validity, and public keys.
+  // Returns key metadata including the key's type, validity, and public keys.
   virtual void GetKeyInfo(
     const std::string* key_alias,
     bool check_validity,
@@ -1356,24 +1400,27 @@ class BiometricSignatureApi {
   // Returns `true` if the device has a screen lock configured (or the
   // platform-specific equivalent described above).
   virtual void IsDeviceLockSet(std::function<void(ErrorOr<bool> reply)> result) = 0;
-  // Whether `createKeys` can create a key of exactly this [type] on this
-  // device, without prompting or creating anything that persists.
+  // The key types `createKeys` can create on this device, without
+  // prompting or creating anything that persists.
   //
-  // This is about the algorithm only: it does not look at biometric
+  // [typesToCheck] limits the answer to those types; null checks every one.
+  // Checking fewer can be cheaper: on iOS and macOS, the first ML-DSA check
+  // of a process generates a throwaway Secure Enclave key.
+  //
+  // This is about the algorithms only: it does not look at biometric
   // enrollment or the screen lock (see `biometricAuthAvailable` and
   // `isDeviceLockSet`).
   //
-  // - **Android**: [SignatureType.mlDsa65] and [SignatureType.mlDsa87] need
-  //   Android 17+ and a TEE running KeyMint 5 or later. The other types are
-  //   always supported.
-  // - **iOS/macOS**: the ML-DSA types need iOS 26+ / macOS 26+ and a Secure
-  //   Enclave that can generate them. [SignatureType.ecdsaP384] is never
+  // - **Android**: [KeyType.mlDsa65] and [KeyType.mlDsa87] need Android 17+
+  //   and a TEE running KeyMint 5 or later. The other types are always
   //   supported.
-  // - **Windows**: only [SignatureType.rsa]. `createKeys` still accepts
-  //   [SignatureType.ecdsa] there, but creates an RSA-2048 key for it.
-  virtual void IsSignatureTypeSupported(
-    const SignatureType& type,
-    std::function<void(ErrorOr<bool> reply)> result) = 0;
+  // - **iOS/macOS**: every type needs a Secure Enclave. The ML-DSA types
+  //   also need iOS 26+ / macOS 26+. [KeyType.ecdsaP384] is never
+  //   supported.
+  // - **Windows**: only [KeyType.rsa2048].
+  virtual void SupportedKeyTypes(
+    const flutter::EncodableList* types_to_check,
+    std::function<void(ErrorOr<flutter::EncodableList> reply)> result) = 0;
 
   // The codec used by BiometricSignatureApi.
   static const flutter::StandardMessageCodec& GetCodec();

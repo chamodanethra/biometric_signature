@@ -59,36 +59,28 @@ class KeysScreen extends StatelessWidget {
                   if (!caps.supportsEcKeys)
                     const CapabilityBanner(
                       title: 'RSA only on Windows',
-                      message: 'Windows Hello keys are RSA-2048: ecdsa '
-                          'creates one too and the other types are '
-                          'rejected, so only RSA is offered here.',
+                      message: 'Windows Hello keys are RSA-2048. Every '
+                          'other type is unsupported here, and Windows no '
+                          'longer creates an RSA key for a P-256 request: '
+                          'a list has to name RSA-2048 to work.',
                     ),
-                  EnumChoice<SignatureType>(
-                    key: const ValueKey('keys.signatureType'),
-                    name: 'config.signatureType',
-                    platforms: mobileAndMac,
-                    values: SignatureType.values,
-                    selected: c.signatureType,
-                    labelOf: signatureTypeLabel,
-                    isEnabled: (v) =>
-                        v == SignatureType.rsa || caps.supportsEcKeys,
-                    onChanged: busy
-                        ? null
-                        : (v) => c.update(() => c.signatureType = v),
-                    description: _signatureTypeHelp(platform, c.signatureType),
+                  OrderedChoice<KeyType>(
+                    key: const ValueKey('keys.keyTypes'),
+                    name: 'config.keyTypes',
+                    platforms: allPlatforms,
+                    values: KeyType.values,
+                    selected: c.keyTypes,
+                    labelOf: keyTypeLabel,
+                    onChanged:
+                        busy ? null : (v) => c.update(() => c.keyTypes = v),
+                    description: c.keyTypes.isEmpty
+                        ? 'An empty list is invalidInput. Tap the types in '
+                            'your order of preference.'
+                        : 'In order of preference: createKeys creates the '
+                            'first one this device supports. First choice: '
+                            '${_keyTypeHelp(platform, c.keyTypes.first)}',
                   ),
-                  // Still selectable: creating it shows the notSupported
-                  // result an app has to handle.
-                  if (state.device.signatureTypeSupport[c.signatureType] ==
-                      false)
-                    CapabilityBanner(
-                      key: const ValueKey('keys.unsupportedType'),
-                      title: '${signatureTypeLabel(c.signatureType)} is not '
-                          'supported on this device',
-                      message: 'isSignatureTypeSupported returned false, so '
-                          'createKeys returns notSupported and leaves any '
-                          'existing key under the alias in place.',
-                    ),
+                  _SelectionPreview(controller: c),
                   EnumChoice<KeyFormat>(
                     key: const ValueKey('keys.keyFormat'),
                     name: 'keyFormat',
@@ -99,7 +91,7 @@ class KeysScreen extends StatelessWidget {
                         busy ? null : (v) => c.update(() => c.keyFormat = v),
                     description: '${_keyFormatHelp(c.keyFormat)} '
                         'publicKeyBytes is always returned. '
-                        '${_publicKeyBytesLayout(platform, c.signatureType)}',
+                        '${c.keyTypes.isEmpty ? '' : _publicKeyBytesLayout(platform, c.keyTypes.first)}',
                   ),
                 ],
               ),
@@ -170,32 +162,27 @@ class KeysScreen extends StatelessWidget {
                         : (v) => c.update(
                             () => c.setInvalidatedByBiometricEnrollment = v),
                   ),
-                  OptionSwitch(
-                    key: const ValueKey('keys.enableDecryption'),
-                    name: 'enableDecryption',
-                    platforms: androidOnly,
-                    value: c.enableDecryption,
-                    description: 'Android: allow decrypt(). With ECDSA P-256 '
-                        'this is hybrid mode (a separate software EC key '
-                        'for ECIES); with RSA, OAEP. iOS/macOS RSA and '
-                        'P-256 keys always decrypt. P-384 and ML-DSA keys '
-                        'only sign.',
+                  OrderedChoice<DecryptionAlgorithm>(
+                    key: const ValueKey('keys.decryptionAlgorithms'),
+                    name: 'decryptionAlgorithms',
+                    platforms: mobileAndMac,
+                    values: DecryptionAlgorithm.values,
+                    selected: c.decryptionAlgorithms,
+                    labelOf: decryptionAlgorithmLabel,
                     onChanged: busy
                         ? null
-                        : (v) => c.update(() => c.enableDecryption = v),
+                        : (v) => c.update(() => c.decryptionAlgorithms = v),
+                    description: 'In order of preference; none asks for a '
+                        'key that signs. Classical is RSA-OAEP for RSA keys '
+                        'and ECIES for P-256 keys (on Android a separate '
+                        'software key, hybrid mode); P-384 and ML-DSA keys '
+                        'can\'t do it. A key type that can\'t decrypt as '
+                        'asked is skipped. iOS/macOS RSA and P-256 keys '
+                        'decrypt classically even when not asked to.',
                   ),
-                  if (c.enableDecryption &&
-                      !signatureTypeDecrypts(c.signatureType))
-                    CapabilityBanner(
-                      key: const ValueKey('keys.cannotDecrypt'),
-                      title: '${signatureTypeLabel(c.signatureType)} keys '
-                          'cannot decrypt',
-                      message: 'createKeys returns invalidInput for '
-                          'enableDecryption with this type.',
-                    ),
                   if (platform == DevicePlatform.android &&
-                      c.enableDecryption &&
-                      c.signatureType == SignatureType.ecdsa)
+                      c.selectionPreview ==
+                          (KeyType.ecdsaP256, DecryptionAlgorithm.classical))
                     const CapabilityBanner(
                       title: 'Hybrid mode prompts at creation',
                       message: 'Creating a hybrid EC key shows a prompt even '
@@ -282,49 +269,50 @@ class KeysScreen extends StatelessWidget {
     );
   }
 
-  static String _signatureTypeHelp(DevicePlatform platform, SignatureType t) {
+  static String _keyTypeHelp(DevicePlatform platform, KeyType t) {
     const mlDsa = 'Signs with pure ML-DSA and an empty context string. It '
-        'cannot decrypt.';
+        'only signs.';
     return switch (platform) {
       DevicePlatform.android => switch (t) {
-          SignatureType.rsa =>
+          KeyType.rsa2048 =>
             'RSA-2048 in the Android keystore (TEE or StrongBox); signs '
-                'with PKCS#1 v1.5 / SHA-256, and decrypts (OAEP) with '
-                'enableDecryption.',
-          SignatureType.ecdsa =>
+                'with PKCS#1 v1.5 / SHA-256, and decrypts (OAEP) when '
+                'created to.',
+          KeyType.ecdsaP256 =>
             'EC P-256 in the TEE or StrongBox; signs with ECDSA / SHA-256. '
-                'enableDecryption adds a separate ECIES key (hybrid mode).',
-          SignatureType.rsa3072 =>
+                'Classical decryption adds a separate ECIES key (hybrid '
+                'mode).',
+          KeyType.rsa3072 =>
             'RSA-3072 in the TEE, never StrongBox (which only holds '
                 'RSA-2048); signs with PKCS#1 v1.5 / SHA-256, and decrypts '
-                '(OAEP) with enableDecryption.',
-          SignatureType.ecdsaP384 =>
+                '(OAEP) when created to.',
+          KeyType.ecdsaP384 =>
             'EC P-384 in the TEE, never StrongBox (which only holds '
                 'P-256); signs with ECDSA / SHA-384. It cannot decrypt.',
-          SignatureType.mlDsa65 ||
-          SignatureType.mlDsa87 =>
+          KeyType.mlDsa65 ||
+          KeyType.mlDsa87 =>
             'A post-quantum key in the TEE: Android 17+ on devices with '
                 'KeyMint 5. $mlDsa',
         },
       DevicePlatform.ios || DevicePlatform.macos => switch (t) {
-          SignatureType.rsa ||
-          SignatureType.rsa3072 =>
-            'A software ${signatureTypeLabel(t)} key wrapped by a Secure '
+          KeyType.rsa2048 ||
+          KeyType.rsa3072 =>
+            'A software ${keyTypeLabel(t)} key wrapped by a Secure '
                 'Enclave key. It signs (PKCS#1 v1.5 / SHA-256) and decrypts '
                 '(OAEP SHA-256).',
-          SignatureType.ecdsa =>
+          KeyType.ecdsaP256 =>
             'A Secure Enclave P-256 key. It signs (ECDSA / SHA-256) and '
                 'decrypts (Apple ECIES).',
-          SignatureType.ecdsaP384 =>
+          KeyType.ecdsaP384 =>
             'Not supported: the Secure Enclave only holds P-256 keys.',
-          SignatureType.mlDsa65 ||
-          SignatureType.mlDsa87 =>
+          KeyType.mlDsa65 ||
+          KeyType.mlDsa87 =>
             'A post-quantum Secure Enclave key (${platform.label} 26+). '
                 '$mlDsa',
         },
-      DevicePlatform.windows =>
-        'Windows Hello always creates RSA-2048 keys: ecdsa creates one '
-            'too, and the other types are rejected.',
+      DevicePlatform.windows => t == KeyType.rsa2048
+          ? 'RSA-2048, the one type Windows Hello creates.'
+          : 'Not supported: Windows Hello only creates RSA-2048 keys.',
       DevicePlatform.other => 'Not supported on this platform.',
     };
   }
@@ -339,28 +327,71 @@ class KeysScreen extends StatelessWidget {
             'use publicKeyBytes for bytes.',
       };
 
-  static String _publicKeyBytesLayout(DevicePlatform p, SignatureType t) {
+  static String _publicKeyBytesLayout(DevicePlatform p, KeyType t) {
     if (p == DevicePlatform.ios || p == DevicePlatform.macos) {
       final layout = switch (t) {
-        SignatureType.ecdsa ||
-        SignatureType.ecdsaP384 =>
+        KeyType.ecdsaP256 ||
+        KeyType.ecdsaP384 =>
           'the X9.63 uncompressed point 04|X|Y (65 bytes)',
-        SignatureType.rsa || SignatureType.rsa3072 => 'a PKCS#1 RSAPublicKey',
-        SignatureType.mlDsa65 => 'the raw ML-DSA-65 key (1952 bytes)',
-        SignatureType.mlDsa87 => 'the raw ML-DSA-87 key (2592 bytes)',
+        KeyType.rsa2048 || KeyType.rsa3072 => 'a PKCS#1 RSAPublicKey',
+        KeyType.mlDsa65 => 'the raw ML-DSA-65 key (1952 bytes)',
+        KeyType.mlDsa87 => 'the raw ML-DSA-87 key (2592 bytes)',
       };
       return 'On ${p.label} it is $layout, not SPKI. Verify against '
           'publicKey.';
     }
     return 'On ${p.label} it is the same SPKI DER as publicKey.';
   }
+}
 
-  /// The type of a key that reported [algorithm], for the layouts above.
-  static SignatureType _typeOfAlgorithm(String? algorithm) {
-    final upper = algorithm?.toUpperCase() ?? '';
-    if (upper.startsWith('ML-DSA-87')) return SignatureType.mlDsa87;
-    if (upper.startsWith('ML-DSA')) return SignatureType.mlDsa65;
-    return upper.startsWith('EC') ? SignatureType.ecdsa : SignatureType.rsa;
+/// What `createKeys` will pick from the two lists, as far as the Device
+/// screen's support checks can tell.
+class _SelectionPreview extends StatelessWidget {
+  const _SelectionPreview({required this.controller});
+
+  final KeysController controller;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = controller;
+    if (c.keyTypes.isEmpty) return const SizedBox.shrink();
+    if (!c.selectionKnown) {
+      return const CheckRow(
+        kind: StatusKind.info,
+        title: 'What will be created is the device\'s call',
+        detail: 'Run the checks on the Device screen to preview it here.',
+      );
+    }
+    final selection = c.selectionPreview;
+    if (selection == null) {
+      // Still creatable: it shows the notSupported result an app has to
+      // handle.
+      return CapabilityBanner(
+        key: const ValueKey('keys.unsupportedSelection'),
+        title: 'Nothing in these lists can be created on this device',
+        message: c.decryptionAlgorithms.isEmpty
+            ? 'supportedKeyTypes has none of the chosen types, so '
+                'createKeys returns notSupported and leaves any existing '
+                'key under the alias in place.'
+            : 'No chosen key type is supported here together with a '
+                'chosen decryption algorithm, so createKeys returns '
+                'notSupported and leaves any existing key under the alias '
+                'in place. It never creates a signing-only key instead.',
+      );
+    }
+    final (type, algorithm) = selection;
+    final skipped = c.keyTypes.indexOf(type);
+    return CheckRow(
+      key: const ValueKey('keys.selectionPreview'),
+      kind: StatusKind.info,
+      title: 'createKeys will create: ${keyTypeLabel(type)}'
+          '${algorithm == null ? '' : ' with ${decryptionAlgorithmLabel(algorithm)} decryption'}',
+      detail: skipped == 0
+          ? 'The first choice works on this device.'
+          : 'It skips $skipped earlier choice${skipped == 1 ? '' : 's'} '
+              'that this device can\'t create, or that can\'t decrypt as '
+              'asked.',
+    );
   }
 }
 
@@ -472,7 +503,7 @@ class _KeyResult extends StatelessWidget {
             title: 'publicKeyBytes on ${platform.label}',
             detail: KeysScreen._publicKeyBytesLayout(
               platform,
-              KeysScreen._typeOfAlgorithm(r.algorithm),
+              r.keyType ?? KeyType.rsa2048,
             ),
           ),
         if (r.isHybridMode != null)

@@ -209,28 +209,36 @@ enum KeySecurityLevel {
   software,
 }
 
-/// The cryptographic algorithm to use for key generation.
+/// The type of a signing key: its algorithm and size in one value.
 ///
-/// Not every platform or device can create every type. `createKeys` fails with
-/// [BiometricError.notSupported] instead of substituting another algorithm
-/// (the one exception is Windows, which has always created an RSA-2048 key for
-/// [ecdsa]). Check `isSignatureTypeSupported` first when the choice matters.
+/// [CreateKeysConfig.keyTypes] lists the types `createKeys` may create, in
+/// order of preference, and [KeyInfo.keyType], [KeyCreationResult.keyType]
+/// and [SignatureResult.keyType] report the type of an existing key.
+///
+/// Not every platform or device can create every type; `supportedKeyTypes`
+/// says which ones this device can.
 ///
 /// More types may be added in minor releases, so avoid exhaustive switches
 /// over this enum.
-enum SignatureType {
-  /// RSA-2048, signing with RSASSA-PKCS1-v1_5 and SHA-256 (Android: native,
-  /// iOS/macOS: hybrid mode with Secure Enclave EC, Windows: Windows Hello).
-  rsa,
+enum KeyType {
+  /// RSA-2048, signing with RSASSA-PKCS1-v1_5 and SHA-256.
+  ///
+  /// - **Android**: in the keystore (TEE or StrongBox).
+  /// - **iOS/macOS**: a software key stored encrypted by a Secure Enclave
+  ///   key.
+  /// - **Windows**: Windows Hello. The only type Windows supports.
+  rsa2048,
 
-  /// ECDSA P-256 with SHA-256 (hardware-backed on Android, iOS and macOS).
-  ecdsa,
+  /// ECDSA P-256 with SHA-256, hardware-backed on Android, iOS and macOS.
+  ///
+  /// - **Windows**: not supported.
+  ecdsaP256,
 
   /// RSA-3072, signing with RSASSA-PKCS1-v1_5 and SHA-256.
   ///
   /// - **Android**: generated in the TEE. StrongBox only supports RSA-2048,
   ///   so this type never uses it.
-  /// - **iOS/macOS**: the same hybrid mode as [rsa], with a larger key.
+  /// - **iOS/macOS**: like [rsa2048], with a larger key.
   /// - **Windows**: not supported.
   rsa3072,
 
@@ -249,7 +257,8 @@ enum SignatureType {
   /// - **iOS/macOS**: iOS 26+ / macOS 26+, in the Secure Enclave.
   /// - **Windows**: not supported.
   ///
-  /// ML-DSA keys can only sign: `enableDecryption` and `decrypt` are rejected.
+  /// ML-DSA keys only sign: `createKeys` passes over them when a key that
+  /// decrypts is asked for.
   mlDsa65,
 
   /// ML-DSA-87 (FIPS 204), the higher-security parameter set. Same platform
@@ -290,6 +299,21 @@ enum AttestationMode {
   /// Ignore the challenge and create an unattested key, e.g. to switch
   /// attestation off remotely without changing call sites.
   disabled,
+}
+
+/// An algorithm a key created by `createKeys` can decrypt with.
+///
+/// [CreateKeysConfig.decryptionAlgorithms] lists the ones wanted, in order
+/// of preference, and [KeyInfo.decryptionAlgorithm] and
+/// [KeyCreationResult.decryptionAlgorithm] report what a key decrypts with.
+/// `supportedDecryptionAlgorithms` says which ones this device supports.
+///
+/// More algorithms may be added in minor releases, so avoid exhaustive
+/// switches over this enum.
+enum DecryptionAlgorithm {
+  /// The signing key's own algorithm: RSA-OAEP for RSA keys and ECIES for
+  /// P-256 keys. P-384 and ML-DSA keys can't decrypt this way.
+  classical,
 }
 
 /// Output format for public keys.
@@ -394,11 +418,9 @@ class KeyCreationResult {
     this.publicKeyBytes,
     this.error,
     this.code,
-    this.algorithm,
-    this.keySize,
+    this.keyType,
     this.decryptingPublicKey,
-    this.decryptingAlgorithm,
-    this.decryptingKeySize,
+    this.decryptionAlgorithm,
     this.isHybridMode,
     this.authenticationType,
     this.attestationCertificateChain,
@@ -415,17 +437,17 @@ class KeyCreationResult {
 
   BiometricError? code;
 
-  /// The algorithm of the new signing key. See [KeyInfo.algorithm].
-  String? algorithm;
+  /// The type of the new signing key: the first entry of
+  /// [CreateKeysConfig.keyTypes] that could be created.
+  KeyType? keyType;
 
-  /// The size of the new signing key. See [KeyInfo.keySize].
-  int? keySize;
-
+  /// The public key of a separate decryption key, if one was created. See
+  /// [KeyInfo.decryptingPublicKey].
   String? decryptingPublicKey;
 
-  String? decryptingAlgorithm;
-
-  int? decryptingKeySize;
+  /// What the new key decrypts with, or null if it can't decrypt. See
+  /// [KeyInfo.decryptionAlgorithm].
+  DecryptionAlgorithm? decryptionAlgorithm;
 
   bool? isHybridMode;
 
@@ -469,11 +491,9 @@ class KeyCreationResult {
       publicKeyBytes,
       error,
       code,
-      algorithm,
-      keySize,
+      keyType,
       decryptingPublicKey,
-      decryptingAlgorithm,
-      decryptingKeySize,
+      decryptionAlgorithm,
       isHybridMode,
       authenticationType,
       attestationCertificateChain,
@@ -494,18 +514,16 @@ class KeyCreationResult {
       publicKeyBytes: result[1] as Uint8List?,
       error: result[2] as String?,
       code: result[3] as BiometricError?,
-      algorithm: result[4] as String?,
-      keySize: result[5] as int?,
-      decryptingPublicKey: result[6] as String?,
-      decryptingAlgorithm: result[7] as String?,
-      decryptingKeySize: result[8] as int?,
-      isHybridMode: result[9] as bool?,
-      authenticationType: result[10] as AuthenticationType?,
+      keyType: result[4] as KeyType?,
+      decryptingPublicKey: result[5] as String?,
+      decryptionAlgorithm: result[6] as DecryptionAlgorithm?,
+      isHybridMode: result[7] as bool?,
+      authenticationType: result[8] as AuthenticationType?,
       attestationCertificateChain:
-          (result[11] as List<Object?>?)?.cast<Uint8List>(),
-      attestationErrorCode: result[12] as BiometricError?,
-      attestationError: result[13] as String?,
-      securityLevel: result[14] as KeySecurityLevel?,
+          (result[9] as List<Object?>?)?.cast<Uint8List>(),
+      attestationErrorCode: result[10] as BiometricError?,
+      attestationError: result[11] as String?,
+      securityLevel: result[12] as KeySecurityLevel?,
     );
   }
 
@@ -533,8 +551,7 @@ class SignatureResult {
     this.publicKey,
     this.error,
     this.code,
-    this.algorithm,
-    this.keySize,
+    this.keyType,
     this.authenticationType,
   });
 
@@ -548,11 +565,9 @@ class SignatureResult {
 
   BiometricError? code;
 
-  /// The algorithm of the key that signed. See [KeyInfo.algorithm].
-  String? algorithm;
-
-  /// The size of the key that signed. See [KeyInfo.keySize].
-  int? keySize;
+  /// The type of the key that signed, which says how to verify the
+  /// signature. See [KeyType].
+  KeyType? keyType;
 
   /// The type of authentication used to complete this operation.
   ///
@@ -568,8 +583,7 @@ class SignatureResult {
       publicKey,
       error,
       code,
-      algorithm,
-      keySize,
+      keyType,
       authenticationType,
     ];
   }
@@ -586,9 +600,8 @@ class SignatureResult {
       publicKey: result[2] as String?,
       error: result[3] as String?,
       code: result[4] as BiometricError?,
-      algorithm: result[5] as String?,
-      keySize: result[6] as int?,
-      authenticationType: result[7] as AuthenticationType?,
+      keyType: result[5] as KeyType?,
+      authenticationType: result[6] as AuthenticationType?,
     );
   }
 
@@ -675,13 +688,11 @@ class KeyInfo {
   KeyInfo({
     this.exists,
     this.isValid,
-    this.algorithm,
-    this.keySize,
+    this.keyType,
     this.isHybridMode,
     this.publicKey,
     this.decryptingPublicKey,
-    this.decryptingAlgorithm,
-    this.decryptingKeySize,
+    this.decryptionAlgorithm,
     this.attestationCertificateChain,
     this.securityLevel,
     this.requiresAuthentication,
@@ -696,14 +707,11 @@ class KeyInfo {
   /// Only populated when `checkValidity: true` is passed.
   bool? isValid;
 
-  /// The algorithm of the signing key: `"RSA"`, `"EC"`, `"ML-DSA-65"` or
-  /// `"ML-DSA-87"`.
-  String? algorithm;
-
-  /// The key size in bits: the modulus size for RSA (2048 or 3072), the curve
-  /// size for EC (256 or 384), and the public key size for ML-DSA (15616 for
-  /// ML-DSA-65, 20736 for ML-DSA-87).
-  int? keySize;
+  /// The type of the signing key: its algorithm and size in one value.
+  ///
+  /// Null when no key exists, and for a key this plugin version can't name
+  /// (it only creates the types of [KeyType]).
+  KeyType? keyType;
 
   /// Whether the key is in hybrid mode (separate signing and decryption keys).
   bool? isHybridMode;
@@ -711,14 +719,21 @@ class KeyInfo {
   /// Signing key public key (formatted according to the requested format).
   String? publicKey;
 
-  /// Decryption key public key for hybrid mode.
+  /// Decryption key public key for hybrid mode, formatted like [publicKey]:
+  /// the P-256 ECIES key of Android's hybrid mode.
   String? decryptingPublicKey;
 
-  /// Algorithm of the decryption key (hybrid mode only).
-  String? decryptingAlgorithm;
-
-  /// Key size of the decryption key in bits (hybrid mode only).
-  int? decryptingKeySize;
+  /// What the alias decrypts with, or null if it can't decrypt.
+  ///
+  /// [DecryptionAlgorithm.classical] is RSA-OAEP to [publicKey] for an RSA
+  /// key. For a P-256 key it is ECIES, to [decryptingPublicKey] on Android
+  /// (hybrid mode) and to [publicKey] on iOS and macOS.
+  ///
+  /// On iOS and macOS every RSA and P-256 key reports
+  /// [DecryptionAlgorithm.classical], because those keys can always decrypt.
+  /// On Android a key reports it only if it was created to decrypt. Always
+  /// null on Windows.
+  DecryptionAlgorithm? decryptionAlgorithm;
 
   /// [Android] DER-encoded X.509 key attestation certificate chain of the
   /// signing key, leaf first.
@@ -771,13 +786,11 @@ class KeyInfo {
     return <Object?>[
       exists,
       isValid,
-      algorithm,
-      keySize,
+      keyType,
       isHybridMode,
       publicKey,
       decryptingPublicKey,
-      decryptingAlgorithm,
-      decryptingKeySize,
+      decryptionAlgorithm,
       attestationCertificateChain,
       securityLevel,
       requiresAuthentication,
@@ -795,19 +808,17 @@ class KeyInfo {
     return KeyInfo(
       exists: result[0] as bool?,
       isValid: result[1] as bool?,
-      algorithm: result[2] as String?,
-      keySize: result[3] as int?,
-      isHybridMode: result[4] as bool?,
-      publicKey: result[5] as String?,
-      decryptingPublicKey: result[6] as String?,
-      decryptingAlgorithm: result[7] as String?,
-      decryptingKeySize: result[8] as int?,
+      keyType: result[2] as KeyType?,
+      isHybridMode: result[3] as bool?,
+      publicKey: result[4] as String?,
+      decryptingPublicKey: result[5] as String?,
+      decryptionAlgorithm: result[6] as DecryptionAlgorithm?,
       attestationCertificateChain:
-          (result[9] as List<Object?>?)?.cast<Uint8List>(),
-      securityLevel: result[10] as KeySecurityLevel?,
-      requiresAuthentication: result[11] as bool?,
-      invalidatedByBiometricEnrollment: result[12] as bool?,
-      allowsDeviceCredentials: result[13] as bool?,
+          (result[7] as List<Object?>?)?.cast<Uint8List>(),
+      securityLevel: result[8] as KeySecurityLevel?,
+      requiresAuthentication: result[9] as bool?,
+      invalidatedByBiometricEnrollment: result[10] as bool?,
+      allowsDeviceCredentials: result[11] as bool?,
     );
   }
 
@@ -835,11 +846,11 @@ class KeyInfo {
 /// Windows Hello authentication.
 class CreateKeysConfig {
   CreateKeysConfig({
-    this.signatureType,
+    this.keyTypes,
     this.enforceBiometric,
     this.setInvalidatedByBiometricEnrollment,
     this.useDeviceCredentials,
-    this.enableDecryption,
+    this.decryptionAlgorithms,
     this.promptSubtitle,
     this.promptDescription,
     this.cancelButtonText,
@@ -849,13 +860,21 @@ class CreateKeysConfig {
     this.attestationMode,
   });
 
-  /// The cryptographic algorithm to use. Defaults to [SignatureType.rsa].
+  /// The key types `createKeys` may create, in order of preference.
+  /// Defaults to `[KeyType.rsa2048]`.
   ///
-  /// A type the device cannot create fails with [BiometricError.notSupported]
-  /// and leaves any existing key for the alias in place. Windows only
-  /// supports RSA-2048: it also creates one for [SignatureType.ecdsa], and
-  /// rejects every other type.
-  SignatureType? signatureType;
+  /// The plugin creates the first type in the list that the device supports
+  /// and that can decrypt with one of [decryptionAlgorithms], when any are
+  /// asked for. [KeyCreationResult.keyType] says which one it was. For
+  /// example, `[KeyType.mlDsa65, KeyType.ecdsaP256]` creates an ML-DSA-65
+  /// key where the device has them and a P-256 key everywhere else.
+  ///
+  /// If no entry can be created, `createKeys` fails with
+  /// [BiometricError.notSupported] before any prompt and leaves an existing
+  /// key for the alias in place. It never creates a type that isn't in the
+  /// list: Windows, which only has RSA-2048, needs [KeyType.rsa2048] in it.
+  /// An empty list is [BiometricError.invalidInput].
+  List<KeyType>? keyTypes;
 
   /// [Android/iOS/macOS] Whether to require biometric authentication
   /// during key creation. Windows always authenticates via Windows Hello.
@@ -885,14 +904,30 @@ class CreateKeysConfig {
   /// as fallback for biometric authentication. Not supported on Windows.
   bool? useDeviceCredentials;
 
-  /// [Android] Whether to enable decryption capability for the key.
-  /// On iOS/macOS, decryption is always available with RSA and P-256 keys.
+  /// [Android/iOS/macOS] The algorithms the key should decrypt with, in
+  /// order of preference. Null or empty (the default) asks for a key that
+  /// signs.
   ///
-  /// Only [SignatureType.rsa], [SignatureType.rsa3072] and
-  /// [SignatureType.ecdsa] keys can decrypt. On Android, iOS and macOS,
-  /// setting this for [SignatureType.ecdsaP384] or an ML-DSA type fails with
-  /// [BiometricError.invalidInput].
-  bool? enableDecryption;
+  /// With a non-empty list, `createKeys` only creates a key that decrypts
+  /// with one of the entries. It goes through [keyTypes] in order, and for
+  /// each type the device supports it takes the first entry here that works
+  /// with that type. [DecryptionAlgorithm.classical] works with
+  /// [KeyType.rsa2048], [KeyType.rsa3072] and [KeyType.ecdsaP256]; the other
+  /// types only sign, so they are passed over.
+  ///
+  /// So `keyTypes: [mlDsa65, ecdsaP256]` with
+  /// `decryptionAlgorithms: [classical]` creates a P-256 key that decrypts
+  /// with ECIES, also on a device that has ML-DSA.
+  /// [KeyCreationResult.decryptionAlgorithm] says what was chosen.
+  ///
+  /// If no combination works, `createKeys` fails with
+  /// [BiometricError.notSupported] before any prompt and leaves an existing
+  /// key for the alias in place. That is always the case on Windows, whose
+  /// keys only sign.
+  ///
+  /// On iOS and macOS, RSA and P-256 keys can decrypt whether asked to or
+  /// not. On Android a key only decrypts when asked to here.
+  List<DecryptionAlgorithm>? decryptionAlgorithms;
 
   /// [Android] Subtitle text for the biometric prompt.
   String? promptSubtitle;
@@ -966,9 +1001,9 @@ class CreateKeysConfig {
   ///
   /// If StrongBox key generation fails, the plugin retries once in the TEE;
   /// the chain's `attestationSecurityLevel` tells your server which one
-  /// produced the key. In hybrid mode (`signatureType: ecdsa` +
-  /// `enableDecryption: true`) only the keystore EC *signing* key is attested;
-  /// the software-generated decryption key cannot be.
+  /// produced the key. In Android's hybrid mode (a P-256 key that decrypts)
+  /// only the keystore *signing* key is attested; the software decryption key
+  /// cannot be.
   ///
   /// **iOS/macOS/Windows**: setting this field to a valid challenge makes
   /// `createKeys` return [BiometricError.notSupported] without touching
@@ -986,11 +1021,11 @@ class CreateKeysConfig {
 
   List<Object?> _toList() {
     return <Object?>[
-      signatureType,
+      keyTypes,
       enforceBiometric,
       setInvalidatedByBiometricEnrollment,
       useDeviceCredentials,
-      enableDecryption,
+      decryptionAlgorithms,
       promptSubtitle,
       promptDescription,
       cancelButtonText,
@@ -1008,11 +1043,12 @@ class CreateKeysConfig {
   static CreateKeysConfig decode(Object result) {
     result as List<Object?>;
     return CreateKeysConfig(
-      signatureType: result[0] as SignatureType?,
+      keyTypes: (result[0] as List<Object?>?)?.cast<KeyType>(),
       enforceBiometric: result[1] as bool?,
       setInvalidatedByBiometricEnrollment: result[2] as bool?,
       useDeviceCredentials: result[3] as bool?,
-      enableDecryption: result[4] as bool?,
+      decryptionAlgorithms:
+          (result[4] as List<Object?>?)?.cast<DecryptionAlgorithm>(),
       promptSubtitle: result[5] as String?,
       promptDescription: result[6] as String?,
       cancelButtonText: result[7] as String?,
@@ -1347,50 +1383,53 @@ class _PigeonCodec extends StandardMessageCodec {
     } else if (value is KeySecurityLevel) {
       buffer.putUint8(133);
       writeValue(buffer, value.index);
-    } else if (value is SignatureType) {
+    } else if (value is KeyType) {
       buffer.putUint8(134);
       writeValue(buffer, value.index);
     } else if (value is AttestationMode) {
       buffer.putUint8(135);
       writeValue(buffer, value.index);
-    } else if (value is KeyFormat) {
+    } else if (value is DecryptionAlgorithm) {
       buffer.putUint8(136);
       writeValue(buffer, value.index);
-    } else if (value is SignatureFormat) {
+    } else if (value is KeyFormat) {
       buffer.putUint8(137);
       writeValue(buffer, value.index);
-    } else if (value is PayloadFormat) {
+    } else if (value is SignatureFormat) {
       buffer.putUint8(138);
       writeValue(buffer, value.index);
-    } else if (value is BiometricAvailability) {
+    } else if (value is PayloadFormat) {
       buffer.putUint8(139);
-      writeValue(buffer, value.encode());
-    } else if (value is KeyCreationResult) {
+      writeValue(buffer, value.index);
+    } else if (value is BiometricAvailability) {
       buffer.putUint8(140);
       writeValue(buffer, value.encode());
-    } else if (value is SignatureResult) {
+    } else if (value is KeyCreationResult) {
       buffer.putUint8(141);
       writeValue(buffer, value.encode());
-    } else if (value is DecryptResult) {
+    } else if (value is SignatureResult) {
       buffer.putUint8(142);
       writeValue(buffer, value.encode());
-    } else if (value is KeyInfo) {
+    } else if (value is DecryptResult) {
       buffer.putUint8(143);
       writeValue(buffer, value.encode());
-    } else if (value is CreateKeysConfig) {
+    } else if (value is KeyInfo) {
       buffer.putUint8(144);
       writeValue(buffer, value.encode());
-    } else if (value is CreateSignatureConfig) {
+    } else if (value is CreateKeysConfig) {
       buffer.putUint8(145);
       writeValue(buffer, value.encode());
-    } else if (value is DecryptConfig) {
+    } else if (value is CreateSignatureConfig) {
       buffer.putUint8(146);
       writeValue(buffer, value.encode());
-    } else if (value is SimplePromptConfig) {
+    } else if (value is DecryptConfig) {
       buffer.putUint8(147);
       writeValue(buffer, value.encode());
-    } else if (value is SimplePromptResult) {
+    } else if (value is SimplePromptConfig) {
       buffer.putUint8(148);
+      writeValue(buffer, value.encode());
+    } else if (value is SimplePromptResult) {
+      buffer.putUint8(149);
       writeValue(buffer, value.encode());
     } else {
       super.writeValue(buffer, value);
@@ -1417,38 +1456,41 @@ class _PigeonCodec extends StandardMessageCodec {
         return value == null ? null : KeySecurityLevel.values[value];
       case 134:
         final int? value = readValue(buffer) as int?;
-        return value == null ? null : SignatureType.values[value];
+        return value == null ? null : KeyType.values[value];
       case 135:
         final int? value = readValue(buffer) as int?;
         return value == null ? null : AttestationMode.values[value];
       case 136:
         final int? value = readValue(buffer) as int?;
-        return value == null ? null : KeyFormat.values[value];
+        return value == null ? null : DecryptionAlgorithm.values[value];
       case 137:
         final int? value = readValue(buffer) as int?;
-        return value == null ? null : SignatureFormat.values[value];
+        return value == null ? null : KeyFormat.values[value];
       case 138:
         final int? value = readValue(buffer) as int?;
-        return value == null ? null : PayloadFormat.values[value];
+        return value == null ? null : SignatureFormat.values[value];
       case 139:
-        return BiometricAvailability.decode(readValue(buffer)!);
+        final int? value = readValue(buffer) as int?;
+        return value == null ? null : PayloadFormat.values[value];
       case 140:
-        return KeyCreationResult.decode(readValue(buffer)!);
+        return BiometricAvailability.decode(readValue(buffer)!);
       case 141:
-        return SignatureResult.decode(readValue(buffer)!);
+        return KeyCreationResult.decode(readValue(buffer)!);
       case 142:
-        return DecryptResult.decode(readValue(buffer)!);
+        return SignatureResult.decode(readValue(buffer)!);
       case 143:
-        return KeyInfo.decode(readValue(buffer)!);
+        return DecryptResult.decode(readValue(buffer)!);
       case 144:
-        return CreateKeysConfig.decode(readValue(buffer)!);
+        return KeyInfo.decode(readValue(buffer)!);
       case 145:
-        return CreateSignatureConfig.decode(readValue(buffer)!);
+        return CreateKeysConfig.decode(readValue(buffer)!);
       case 146:
-        return DecryptConfig.decode(readValue(buffer)!);
+        return CreateSignatureConfig.decode(readValue(buffer)!);
       case 147:
-        return SimplePromptConfig.decode(readValue(buffer)!);
+        return DecryptConfig.decode(readValue(buffer)!);
       case 148:
+        return SimplePromptConfig.decode(readValue(buffer)!);
+      case 149:
         return SimplePromptResult.decode(readValue(buffer)!);
       default:
         return super.readValueOfType(type, buffer);
@@ -1699,6 +1741,50 @@ class BiometricSignatureApi {
     }
   }
 
+  /// The decryption algorithms `createKeys` can create a key for on this
+  /// device, without prompting or creating anything.
+  ///
+  /// [algorithmsToCheck] limits the answer to those algorithms; null checks
+  /// every one. Like `supportedKeyTypes`, this is about the algorithms
+  /// only: it does not look at biometric enrollment or the screen lock.
+  ///
+  /// - **Android**: [DecryptionAlgorithm.classical] always.
+  /// - **iOS/macOS**: [DecryptionAlgorithm.classical], where there is a
+  ///   Secure Enclave.
+  /// - **Windows**: none. Windows Hello keys can't decrypt.
+  Future<List<DecryptionAlgorithm>> supportedDecryptionAlgorithms(
+      List<DecryptionAlgorithm>? algorithmsToCheck) async {
+    final String pigeonVar_channelName =
+        'dev.flutter.pigeon.biometric_signature.BiometricSignatureApi.supportedDecryptionAlgorithms$pigeonVar_messageChannelSuffix';
+    final BasicMessageChannel<Object?> pigeonVar_channel =
+        BasicMessageChannel<Object?>(
+      pigeonVar_channelName,
+      pigeonChannelCodec,
+      binaryMessenger: pigeonVar_binaryMessenger,
+    );
+    final Future<Object?> pigeonVar_sendFuture =
+        pigeonVar_channel.send(<Object?>[algorithmsToCheck]);
+    final List<Object?>? pigeonVar_replyList =
+        await pigeonVar_sendFuture as List<Object?>?;
+    if (pigeonVar_replyList == null) {
+      throw _createConnectionError(pigeonVar_channelName);
+    } else if (pigeonVar_replyList.length > 1) {
+      throw PlatformException(
+        code: pigeonVar_replyList[0]! as String,
+        message: pigeonVar_replyList[1] as String?,
+        details: pigeonVar_replyList[2],
+      );
+    } else if (pigeonVar_replyList[0] == null) {
+      throw PlatformException(
+        code: 'null-error',
+        message: 'Host platform returned null value for non-null return value.',
+      );
+    } else {
+      return (pigeonVar_replyList[0] as List<Object?>?)!
+          .cast<DecryptionAlgorithm>();
+    }
+  }
+
   /// Deletes keys for a specific alias.
   ///
   /// [keyAlias] specifies which key to delete. When null, deletes the
@@ -1806,7 +1892,7 @@ class BiometricSignatureApi {
   /// Gets detailed information about existing biometric keys.
   ///
   /// [keyAlias] specifies which key to query. Defaults to the default alias.
-  /// Returns key metadata including algorithm, size, validity, and public keys.
+  /// Returns key metadata including the key's type, validity, and public keys.
   Future<KeyInfo> getKeyInfo(
       String? keyAlias, bool checkValidity, KeyFormat keyFormat) async {
     final String pigeonVar_channelName =
@@ -1937,24 +2023,27 @@ class BiometricSignatureApi {
     }
   }
 
-  /// Whether `createKeys` can create a key of exactly this [type] on this
-  /// device, without prompting or creating anything that persists.
+  /// The key types `createKeys` can create on this device, without
+  /// prompting or creating anything that persists.
   ///
-  /// This is about the algorithm only: it does not look at biometric
+  /// [typesToCheck] limits the answer to those types; null checks every one.
+  /// Checking fewer can be cheaper: on iOS and macOS, the first ML-DSA check
+  /// of a process generates a throwaway Secure Enclave key.
+  ///
+  /// This is about the algorithms only: it does not look at biometric
   /// enrollment or the screen lock (see `biometricAuthAvailable` and
   /// `isDeviceLockSet`).
   ///
-  /// - **Android**: [SignatureType.mlDsa65] and [SignatureType.mlDsa87] need
-  ///   Android 17+ and a TEE running KeyMint 5 or later. The other types are
-  ///   always supported.
-  /// - **iOS/macOS**: the ML-DSA types need iOS 26+ / macOS 26+ and a Secure
-  ///   Enclave that can generate them. [SignatureType.ecdsaP384] is never
+  /// - **Android**: [KeyType.mlDsa65] and [KeyType.mlDsa87] need Android 17+
+  ///   and a TEE running KeyMint 5 or later. The other types are always
   ///   supported.
-  /// - **Windows**: only [SignatureType.rsa]. `createKeys` still accepts
-  ///   [SignatureType.ecdsa] there, but creates an RSA-2048 key for it.
-  Future<bool> isSignatureTypeSupported(SignatureType type) async {
+  /// - **iOS/macOS**: every type needs a Secure Enclave. The ML-DSA types
+  ///   also need iOS 26+ / macOS 26+. [KeyType.ecdsaP384] is never
+  ///   supported.
+  /// - **Windows**: only [KeyType.rsa2048].
+  Future<List<KeyType>> supportedKeyTypes(List<KeyType>? typesToCheck) async {
     final String pigeonVar_channelName =
-        'dev.flutter.pigeon.biometric_signature.BiometricSignatureApi.isSignatureTypeSupported$pigeonVar_messageChannelSuffix';
+        'dev.flutter.pigeon.biometric_signature.BiometricSignatureApi.supportedKeyTypes$pigeonVar_messageChannelSuffix';
     final BasicMessageChannel<Object?> pigeonVar_channel =
         BasicMessageChannel<Object?>(
       pigeonVar_channelName,
@@ -1962,7 +2051,7 @@ class BiometricSignatureApi {
       binaryMessenger: pigeonVar_binaryMessenger,
     );
     final Future<Object?> pigeonVar_sendFuture =
-        pigeonVar_channel.send(<Object?>[type]);
+        pigeonVar_channel.send(<Object?>[typesToCheck]);
     final List<Object?>? pigeonVar_replyList =
         await pigeonVar_sendFuture as List<Object?>?;
     if (pigeonVar_replyList == null) {
@@ -1979,7 +2068,7 @@ class BiometricSignatureApi {
         message: 'Host platform returned null value for non-null return value.',
       );
     } else {
-      return (pigeonVar_replyList[0] as bool?)!;
+      return (pigeonVar_replyList[0] as List<Object?>?)!.cast<KeyType>();
     }
   }
 }

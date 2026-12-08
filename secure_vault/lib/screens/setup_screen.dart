@@ -347,7 +347,7 @@ class _HowItWorks extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     const steps = [
-      'createKeys(keyAlias: "vault", enableDecryption: true, '
+      'createKeys(keyAlias: "vault", decryptionAlgorithms: [DecryptionAlgorithm.classical], '
           'setInvalidatedByBiometricEnrollment: true, failIfExists: true).',
       'The public key goes to the provisioning server, which resolves the '
           'encryption scheme from the platform and the key (EncryptionTarget).',

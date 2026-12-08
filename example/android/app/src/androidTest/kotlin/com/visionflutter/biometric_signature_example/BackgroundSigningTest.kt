@@ -9,12 +9,13 @@ import com.visionflutter.biometric_signature.BiometricError
 import com.visionflutter.biometric_signature.BiometricSignaturePlugin
 import com.visionflutter.biometric_signature.CreateKeysConfig
 import com.visionflutter.biometric_signature.DecryptResult
+import com.visionflutter.biometric_signature.DecryptionAlgorithm
 import com.visionflutter.biometric_signature.KeyCreationResult
 import com.visionflutter.biometric_signature.KeyFormat
+import com.visionflutter.biometric_signature.KeyType
 import com.visionflutter.biometric_signature.PayloadFormat
 import com.visionflutter.biometric_signature.SignatureFormat
 import com.visionflutter.biometric_signature.SignatureResult
-import com.visionflutter.biometric_signature.SignatureType
 import io.flutter.embedding.android.ExclusiveAppComponent
 import io.flutter.embedding.engine.FlutterEngine
 import java.security.KeyFactory
@@ -56,7 +57,7 @@ class BackgroundSigningTest {
     fun signsWithAKeyThatNeedsNoAuthenticationFromAnEngineWithNoActivity() {
         val created = createKeyOnScreen(
             CreateKeysConfig(
-                signatureType = SignatureType.ECDSA,
+                keyTypes = listOf(KeyType.ECDSA_P256),
                 requireAuthentication = false,
             )
         )
@@ -89,9 +90,9 @@ class BackgroundSigningTest {
     fun decryptsWithAnRsaKeyThatNeedsNoAuthenticationFromAnEngineWithNoActivity() {
         val created = createKeyOnScreen(
             CreateKeysConfig(
-                signatureType = SignatureType.RSA,
+                keyTypes = listOf(KeyType.RSA2048),
                 requireAuthentication = false,
-                enableDecryption = true,
+                decryptionAlgorithms = listOf(DecryptionAlgorithm.CLASSICAL),
             )
         )
 

@@ -8,6 +8,8 @@ import 'package:examples_shared/crypto.dart';
 import 'package:examples_shared/server.dart';
 import 'package:examples_shared/testing.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:passwordless_login_example/client/auth_client.dart'
+    show KeyOptions;
 import 'package:passwordless_login_example/server/auth_server.dart';
 import 'package:passwordless_login_example/server/models.dart';
 import 'package:passwordless_login_example/server/policy.dart';
@@ -46,12 +48,14 @@ void main() {
       transport.call(ApiRoutes.registerBegin,
           {'username': username, 'platform': platform.name});
 
+  /// Creates a key of exactly [type], or, without one, what the app asks
+  /// for by default: P-256, or RSA-2048 where that is all there is.
   Future<KeyCreationResult> createKey(String alias, Uint8List? challenge,
-          {SignatureType type = SignatureType.ecdsa}) =>
+          {KeyType? type}) =>
       api.createKeys(
         keyAlias: alias,
         config: CreateKeysConfig(
-          signatureType: type,
+          keyTypes: type == null ? const KeyOptions().keyTypes : [type],
           enforceBiometric: true,
           failIfExists: true,
           attestationChallenge: challenge,
@@ -81,8 +85,7 @@ void main() {
 
   /// Registers [username] under alias `acct_<username>`.
   Future<Map<String, dynamic>> register(String username,
-      {DevicePlatform platform = DevicePlatform.android,
-      SignatureType type = SignatureType.ecdsa}) async {
+      {DevicePlatform platform = DevicePlatform.android, KeyType? type}) async {
     fake.simulatedPlatform = platform;
     final begin = await registerBegin(username, platform: platform);
     expect(begin['ok'], isTrue, reason: '$begin');
@@ -143,7 +146,7 @@ void main() {
   Future<Map<String, dynamic>> rotate(
     String username,
     Map<String, dynamic> reg, {
-    required SignatureType type,
+    required KeyType type,
     String? signWithAlias,
     String? proveWithAlias,
     String? presentPublicKey,
@@ -318,10 +321,19 @@ void main() {
     test('Windows registers an RSA key and signs with PKCS#1 v1.5', () async {
       await server
           .updatePolicy(server.policy.copyWith(requireAttestation: false));
+      // Windows Hello has no P-256: the app's preference list names
+      // RSA-2048 second, and that is what is created. Asked for P-256
+      // alone, the plugin creates nothing instead of substituting RSA.
+      fake.simulatedPlatform = DevicePlatform.windows;
+      expect(
+          (await createKey('acct_p256_only', null, type: KeyType.ecdsaP256))
+              .code,
+          BiometricError.notSupported);
       final r = await register('alice', platform: DevicePlatform.windows);
       expect(r['ok'], isTrue, reason: '$r');
       final device = server.deviceKey(r['deviceKeyId'] as String)!;
       expect(device.algorithm, SignatureAlgorithm.rsaPkcs1Sha256);
+      expect(fake.keyFor('acct_alice')!.keyType, KeyType.rsa2048);
       expect((await login('alice'))['ok'], isTrue);
     });
 
@@ -557,14 +569,14 @@ void main() {
     test('every key type the plugin signs with registers and signs in',
         () async {
       const algorithms = {
-        SignatureType.rsa: SignatureAlgorithm.rsaPkcs1Sha256,
-        SignatureType.ecdsa: SignatureAlgorithm.ecdsaSha256,
-        SignatureType.rsa3072: SignatureAlgorithm.rsaPkcs1Sha256,
-        SignatureType.ecdsaP384: SignatureAlgorithm.ecdsaSha384,
-        SignatureType.mlDsa65: SignatureAlgorithm.mlDsa65,
-        SignatureType.mlDsa87: SignatureAlgorithm.mlDsa87,
+        KeyType.rsa2048: SignatureAlgorithm.rsaPkcs1Sha256,
+        KeyType.ecdsaP256: SignatureAlgorithm.ecdsaSha256,
+        KeyType.rsa3072: SignatureAlgorithm.rsaPkcs1Sha256,
+        KeyType.ecdsaP384: SignatureAlgorithm.ecdsaSha384,
+        KeyType.mlDsa65: SignatureAlgorithm.mlDsa65,
+        KeyType.mlDsa87: SignatureAlgorithm.mlDsa87,
       };
-      for (final type in SignatureType.values) {
+      for (final type in KeyType.values) {
         final username = 'user-${type.name.toLowerCase()}';
         final r = await register(username, type: type);
         expect(r['ok'], isTrue, reason: '${type.name}: $r');
@@ -587,19 +599,18 @@ void main() {
       expect(r['reason'], contains('SHA384withECDSA, ML-DSA-65'));
       expect(server.users, isEmpty);
 
-      expect(
-          (await register('bob', type: SignatureType.ecdsaP384))['ok'], isTrue);
+      expect((await register('bob', type: KeyType.ecdsaP384))['ok'], isTrue);
     });
 
     test('minimumRsaBits is enforced', () async {
       await server.updatePolicy(server.policy.copyWith(minimumRsaBits: 3072));
-      final small = await register('alice', type: SignatureType.rsa);
+      final small = await register('alice', type: KeyType.rsa2048);
       expect(small['ok'], isFalse);
       expect(small['error'], ServerErrors.badKey);
       expect(small['reason'], contains('at least 3072 bits, not RSA 2048'));
       expect(server.users, isEmpty);
 
-      final large = await register('bob', type: SignatureType.rsa3072);
+      final large = await register('bob', type: KeyType.rsa3072);
       expect(large['ok'], isTrue, reason: '$large');
       expect((await login('bob'))['ok'], isTrue);
     });
@@ -622,14 +633,14 @@ void main() {
       // recovery code.
       expect(server.deviceKey(reg['deviceKeyId'] as String)!.isActive, isTrue);
 
-      final r = await rotate('alice', reg, type: SignatureType.mlDsa65);
+      final r = await rotate('alice', reg, type: KeyType.mlDsa65);
       expect(r['ok'], isTrue, reason: '$r');
       expect((await login('alice'))['ok'], isTrue);
     });
 
     test('raising minimumRsaBits asks RSA-2048 devices for a key upgrade',
         () async {
-      await register('alice', type: SignatureType.rsa);
+      await register('alice', type: KeyType.rsa2048);
       await server.updatePolicy(server.policy.copyWith(minimumRsaBits: 3072));
       final refused = await login('alice');
       expect(refused['error'], ServerErrors.upgradeRequired);
@@ -698,14 +709,14 @@ void main() {
 
     test('keyStrengthRank orders the key types', () async {
       const ranks = {
-        SignatureType.rsa: 1,
-        SignatureType.ecdsa: 2,
-        SignatureType.rsa3072: 2,
-        SignatureType.ecdsaP384: 3,
-        SignatureType.mlDsa65: 4,
-        SignatureType.mlDsa87: 5,
+        KeyType.rsa2048: 1,
+        KeyType.ecdsaP256: 2,
+        KeyType.rsa3072: 2,
+        KeyType.ecdsaP384: 3,
+        KeyType.mlDsa65: 4,
+        KeyType.mlDsa87: 5,
       };
-      for (final type in SignatureType.values) {
+      for (final type in KeyType.values) {
         final key = await createKey('rank_${type.name.toLowerCase()}', null,
             type: type);
         expect(
@@ -729,10 +740,10 @@ void main() {
 
   group('key rotation', () {
     const upgrades = {
-      'P-256 → P-384': (SignatureType.ecdsa, SignatureType.ecdsaP384),
-      'P-256 → ML-DSA-65': (SignatureType.ecdsa, SignatureType.mlDsa65),
-      'ML-DSA-65 → ML-DSA-87': (SignatureType.mlDsa65, SignatureType.mlDsa87),
-      'RSA-2048 → RSA-3072': (SignatureType.rsa, SignatureType.rsa3072),
+      'P-256 → P-384': (KeyType.ecdsaP256, KeyType.ecdsaP384),
+      'P-256 → ML-DSA-65': (KeyType.ecdsaP256, KeyType.mlDsa65),
+      'ML-DSA-65 → ML-DSA-87': (KeyType.mlDsa65, KeyType.mlDsa87),
+      'RSA-2048 → RSA-3072': (KeyType.rsa2048, KeyType.rsa3072),
     };
     for (final MapEntry(key: name, value: (from, to)) in upgrades.entries) {
       test('$name: the old key authorises the new one and is retired',
@@ -779,14 +790,14 @@ void main() {
 
     test('a key of the same strength is a plain re-enrollment', () async {
       final reg = await register('alice');
-      final r = await rotate('alice', reg, type: SignatureType.rsa3072);
+      final r = await rotate('alice', reg, type: KeyType.rsa3072);
       expect(r['ok'], isTrue, reason: '$r');
       expect((await login('alice'))['ok'], isTrue);
     });
 
     test('a downgrade is rejected and the old key stays', () async {
-      final reg = await register('alice', type: SignatureType.ecdsaP384);
-      final r = await rotate('alice', reg, type: SignatureType.ecdsa);
+      final reg = await register('alice', type: KeyType.ecdsaP384);
+      final r = await rotate('alice', reg, type: KeyType.ecdsaP256);
       expect(r['ok'], isFalse);
       expect(r['error'], ServerErrors.downgrade);
       expect(r['reason'],
@@ -801,7 +812,7 @@ void main() {
       await server.updatePolicy(server.policy.copyWith(
           allowedAlgorithms: {...server.policy.allowedAlgorithms}
             ..remove(SignatureAlgorithm.ecdsaSha384)));
-      final r = await rotate('alice', reg, type: SignatureType.ecdsaP384);
+      final r = await rotate('alice', reg, type: KeyType.ecdsaP384);
       expect(r['ok'], isFalse);
       expect(r['error'], ServerErrors.badKey);
       expect(r['reason'], contains('does not accept SHA384withECDSA'));
@@ -810,9 +821,9 @@ void main() {
     });
 
     test('a new RSA key below minimumRsaBits is rejected', () async {
-      final reg = await register('alice', type: SignatureType.rsa);
+      final reg = await register('alice', type: KeyType.rsa2048);
       await server.updatePolicy(server.policy.copyWith(minimumRsaBits: 3072));
-      final r = await rotate('alice', reg, type: SignatureType.rsa);
+      final r = await rotate('alice', reg, type: KeyType.rsa2048);
       expect(r['error'], ServerErrors.badKey);
       expect(r['reason'], contains('at least 3072 bits'));
       expect(server.deviceKey(reg['deviceKeyId'] as String)!.isActive, isTrue);
@@ -822,7 +833,7 @@ void main() {
       final reg = await register('alice');
       await register('bob');
       final r = await rotate('alice', reg,
-          type: SignatureType.ecdsaP384, signWithAlias: 'acct_bob');
+          type: KeyType.ecdsaP384, signWithAlias: 'acct_bob');
       expect(r['ok'], isFalse);
       expect(r['error'], ServerErrors.badSignature);
       expect(server.deviceKeys, hasLength(2));
@@ -836,7 +847,7 @@ void main() {
       // An attacker swaps in their own public key in transit.
       final mallory = await createKey('acct_mallory', null);
       final r = await rotate('alice', reg,
-          type: SignatureType.ecdsaP384, presentPublicKey: mallory.publicKey);
+          type: KeyType.ecdsaP384, presentPublicKey: mallory.publicKey);
       expect(r['ok'], isFalse);
       expect(r['error'], ServerErrors.badSignature);
       expect(server.deviceKeys, hasLength(1));
@@ -849,7 +860,7 @@ void main() {
       final reg = await register('alice');
       // The second signature is made by the old key instead of the new one.
       final r = await rotate('alice', reg,
-          type: SignatureType.ecdsaP384, proveWithAlias: 'acct_alice');
+          type: KeyType.ecdsaP384, proveWithAlias: 'acct_alice');
       expect(r['ok'], isFalse);
       expect(r['error'], ServerErrors.badSignature);
       final checks = [
@@ -873,7 +884,7 @@ void main() {
 
     test('a replayed rotation is rejected: the nonce was consumed', () async {
       final reg = await register('alice');
-      final r = await rotate('alice', reg, type: SignatureType.ecdsaP384);
+      final r = await rotate('alice', reg, type: KeyType.ecdsaP384);
       expect(r['ok'], isTrue, reason: '$r');
       final replay = await transport.replayLast(ApiRoutes.rotateFinish);
       expect(replay['ok'], isFalse);
@@ -917,8 +928,8 @@ void main() {
 
     test('a retired key cannot start a rotation', () async {
       final reg = await register('alice');
-      expect((await rotate('alice', reg, type: SignatureType.ecdsaP384))['ok'],
-          isTrue);
+      expect(
+          (await rotate('alice', reg, type: KeyType.ecdsaP384))['ok'], isTrue);
       final begin = await transport.call(ApiRoutes.rotateBegin, {
         'userId': reg['userId'],
         'deviceKeyId': reg['deviceKeyId'],

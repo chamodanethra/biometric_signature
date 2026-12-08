@@ -11,14 +11,15 @@ import com.visionflutter.biometric_signature.BiometricError
 import com.visionflutter.biometric_signature.BiometricSignaturePlugin
 import com.visionflutter.biometric_signature.CreateKeysConfig
 import com.visionflutter.biometric_signature.DecryptResult
+import com.visionflutter.biometric_signature.DecryptionAlgorithm
 import com.visionflutter.biometric_signature.KeyCreationResult
 import com.visionflutter.biometric_signature.KeyFormat
 import com.visionflutter.biometric_signature.KeyInfo
 import com.visionflutter.biometric_signature.KeySecurityLevel
+import com.visionflutter.biometric_signature.KeyType
 import com.visionflutter.biometric_signature.PayloadFormat
 import com.visionflutter.biometric_signature.SignatureFormat
 import com.visionflutter.biometric_signature.SignatureResult
-import com.visionflutter.biometric_signature.SignatureType
 import io.flutter.embedding.android.ExclusiveAppComponent
 import io.flutter.embedding.engine.FlutterEngine
 import java.security.KeyFactory
@@ -40,7 +41,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 
 /**
- * Every [SignatureType] against the device's real keystore, with keys that
+ * Every [KeyType] against the device's real keystore, with keys that
  * need no user authentication so nothing prompts.
  *
  * A type the device supports must create a key of exactly that algorithm
@@ -48,13 +49,13 @@ import org.junit.runner.RunWith
  * touching the key already stored under the alias. Which ML-DSA tests run
  * therefore depends on the device: they need Android 17 and a KeyMint 5 TEE.
  *
- * Each signature is also logged under the tag `SignatureTypesTest` as
+ * Each signature is also logged under the tag `KeyTypesTest` as
  * `type|spki|payload|signature|securityLevel` (Base64), to check it with
  * another implementation off the device. logcat cuts long lines, so the
  * record is logged in parts, `type part/parts text`, to be joined in order.
  */
 @RunWith(AndroidJUnit4::class)
-class SignatureTypesTest {
+class KeyTypesTest {
     private val instrumentation = InstrumentationRegistry.getInstrumentation()
     private lateinit var scenario: ActivityScenario<MainActivity>
     private lateinit var engine: FlutterEngine
@@ -86,27 +87,27 @@ class SignatureTypesTest {
     }
 
     @Test
-    fun rsa2048() = createsSignsAndReports(SignatureType.RSA, "RSA", 2048, "SHA256withRSA")
+    fun rsa2048() = createsSignsAndReports(KeyType.RSA2048, "SHA256withRSA")
 
     @Test
-    fun ecdsaP256() = createsSignsAndReports(SignatureType.ECDSA, "EC", 256, "SHA256withECDSA")
+    fun ecdsaP256() = createsSignsAndReports(KeyType.ECDSA_P256, "SHA256withECDSA")
 
     @Test
-    fun rsa3072() = createsSignsAndReports(SignatureType.RSA3072, "RSA", 3072, "SHA256withRSA")
+    fun rsa3072() = createsSignsAndReports(KeyType.RSA3072, "SHA256withRSA")
 
     @Test
-    fun ecdsaP384() = createsSignsAndReports(SignatureType.ECDSA_P384, "EC", 384, "SHA384withECDSA")
+    fun ecdsaP384() = createsSignsAndReports(KeyType.ECDSA_P384, "SHA384withECDSA")
 
     @Test
-    fun mlDsa65() = createsSignsAndReports(SignatureType.ML_DSA65, "ML-DSA-65", 15616, "ML-DSA")
+    fun mlDsa65() = createsSignsAndReports(KeyType.ML_DSA65, "ML-DSA")
 
     @Test
-    fun mlDsa87() = createsSignsAndReports(SignatureType.ML_DSA87, "ML-DSA-87", 20736, "ML-DSA")
+    fun mlDsa87() = createsSignsAndReports(KeyType.ML_DSA87, "ML-DSA")
 
     @Test
     fun theClassicalTypesAreAlwaysSupported() {
         for (type in listOf(
-            SignatureType.RSA, SignatureType.ECDSA, SignatureType.RSA3072, SignatureType.ECDSA_P384
+            KeyType.RSA2048, KeyType.ECDSA_P256, KeyType.RSA3072, KeyType.ECDSA_P384
         )) {
             assertTrue("$type should be supported", isSupported(type))
         }
@@ -115,10 +116,10 @@ class SignatureTypesTest {
     @Test
     fun theTypesStrongBoxCannotHoldAreNeverCreatedThere() {
         for (type in listOf(
-            SignatureType.RSA3072, SignatureType.ECDSA_P384, SignatureType.ML_DSA65, SignatureType.ML_DSA87
+            KeyType.RSA3072, KeyType.ECDSA_P384, KeyType.ML_DSA65, KeyType.ML_DSA87
         )) {
             if (!isSupported(type)) continue
-            val created = create(CreateKeysConfig(signatureType = type, requireAuthentication = false))
+            val created = create(CreateKeysConfig(keyTypes = listOf(type), requireAuthentication = false))
             assertEquals(created.error, BiometricError.SUCCESS, created.code)
             assertNotEquals("$type", KeySecurityLevel.STRONG_BOX, created.securityLevel)
         }
@@ -126,13 +127,13 @@ class SignatureTypesTest {
 
     @Test
     fun anUnsupportedTypeIsRejectedAndLeavesTheExistingKeyAlone() {
-        val unsupported = SignatureType.values().firstOrNull { !isSupported(it) }
+        val unsupported = KeyType.values().firstOrNull { !isSupported(it) }
         assumeTrue("This device supports every signature type", unsupported != null)
 
-        val existing = create(CreateKeysConfig(signatureType = SignatureType.ECDSA, requireAuthentication = false))
+        val existing = create(CreateKeysConfig(keyTypes = listOf(KeyType.ECDSA_P256), requireAuthentication = false))
         assertEquals(existing.error, BiometricError.SUCCESS, existing.code)
 
-        val rejected = create(CreateKeysConfig(signatureType = unsupported!!, requireAuthentication = false))
+        val rejected = create(CreateKeysConfig(keyTypes = listOf(unsupported!!), requireAuthentication = false))
         assertEquals(rejected.error, BiometricError.NOT_SUPPORTED, rejected.code)
         assertNull(rejected.publicKey)
 
@@ -142,26 +143,65 @@ class SignatureTypesTest {
     }
 
     @Test
-    fun aTypeThatCannotDecryptRejectsEnableDecryptionAndLeavesTheExistingKeyAlone() {
-        val existing = create(CreateKeysConfig(signatureType = SignatureType.ECDSA, requireAuthentication = false))
-        assertEquals(existing.error, BiometricError.SUCCESS, existing.code)
+    fun theFirstSupportedTypeOfThePreferenceListIsCreated() {
+        // Strongest first: whatever this keystore has, it gives the first.
+        val preference = listOf(
+            KeyType.ML_DSA87, KeyType.ML_DSA65, KeyType.ECDSA_P384, KeyType.ECDSA_P256, KeyType.RSA2048
+        )
+        val expected = preference.first { isSupported(it) }
+        val created = create(CreateKeysConfig(keyTypes = preference, requireAuthentication = false))
+        assertEquals(created.error, BiometricError.SUCCESS, created.code)
+        assertEquals(expected, created.keyType)
+        assertEquals(expected, keyInfo().keyType)
 
-        for (type in listOf(SignatureType.ECDSA_P384, SignatureType.ML_DSA65, SignatureType.ML_DSA87)) {
-            val rejected = create(
-                CreateKeysConfig(signatureType = type, requireAuthentication = false, enableDecryption = true)
+        // An empty list asks for nothing.
+        val empty = create(CreateKeysConfig(keyTypes = emptyList(), requireAuthentication = false))
+        assertEquals(empty.error, BiometricError.INVALID_INPUT, empty.code)
+        assertEquals(created.publicKey, keyInfo().publicKey)
+    }
+
+    @Test
+    fun classicalDecryptionSkipsTheTypesThatOnlySignAndLeavesTheExistingKeyAlone() {
+        val classical = listOf(DecryptionAlgorithm.CLASSICAL)
+        val existing = create(CreateKeysConfig(keyTypes = listOf(KeyType.ECDSA_P256), requireAuthentication = false))
+        assertEquals(existing.error, BiometricError.SUCCESS, existing.code)
+        // A key that wasn't asked to decrypt reports that it doesn't.
+        assertNull(existing.decryptionAlgorithm)
+        assertNull(keyInfo().decryptionAlgorithm)
+
+        // None of these can decrypt that way: nothing is created, and no
+        // signing-only key takes their place.
+        val rejected = create(
+            CreateKeysConfig(
+                keyTypes = listOf(KeyType.ECDSA_P384, KeyType.ML_DSA65, KeyType.ML_DSA87),
+                requireAuthentication = false,
+                decryptionAlgorithms = classical,
             )
-            assertEquals("$type: ${rejected.error}", BiometricError.INVALID_INPUT, rejected.code)
-        }
+        )
+        assertEquals(rejected.error, BiometricError.NOT_SUPPORTED, rejected.code)
         assertEquals(existing.publicKey, keyInfo().publicKey)
+
+        // With a type that can behind them, that one is created.
+        val created = create(
+            CreateKeysConfig(
+                keyTypes = listOf(KeyType.ECDSA_P384, KeyType.RSA2048),
+                requireAuthentication = false,
+                decryptionAlgorithms = classical,
+            )
+        )
+        assertEquals(created.error, BiometricError.SUCCESS, created.code)
+        assertEquals(KeyType.RSA2048, created.keyType)
+        assertEquals(DecryptionAlgorithm.CLASSICAL, created.decryptionAlgorithm)
+        assertEquals(DecryptionAlgorithm.CLASSICAL, keyInfo().decryptionAlgorithm)
     }
 
     @Test
     fun anRsa3072KeyDecrypts() {
         val created = create(
             CreateKeysConfig(
-                signatureType = SignatureType.RSA3072,
+                keyTypes = listOf(KeyType.RSA3072),
                 requireAuthentication = false,
-                enableDecryption = true,
+                decryptionAlgorithms = listOf(DecryptionAlgorithm.CLASSICAL),
             )
         )
         assertEquals(created.error, BiometricError.SUCCESS, created.code)
@@ -187,8 +227,8 @@ class SignatureTypesTest {
 
     @Test
     fun anMlDsaKeyCannotDecrypt() {
-        assumeTrue("ML-DSA is not supported on this device", isSupported(SignatureType.ML_DSA65))
-        val created = create(CreateKeysConfig(signatureType = SignatureType.ML_DSA65, requireAuthentication = false))
+        assumeTrue("ML-DSA is not supported on this device", isSupported(KeyType.ML_DSA65))
+        val created = create(CreateKeysConfig(keyTypes = listOf(KeyType.ML_DSA65), requireAuthentication = false))
         assertEquals(created.error, BiometricError.SUCCESS, created.code)
 
         val decrypted = decrypt(ByteArray(256) { 1 })
@@ -197,10 +237,10 @@ class SignatureTypesTest {
 
     @Test
     fun anMlDsaKeyCanBeAttested() {
-        assumeTrue("ML-DSA is not supported on this device", isSupported(SignatureType.ML_DSA65))
+        assumeTrue("ML-DSA is not supported on this device", isSupported(KeyType.ML_DSA65))
         val created = create(
             CreateKeysConfig(
-                signatureType = SignatureType.ML_DSA65,
+                keyTypes = listOf(KeyType.ML_DSA65),
                 requireAuthentication = false,
                 attestationChallenge = "attestation challenge".toByteArray(),
                 // The emulator's keystore may not attest at all. That is not
@@ -219,24 +259,20 @@ class SignatureTypesTest {
     }
 
     private fun createsSignsAndReports(
-        type: SignatureType,
-        algorithm: String,
-        keySize: Long,
+        type: KeyType,
         verifyWith: String,
     ) {
         assumeTrue("$type is not supported on this device", isSupported(type))
 
-        val created = create(CreateKeysConfig(signatureType = type, requireAuthentication = false))
+        val created = create(CreateKeysConfig(keyTypes = listOf(type), requireAuthentication = false))
         assertEquals(created.error, BiometricError.SUCCESS, created.code)
-        assertEquals(algorithm, created.algorithm)
-        assertEquals(keySize, created.keySize)
+        assertEquals(type, created.keyType)
         assertNotNull(created.publicKeyBytes)
 
         val info = keyInfo(checkValidity = true)
         assertEquals(true, info.exists)
         assertEquals(true, info.isValid)
-        assertEquals(algorithm, info.algorithm)
-        assertEquals(keySize, info.keySize)
+        assertEquals(type, info.keyType)
         assertEquals(created.publicKey, info.publicKey)
         assertEquals(created.securityLevel, info.securityLevel)
         assertEquals(false, info.requiresAuthentication)
@@ -248,8 +284,7 @@ class SignatureTypesTest {
             ) { done(it.getOrThrow()) }
         }
         assertEquals(signed.error, BiometricError.SUCCESS, signed.code)
-        assertEquals(algorithm, signed.algorithm)
-        assertEquals(keySize, signed.keySize)
+        assertEquals(type, signed.keyType)
         assertEquals(created.publicKey, signed.publicKey)
         val record = listOf(
             type.name,
@@ -264,7 +299,11 @@ class SignatureTypesTest {
         // The keystore's own public key object verifies with the keystore,
         // which proves little. Rebuild the key from its encoding instead, so
         // another provider checks the signature.
-        val keyAlgorithm = if (algorithm.startsWith("ML-DSA")) "ML-DSA" else algorithm
+        val keyAlgorithm = when (type) {
+            KeyType.RSA2048, KeyType.RSA3072 -> "RSA"
+            KeyType.ECDSA_P256, KeyType.ECDSA_P384 -> "EC"
+            KeyType.ML_DSA65, KeyType.ML_DSA87 -> "ML-DSA"
+        }
         val publicKey = try {
             KeyFactory.getInstance(keyAlgorithm).generatePublic(X509EncodedKeySpec(created.publicKeyBytes!!))
         } catch (e: Exception) {
@@ -279,8 +318,8 @@ class SignatureTypesTest {
         assertTrue("$type signature does not verify with $verifyWith", verified)
     }
 
-    private fun isSupported(type: SignatureType): Boolean =
-        await { done -> plugin.isSignatureTypeSupported(type) { done(it.getOrThrow()) } }
+    private fun isSupported(type: KeyType): Boolean =
+        await<List<KeyType>> { done -> plugin.supportedKeyTypes(listOf(type)) { done(it.getOrThrow()) } }.isNotEmpty()
 
     private fun create(config: CreateKeysConfig): KeyCreationResult =
         await { done -> plugin.createKeys(ALIAS, config, KeyFormat.BASE64, null) { done(it.getOrThrow()) } }
@@ -313,8 +352,8 @@ class SignatureTypesTest {
     }
 
     private companion object {
-        const val ALIAS = "signature_types_test"
-        const val TAG = "SignatureTypesTest"
+        const val ALIAS = "key_types_test"
+        const val TAG = "KeyTypesTest"
 
         /** Short enough for one logcat line. */
         const val LOG_PART_LENGTH = 3000

@@ -284,30 +284,40 @@ enum class KeySecurityLevel(val raw: Int) {
 }
 
 /**
- * The cryptographic algorithm to use for key generation.
+ * The type of a signing key: its algorithm and size in one value.
  *
- * Not every platform or device can create every type. `createKeys` fails with
- * [BiometricError.notSupported] instead of substituting another algorithm
- * (the one exception is Windows, which has always created an RSA-2048 key for
- * [ecdsa]). Check `isSignatureTypeSupported` first when the choice matters.
+ * [CreateKeysConfig.keyTypes] lists the types `createKeys` may create, in
+ * order of preference, and [KeyInfo.keyType], [KeyCreationResult.keyType]
+ * and [SignatureResult.keyType] report the type of an existing key.
+ *
+ * Not every platform or device can create every type; `supportedKeyTypes`
+ * says which ones this device can.
  *
  * More types may be added in minor releases, so avoid exhaustive switches
  * over this enum.
  */
-enum class SignatureType(val raw: Int) {
+enum class KeyType(val raw: Int) {
   /**
-   * RSA-2048, signing with RSASSA-PKCS1-v1_5 and SHA-256 (Android: native,
-   * iOS/macOS: hybrid mode with Secure Enclave EC, Windows: Windows Hello).
+   * RSA-2048, signing with RSASSA-PKCS1-v1_5 and SHA-256.
+   *
+   * - **Android**: in the keystore (TEE or StrongBox).
+   * - **iOS/macOS**: a software key stored encrypted by a Secure Enclave
+   *   key.
+   * - **Windows**: Windows Hello. The only type Windows supports.
    */
-  RSA(0),
-  /** ECDSA P-256 with SHA-256 (hardware-backed on Android, iOS and macOS). */
-  ECDSA(1),
+  RSA2048(0),
+  /**
+   * ECDSA P-256 with SHA-256, hardware-backed on Android, iOS and macOS.
+   *
+   * - **Windows**: not supported.
+   */
+  ECDSA_P256(1),
   /**
    * RSA-3072, signing with RSASSA-PKCS1-v1_5 and SHA-256.
    *
    * - **Android**: generated in the TEE. StrongBox only supports RSA-2048,
    *   so this type never uses it.
-   * - **iOS/macOS**: the same hybrid mode as [rsa], with a larger key.
+   * - **iOS/macOS**: like [rsa2048], with a larger key.
    * - **Windows**: not supported.
    */
   RSA3072(2),
@@ -328,7 +338,8 @@ enum class SignatureType(val raw: Int) {
    * - **iOS/macOS**: iOS 26+ / macOS 26+, in the Secure Enclave.
    * - **Windows**: not supported.
    *
-   * ML-DSA keys can only sign: `enableDecryption` and `decrypt` are rejected.
+   * ML-DSA keys only sign: `createKeys` passes over them when a key that
+   * decrypts is asked for.
    */
   ML_DSA65(4),
   /**
@@ -338,7 +349,7 @@ enum class SignatureType(val raw: Int) {
   ML_DSA87(5);
 
   companion object {
-    fun ofRaw(raw: Int): SignatureType? {
+    fun ofRaw(raw: Int): KeyType? {
       return values().firstOrNull { it.raw == raw }
     }
   }
@@ -387,6 +398,31 @@ enum class AttestationMode(val raw: Int) {
 
   companion object {
     fun ofRaw(raw: Int): AttestationMode? {
+      return values().firstOrNull { it.raw == raw }
+    }
+  }
+}
+
+/**
+ * An algorithm a key created by `createKeys` can decrypt with.
+ *
+ * [CreateKeysConfig.decryptionAlgorithms] lists the ones wanted, in order
+ * of preference, and [KeyInfo.decryptionAlgorithm] and
+ * [KeyCreationResult.decryptionAlgorithm] report what a key decrypts with.
+ * `supportedDecryptionAlgorithms` says which ones this device supports.
+ *
+ * More algorithms may be added in minor releases, so avoid exhaustive
+ * switches over this enum.
+ */
+enum class DecryptionAlgorithm(val raw: Int) {
+  /**
+   * The signing key's own algorithm: RSA-OAEP for RSA keys and ECIES for
+   * P-256 keys. P-384 and ML-DSA keys can't decrypt this way.
+   */
+  CLASSICAL(0);
+
+  companion object {
+    fun ofRaw(raw: Int): DecryptionAlgorithm? {
       return values().firstOrNull { it.raw == raw }
     }
   }
@@ -485,13 +521,21 @@ data class KeyCreationResult (
   val publicKeyBytes: ByteArray? = null,
   val error: String? = null,
   val code: BiometricError? = null,
-  /** The algorithm of the new signing key. See [KeyInfo.algorithm]. */
-  val algorithm: String? = null,
-  /** The size of the new signing key. See [KeyInfo.keySize]. */
-  val keySize: Long? = null,
+  /**
+   * The type of the new signing key: the first entry of
+   * [CreateKeysConfig.keyTypes] that could be created.
+   */
+  val keyType: KeyType? = null,
+  /**
+   * The public key of a separate decryption key, if one was created. See
+   * [KeyInfo.decryptingPublicKey].
+   */
   val decryptingPublicKey: String? = null,
-  val decryptingAlgorithm: String? = null,
-  val decryptingKeySize: Long? = null,
+  /**
+   * What the new key decrypts with, or null if it can't decrypt. See
+   * [KeyInfo.decryptionAlgorithm].
+   */
+  val decryptionAlgorithm: DecryptionAlgorithm? = null,
   val isHybridMode: Boolean? = null,
   /**
    * The type of authentication used to complete this operation.
@@ -538,18 +582,16 @@ data class KeyCreationResult (
       val publicKeyBytes = pigeonVar_list[1] as ByteArray?
       val error = pigeonVar_list[2] as String?
       val code = pigeonVar_list[3] as BiometricError?
-      val algorithm = pigeonVar_list[4] as String?
-      val keySize = pigeonVar_list[5] as Long?
-      val decryptingPublicKey = pigeonVar_list[6] as String?
-      val decryptingAlgorithm = pigeonVar_list[7] as String?
-      val decryptingKeySize = pigeonVar_list[8] as Long?
-      val isHybridMode = pigeonVar_list[9] as Boolean?
-      val authenticationType = pigeonVar_list[10] as AuthenticationType?
-      val attestationCertificateChain = pigeonVar_list[11] as List<ByteArray>?
-      val attestationErrorCode = pigeonVar_list[12] as BiometricError?
-      val attestationError = pigeonVar_list[13] as String?
-      val securityLevel = pigeonVar_list[14] as KeySecurityLevel?
-      return KeyCreationResult(publicKey, publicKeyBytes, error, code, algorithm, keySize, decryptingPublicKey, decryptingAlgorithm, decryptingKeySize, isHybridMode, authenticationType, attestationCertificateChain, attestationErrorCode, attestationError, securityLevel)
+      val keyType = pigeonVar_list[4] as KeyType?
+      val decryptingPublicKey = pigeonVar_list[5] as String?
+      val decryptionAlgorithm = pigeonVar_list[6] as DecryptionAlgorithm?
+      val isHybridMode = pigeonVar_list[7] as Boolean?
+      val authenticationType = pigeonVar_list[8] as AuthenticationType?
+      val attestationCertificateChain = pigeonVar_list[9] as List<ByteArray>?
+      val attestationErrorCode = pigeonVar_list[10] as BiometricError?
+      val attestationError = pigeonVar_list[11] as String?
+      val securityLevel = pigeonVar_list[12] as KeySecurityLevel?
+      return KeyCreationResult(publicKey, publicKeyBytes, error, code, keyType, decryptingPublicKey, decryptionAlgorithm, isHybridMode, authenticationType, attestationCertificateChain, attestationErrorCode, attestationError, securityLevel)
     }
   }
   fun toList(): List<Any?> {
@@ -558,11 +600,9 @@ data class KeyCreationResult (
       publicKeyBytes,
       error,
       code,
-      algorithm,
-      keySize,
+      keyType,
       decryptingPublicKey,
-      decryptingAlgorithm,
-      decryptingKeySize,
+      decryptionAlgorithm,
       isHybridMode,
       authenticationType,
       attestationCertificateChain,
@@ -590,10 +630,11 @@ data class SignatureResult (
   val publicKey: String? = null,
   val error: String? = null,
   val code: BiometricError? = null,
-  /** The algorithm of the key that signed. See [KeyInfo.algorithm]. */
-  val algorithm: String? = null,
-  /** The size of the key that signed. See [KeyInfo.keySize]. */
-  val keySize: Long? = null,
+  /**
+   * The type of the key that signed, which says how to verify the
+   * signature. See [KeyType].
+   */
+  val keyType: KeyType? = null,
   /**
    * The type of authentication used to complete this operation.
    *
@@ -611,10 +652,9 @@ data class SignatureResult (
       val publicKey = pigeonVar_list[2] as String?
       val error = pigeonVar_list[3] as String?
       val code = pigeonVar_list[4] as BiometricError?
-      val algorithm = pigeonVar_list[5] as String?
-      val keySize = pigeonVar_list[6] as Long?
-      val authenticationType = pigeonVar_list[7] as AuthenticationType?
-      return SignatureResult(signature, signatureBytes, publicKey, error, code, algorithm, keySize, authenticationType)
+      val keyType = pigeonVar_list[5] as KeyType?
+      val authenticationType = pigeonVar_list[6] as AuthenticationType?
+      return SignatureResult(signature, signatureBytes, publicKey, error, code, keyType, authenticationType)
     }
   }
   fun toList(): List<Any?> {
@@ -624,8 +664,7 @@ data class SignatureResult (
       publicKey,
       error,
       code,
-      algorithm,
-      keySize,
+      keyType,
       authenticationType,
     )
   }
@@ -699,26 +738,34 @@ data class KeyInfo (
    */
   val isValid: Boolean? = null,
   /**
-   * The algorithm of the signing key: `"RSA"`, `"EC"`, `"ML-DSA-65"` or
-   * `"ML-DSA-87"`.
+   * The type of the signing key: its algorithm and size in one value.
+   *
+   * Null when no key exists, and for a key this plugin version can't name
+   * (it only creates the types of [KeyType]).
    */
-  val algorithm: String? = null,
-  /**
-   * The key size in bits: the modulus size for RSA (2048 or 3072), the curve
-   * size for EC (256 or 384), and the public key size for ML-DSA (15616 for
-   * ML-DSA-65, 20736 for ML-DSA-87).
-   */
-  val keySize: Long? = null,
+  val keyType: KeyType? = null,
   /** Whether the key is in hybrid mode (separate signing and decryption keys). */
   val isHybridMode: Boolean? = null,
   /** Signing key public key (formatted according to the requested format). */
   val publicKey: String? = null,
-  /** Decryption key public key for hybrid mode. */
+  /**
+   * Decryption key public key for hybrid mode, formatted like [publicKey]:
+   * the P-256 ECIES key of Android's hybrid mode.
+   */
   val decryptingPublicKey: String? = null,
-  /** Algorithm of the decryption key (hybrid mode only). */
-  val decryptingAlgorithm: String? = null,
-  /** Key size of the decryption key in bits (hybrid mode only). */
-  val decryptingKeySize: Long? = null,
+  /**
+   * What the alias decrypts with, or null if it can't decrypt.
+   *
+   * [DecryptionAlgorithm.classical] is RSA-OAEP to [publicKey] for an RSA
+   * key. For a P-256 key it is ECIES, to [decryptingPublicKey] on Android
+   * (hybrid mode) and to [publicKey] on iOS and macOS.
+   *
+   * On iOS and macOS every RSA and P-256 key reports
+   * [DecryptionAlgorithm.classical], because those keys can always decrypt.
+   * On Android a key reports it only if it was created to decrypt. Always
+   * null on Windows.
+   */
+  val decryptionAlgorithm: DecryptionAlgorithm? = null,
   /**
    * [Android] DER-encoded X.509 key attestation certificate chain of the
    * signing key, leaf first.
@@ -777,32 +824,28 @@ data class KeyInfo (
     fun fromList(pigeonVar_list: List<Any?>): KeyInfo {
       val exists = pigeonVar_list[0] as Boolean?
       val isValid = pigeonVar_list[1] as Boolean?
-      val algorithm = pigeonVar_list[2] as String?
-      val keySize = pigeonVar_list[3] as Long?
-      val isHybridMode = pigeonVar_list[4] as Boolean?
-      val publicKey = pigeonVar_list[5] as String?
-      val decryptingPublicKey = pigeonVar_list[6] as String?
-      val decryptingAlgorithm = pigeonVar_list[7] as String?
-      val decryptingKeySize = pigeonVar_list[8] as Long?
-      val attestationCertificateChain = pigeonVar_list[9] as List<ByteArray>?
-      val securityLevel = pigeonVar_list[10] as KeySecurityLevel?
-      val requiresAuthentication = pigeonVar_list[11] as Boolean?
-      val invalidatedByBiometricEnrollment = pigeonVar_list[12] as Boolean?
-      val allowsDeviceCredentials = pigeonVar_list[13] as Boolean?
-      return KeyInfo(exists, isValid, algorithm, keySize, isHybridMode, publicKey, decryptingPublicKey, decryptingAlgorithm, decryptingKeySize, attestationCertificateChain, securityLevel, requiresAuthentication, invalidatedByBiometricEnrollment, allowsDeviceCredentials)
+      val keyType = pigeonVar_list[2] as KeyType?
+      val isHybridMode = pigeonVar_list[3] as Boolean?
+      val publicKey = pigeonVar_list[4] as String?
+      val decryptingPublicKey = pigeonVar_list[5] as String?
+      val decryptionAlgorithm = pigeonVar_list[6] as DecryptionAlgorithm?
+      val attestationCertificateChain = pigeonVar_list[7] as List<ByteArray>?
+      val securityLevel = pigeonVar_list[8] as KeySecurityLevel?
+      val requiresAuthentication = pigeonVar_list[9] as Boolean?
+      val invalidatedByBiometricEnrollment = pigeonVar_list[10] as Boolean?
+      val allowsDeviceCredentials = pigeonVar_list[11] as Boolean?
+      return KeyInfo(exists, isValid, keyType, isHybridMode, publicKey, decryptingPublicKey, decryptionAlgorithm, attestationCertificateChain, securityLevel, requiresAuthentication, invalidatedByBiometricEnrollment, allowsDeviceCredentials)
     }
   }
   fun toList(): List<Any?> {
     return listOf(
       exists,
       isValid,
-      algorithm,
-      keySize,
+      keyType,
       isHybridMode,
       publicKey,
       decryptingPublicKey,
-      decryptingAlgorithm,
-      decryptingKeySize,
+      decryptionAlgorithm,
       attestationCertificateChain,
       securityLevel,
       requiresAuthentication,
@@ -833,14 +876,22 @@ data class KeyInfo (
  */
 data class CreateKeysConfig (
   /**
-   * The cryptographic algorithm to use. Defaults to [SignatureType.rsa].
+   * The key types `createKeys` may create, in order of preference.
+   * Defaults to `[KeyType.rsa2048]`.
    *
-   * A type the device cannot create fails with [BiometricError.notSupported]
-   * and leaves any existing key for the alias in place. Windows only
-   * supports RSA-2048: it also creates one for [SignatureType.ecdsa], and
-   * rejects every other type.
+   * The plugin creates the first type in the list that the device supports
+   * and that can decrypt with one of [decryptionAlgorithms], when any are
+   * asked for. [KeyCreationResult.keyType] says which one it was. For
+   * example, `[KeyType.mlDsa65, KeyType.ecdsaP256]` creates an ML-DSA-65
+   * key where the device has them and a P-256 key everywhere else.
+   *
+   * If no entry can be created, `createKeys` fails with
+   * [BiometricError.notSupported] before any prompt and leaves an existing
+   * key for the alias in place. It never creates a type that isn't in the
+   * list: Windows, which only has RSA-2048, needs [KeyType.rsa2048] in it.
+   * An empty list is [BiometricError.invalidInput].
    */
-  val signatureType: SignatureType? = null,
+  val keyTypes: List<KeyType>? = null,
   /**
    * [Android/iOS/macOS] Whether to require biometric authentication
    * during key creation. Windows always authenticates via Windows Hello.
@@ -873,15 +924,31 @@ data class CreateKeysConfig (
    */
   val useDeviceCredentials: Boolean? = null,
   /**
-   * [Android] Whether to enable decryption capability for the key.
-   * On iOS/macOS, decryption is always available with RSA and P-256 keys.
+   * [Android/iOS/macOS] The algorithms the key should decrypt with, in
+   * order of preference. Null or empty (the default) asks for a key that
+   * signs.
    *
-   * Only [SignatureType.rsa], [SignatureType.rsa3072] and
-   * [SignatureType.ecdsa] keys can decrypt. On Android, iOS and macOS,
-   * setting this for [SignatureType.ecdsaP384] or an ML-DSA type fails with
-   * [BiometricError.invalidInput].
+   * With a non-empty list, `createKeys` only creates a key that decrypts
+   * with one of the entries. It goes through [keyTypes] in order, and for
+   * each type the device supports it takes the first entry here that works
+   * with that type. [DecryptionAlgorithm.classical] works with
+   * [KeyType.rsa2048], [KeyType.rsa3072] and [KeyType.ecdsaP256]; the other
+   * types only sign, so they are passed over.
+   *
+   * So `keyTypes: [mlDsa65, ecdsaP256]` with
+   * `decryptionAlgorithms: [classical]` creates a P-256 key that decrypts
+   * with ECIES, also on a device that has ML-DSA.
+   * [KeyCreationResult.decryptionAlgorithm] says what was chosen.
+   *
+   * If no combination works, `createKeys` fails with
+   * [BiometricError.notSupported] before any prompt and leaves an existing
+   * key for the alias in place. That is always the case on Windows, whose
+   * keys only sign.
+   *
+   * On iOS and macOS, RSA and P-256 keys can decrypt whether asked to or
+   * not. On Android a key only decrypts when asked to here.
    */
-  val enableDecryption: Boolean? = null,
+  val decryptionAlgorithms: List<DecryptionAlgorithm>? = null,
   /** [Android] Subtitle text for the biometric prompt. */
   val promptSubtitle: String? = null,
   /** [Android] Description text for the biometric prompt. */
@@ -956,9 +1023,9 @@ data class CreateKeysConfig (
    *
    * If StrongBox key generation fails, the plugin retries once in the TEE;
    * the chain's `attestationSecurityLevel` tells your server which one
-   * produced the key. In hybrid mode (`signatureType: ecdsa` +
-   * `enableDecryption: true`) only the keystore EC *signing* key is attested;
-   * the software-generated decryption key cannot be.
+   * produced the key. In Android's hybrid mode (a P-256 key that decrypts)
+   * only the keystore *signing* key is attested; the software decryption key
+   * cannot be.
    *
    * **iOS/macOS/Windows**: setting this field to a valid challenge makes
    * `createKeys` return [BiometricError.notSupported] without touching
@@ -979,11 +1046,11 @@ data class CreateKeysConfig (
  {
   companion object {
     fun fromList(pigeonVar_list: List<Any?>): CreateKeysConfig {
-      val signatureType = pigeonVar_list[0] as SignatureType?
+      val keyTypes = pigeonVar_list[0] as List<KeyType>?
       val enforceBiometric = pigeonVar_list[1] as Boolean?
       val setInvalidatedByBiometricEnrollment = pigeonVar_list[2] as Boolean?
       val useDeviceCredentials = pigeonVar_list[3] as Boolean?
-      val enableDecryption = pigeonVar_list[4] as Boolean?
+      val decryptionAlgorithms = pigeonVar_list[4] as List<DecryptionAlgorithm>?
       val promptSubtitle = pigeonVar_list[5] as String?
       val promptDescription = pigeonVar_list[6] as String?
       val cancelButtonText = pigeonVar_list[7] as String?
@@ -991,16 +1058,16 @@ data class CreateKeysConfig (
       val requireAuthentication = pigeonVar_list[9] as Boolean?
       val attestationChallenge = pigeonVar_list[10] as ByteArray?
       val attestationMode = pigeonVar_list[11] as AttestationMode?
-      return CreateKeysConfig(signatureType, enforceBiometric, setInvalidatedByBiometricEnrollment, useDeviceCredentials, enableDecryption, promptSubtitle, promptDescription, cancelButtonText, failIfExists, requireAuthentication, attestationChallenge, attestationMode)
+      return CreateKeysConfig(keyTypes, enforceBiometric, setInvalidatedByBiometricEnrollment, useDeviceCredentials, decryptionAlgorithms, promptSubtitle, promptDescription, cancelButtonText, failIfExists, requireAuthentication, attestationChallenge, attestationMode)
     }
   }
   fun toList(): List<Any?> {
     return listOf(
-      signatureType,
+      keyTypes,
       enforceBiometric,
       setInvalidatedByBiometricEnrollment,
       useDeviceCredentials,
-      enableDecryption,
+      decryptionAlgorithms,
       promptSubtitle,
       promptDescription,
       cancelButtonText,
@@ -1286,7 +1353,7 @@ private open class BiometricSignatureApiPigeonCodec : StandardMessageCodec() {
       }
       134.toByte() -> {
         return (readValue(buffer) as Long?)?.let {
-          SignatureType.ofRaw(it.toInt())
+          KeyType.ofRaw(it.toInt())
         }
       }
       135.toByte() -> {
@@ -1296,65 +1363,70 @@ private open class BiometricSignatureApiPigeonCodec : StandardMessageCodec() {
       }
       136.toByte() -> {
         return (readValue(buffer) as Long?)?.let {
-          KeyFormat.ofRaw(it.toInt())
+          DecryptionAlgorithm.ofRaw(it.toInt())
         }
       }
       137.toByte() -> {
         return (readValue(buffer) as Long?)?.let {
-          SignatureFormat.ofRaw(it.toInt())
+          KeyFormat.ofRaw(it.toInt())
         }
       }
       138.toByte() -> {
         return (readValue(buffer) as Long?)?.let {
-          PayloadFormat.ofRaw(it.toInt())
+          SignatureFormat.ofRaw(it.toInt())
         }
       }
       139.toByte() -> {
-        return (readValue(buffer) as? List<Any?>)?.let {
-          BiometricAvailability.fromList(it)
+        return (readValue(buffer) as Long?)?.let {
+          PayloadFormat.ofRaw(it.toInt())
         }
       }
       140.toByte() -> {
         return (readValue(buffer) as? List<Any?>)?.let {
-          KeyCreationResult.fromList(it)
+          BiometricAvailability.fromList(it)
         }
       }
       141.toByte() -> {
         return (readValue(buffer) as? List<Any?>)?.let {
-          SignatureResult.fromList(it)
+          KeyCreationResult.fromList(it)
         }
       }
       142.toByte() -> {
         return (readValue(buffer) as? List<Any?>)?.let {
-          DecryptResult.fromList(it)
+          SignatureResult.fromList(it)
         }
       }
       143.toByte() -> {
         return (readValue(buffer) as? List<Any?>)?.let {
-          KeyInfo.fromList(it)
+          DecryptResult.fromList(it)
         }
       }
       144.toByte() -> {
         return (readValue(buffer) as? List<Any?>)?.let {
-          CreateKeysConfig.fromList(it)
+          KeyInfo.fromList(it)
         }
       }
       145.toByte() -> {
         return (readValue(buffer) as? List<Any?>)?.let {
-          CreateSignatureConfig.fromList(it)
+          CreateKeysConfig.fromList(it)
         }
       }
       146.toByte() -> {
         return (readValue(buffer) as? List<Any?>)?.let {
-          DecryptConfig.fromList(it)
+          CreateSignatureConfig.fromList(it)
         }
       }
       147.toByte() -> {
         return (readValue(buffer) as? List<Any?>)?.let {
-          SimplePromptConfig.fromList(it)
+          DecryptConfig.fromList(it)
         }
       }
       148.toByte() -> {
+        return (readValue(buffer) as? List<Any?>)?.let {
+          SimplePromptConfig.fromList(it)
+        }
+      }
+      149.toByte() -> {
         return (readValue(buffer) as? List<Any?>)?.let {
           SimplePromptResult.fromList(it)
         }
@@ -1384,7 +1456,7 @@ private open class BiometricSignatureApiPigeonCodec : StandardMessageCodec() {
         stream.write(133)
         writeValue(stream, value.raw)
       }
-      is SignatureType -> {
+      is KeyType -> {
         stream.write(134)
         writeValue(stream, value.raw)
       }
@@ -1392,56 +1464,60 @@ private open class BiometricSignatureApiPigeonCodec : StandardMessageCodec() {
         stream.write(135)
         writeValue(stream, value.raw)
       }
-      is KeyFormat -> {
+      is DecryptionAlgorithm -> {
         stream.write(136)
         writeValue(stream, value.raw)
       }
-      is SignatureFormat -> {
+      is KeyFormat -> {
         stream.write(137)
         writeValue(stream, value.raw)
       }
-      is PayloadFormat -> {
+      is SignatureFormat -> {
         stream.write(138)
         writeValue(stream, value.raw)
       }
-      is BiometricAvailability -> {
+      is PayloadFormat -> {
         stream.write(139)
-        writeValue(stream, value.toList())
+        writeValue(stream, value.raw)
       }
-      is KeyCreationResult -> {
+      is BiometricAvailability -> {
         stream.write(140)
         writeValue(stream, value.toList())
       }
-      is SignatureResult -> {
+      is KeyCreationResult -> {
         stream.write(141)
         writeValue(stream, value.toList())
       }
-      is DecryptResult -> {
+      is SignatureResult -> {
         stream.write(142)
         writeValue(stream, value.toList())
       }
-      is KeyInfo -> {
+      is DecryptResult -> {
         stream.write(143)
         writeValue(stream, value.toList())
       }
-      is CreateKeysConfig -> {
+      is KeyInfo -> {
         stream.write(144)
         writeValue(stream, value.toList())
       }
-      is CreateSignatureConfig -> {
+      is CreateKeysConfig -> {
         stream.write(145)
         writeValue(stream, value.toList())
       }
-      is DecryptConfig -> {
+      is CreateSignatureConfig -> {
         stream.write(146)
         writeValue(stream, value.toList())
       }
-      is SimplePromptConfig -> {
+      is DecryptConfig -> {
         stream.write(147)
         writeValue(stream, value.toList())
       }
-      is SimplePromptResult -> {
+      is SimplePromptConfig -> {
         stream.write(148)
+        writeValue(stream, value.toList())
+      }
+      is SimplePromptResult -> {
+        stream.write(149)
         writeValue(stream, value.toList())
       }
       else -> super.writeValue(stream, value)
@@ -1505,6 +1581,20 @@ interface BiometricSignatureApi {
    */
   fun decrypt(payload: String, keyAlias: String?, payloadFormat: PayloadFormat, config: DecryptConfig?, promptMessage: String?, callback: (Result<DecryptResult>) -> Unit)
   /**
+   * The decryption algorithms `createKeys` can create a key for on this
+   * device, without prompting or creating anything.
+   *
+   * [algorithmsToCheck] limits the answer to those algorithms; null checks
+   * every one. Like `supportedKeyTypes`, this is about the algorithms
+   * only: it does not look at biometric enrollment or the screen lock.
+   *
+   * - **Android**: [DecryptionAlgorithm.classical] always.
+   * - **iOS/macOS**: [DecryptionAlgorithm.classical], where there is a
+   *   Secure Enclave.
+   * - **Windows**: none. Windows Hello keys can't decrypt.
+   */
+  fun supportedDecryptionAlgorithms(algorithmsToCheck: List<DecryptionAlgorithm>?, callback: (Result<List<DecryptionAlgorithm>>) -> Unit)
+  /**
    * Deletes keys for a specific alias.
    *
    * [keyAlias] specifies which key to delete. When null, deletes the
@@ -1530,7 +1620,7 @@ interface BiometricSignatureApi {
    * Gets detailed information about existing biometric keys.
    *
    * [keyAlias] specifies which key to query. Defaults to the default alias.
-   * Returns key metadata including algorithm, size, validity, and public keys.
+   * Returns key metadata including the key's type, validity, and public keys.
    */
   fun getKeyInfo(keyAlias: String?, checkValidity: Boolean, keyFormat: KeyFormat, callback: (Result<KeyInfo>) -> Unit)
   /**
@@ -1576,23 +1666,26 @@ interface BiometricSignatureApi {
    */
   fun isDeviceLockSet(callback: (Result<Boolean>) -> Unit)
   /**
-   * Whether `createKeys` can create a key of exactly this [type] on this
-   * device, without prompting or creating anything that persists.
+   * The key types `createKeys` can create on this device, without
+   * prompting or creating anything that persists.
    *
-   * This is about the algorithm only: it does not look at biometric
+   * [typesToCheck] limits the answer to those types; null checks every one.
+   * Checking fewer can be cheaper: on iOS and macOS, the first ML-DSA check
+   * of a process generates a throwaway Secure Enclave key.
+   *
+   * This is about the algorithms only: it does not look at biometric
    * enrollment or the screen lock (see `biometricAuthAvailable` and
    * `isDeviceLockSet`).
    *
-   * - **Android**: [SignatureType.mlDsa65] and [SignatureType.mlDsa87] need
-   *   Android 17+ and a TEE running KeyMint 5 or later. The other types are
-   *   always supported.
-   * - **iOS/macOS**: the ML-DSA types need iOS 26+ / macOS 26+ and a Secure
-   *   Enclave that can generate them. [SignatureType.ecdsaP384] is never
+   * - **Android**: [KeyType.mlDsa65] and [KeyType.mlDsa87] need Android 17+
+   *   and a TEE running KeyMint 5 or later. The other types are always
    *   supported.
-   * - **Windows**: only [SignatureType.rsa]. `createKeys` still accepts
-   *   [SignatureType.ecdsa] there, but creates an RSA-2048 key for it.
+   * - **iOS/macOS**: every type needs a Secure Enclave. The ML-DSA types
+   *   also need iOS 26+ / macOS 26+. [KeyType.ecdsaP384] is never
+   *   supported.
+   * - **Windows**: only [KeyType.rsa2048].
    */
-  fun isSignatureTypeSupported(type: SignatureType, callback: (Result<Boolean>) -> Unit)
+  fun supportedKeyTypes(typesToCheck: List<KeyType>?, callback: (Result<List<KeyType>>) -> Unit)
 
   companion object {
     /** The codec used by BiometricSignatureApi. */
@@ -1707,6 +1800,26 @@ interface BiometricSignatureApi {
             val configArg = args[3] as DecryptConfig?
             val promptMessageArg = args[4] as String?
             api.decrypt(payloadArg, keyAliasArg, payloadFormatArg, configArg, promptMessageArg) { result: Result<DecryptResult> ->
+              val error = result.exceptionOrNull()
+              if (error != null) {
+                reply.reply(BiometricSignatureApiPigeonUtils.wrapError(error))
+              } else {
+                val data = result.getOrNull()
+                reply.reply(BiometricSignatureApiPigeonUtils.wrapResult(data))
+              }
+            }
+          }
+        } else {
+          channel.setMessageHandler(null)
+        }
+      }
+      run {
+        val channel = BasicMessageChannel<Any?>(binaryMessenger, "dev.flutter.pigeon.biometric_signature.BiometricSignatureApi.supportedDecryptionAlgorithms$separatedMessageChannelSuffix", codec)
+        if (api != null) {
+          channel.setMessageHandler { message, reply ->
+            val args = message as List<Any?>
+            val algorithmsToCheckArg = args[0] as List<DecryptionAlgorithm>?
+            api.supportedDecryptionAlgorithms(algorithmsToCheckArg) { result: Result<List<DecryptionAlgorithm>> ->
               val error = result.exceptionOrNull()
               if (error != null) {
                 reply.reply(BiometricSignatureApiPigeonUtils.wrapError(error))
@@ -1838,12 +1951,12 @@ interface BiometricSignatureApi {
         }
       }
       run {
-        val channel = BasicMessageChannel<Any?>(binaryMessenger, "dev.flutter.pigeon.biometric_signature.BiometricSignatureApi.isSignatureTypeSupported$separatedMessageChannelSuffix", codec)
+        val channel = BasicMessageChannel<Any?>(binaryMessenger, "dev.flutter.pigeon.biometric_signature.BiometricSignatureApi.supportedKeyTypes$separatedMessageChannelSuffix", codec)
         if (api != null) {
           channel.setMessageHandler { message, reply ->
             val args = message as List<Any?>
-            val typeArg = args[0] as SignatureType
-            api.isSignatureTypeSupported(typeArg) { result: Result<Boolean> ->
+            val typesToCheckArg = args[0] as List<KeyType>?
+            api.supportedKeyTypes(typesToCheckArg) { result: Result<List<KeyType>> ->
               val error = result.exceptionOrNull()
               if (error != null) {
                 reply.reply(BiometricSignatureApiPigeonUtils.wrapError(error))

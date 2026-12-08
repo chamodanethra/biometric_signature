@@ -139,7 +139,7 @@ class KeySetup {
   KeySetup({
     required this.api,
     required this.platform,
-    this.signatureType = SignatureType.ecdsa,
+    this.keyTypes = const [KeyType.ecdsaP256, KeyType.rsa2048],
   });
 
   /// The plugin.
@@ -148,11 +148,14 @@ class KeySetup {
   /// The platform.
   final DevicePlatform platform;
 
-  /// The algorithm of both keys. The bank verifies with whatever algorithm
-  /// the registered public key has, so nothing else changes with it. Check
-  /// `isSignatureTypeSupported` before picking one of the newer types:
-  /// `createKeys` fails with `notSupported` where the device can't create it.
-  final SignatureType signatureType;
+  /// The key types of both keys, in order of preference: `createKeys` makes
+  /// the first one the device supports. The default is P-256 where the
+  /// platform has it, and RSA-2048 on Windows, which has nothing else. The
+  /// bank verifies with whatever algorithm the registered public key has, so
+  /// nothing else changes with the choice. `supportedKeyTypes` says what a
+  /// device can create; if it is nothing in this list, `createKeys` fails
+  /// with `notSupported`.
+  final List<KeyType> keyTypes;
 
   /// Whether key attestation is requested (Android only; elsewhere
   /// `attestationChallenge` returns `notSupported`).
@@ -172,7 +175,7 @@ class KeySetup {
         promptMessage: 'Create this device\'s binding key',
         challenge: challenge,
         config: (attestationChallenge) => CreateKeysConfig(
-          signatureType: signatureType,
+          keyTypes: keyTypes,
           requireAuthentication: false,
           failIfExists: true,
           attestationChallenge: attestationChallenge,
@@ -191,7 +194,7 @@ class KeySetup {
         challenge: challenge,
         useDeviceCredentials: allowDeviceCredential,
         config: (attestationChallenge) => CreateKeysConfig(
-          signatureType: signatureType,
+          keyTypes: keyTypes,
           enforceBiometric: true,
           setInvalidatedByBiometricEnrollment: true,
           useDeviceCredentials: allowDeviceCredential,

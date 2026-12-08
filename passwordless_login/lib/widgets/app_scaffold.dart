@@ -107,9 +107,9 @@ List<Widget> platformBanners(BuildContext context,
     if (platform == DevicePlatform.windows)
       const CapabilityBanner(
         title: 'Windows Hello keys are RSA',
-        message: 'Windows ignores signatureType and creates an RSA-2048 key; '
-            'the server detects the key type and verifies RSA PKCS#1 v1.5 '
-            'signatures. Windows never invalidates keys on enrollment '
+        message: 'Windows Hello only creates RSA-2048 keys, so the app lists '
+            'RSA-2048 as its second choice after P-256; the server detects '
+            'the key type and verifies RSA PKCS#1 v1.5 signatures. Windows never invalidates keys on enrollment '
             'changes, and authenticationType is always unknown.',
         icon: Icons.window,
       ),

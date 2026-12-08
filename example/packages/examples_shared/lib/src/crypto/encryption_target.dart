@@ -136,8 +136,8 @@ final class RsaOaepScheme extends EncryptionScheme {
     final base = '${parameters.description}; at most 190 bytes per message '
         'with RSA-2048';
     return mgf1 == RsaOaepMgf1.sha1
-        ? '$base. Works only if the key was created with '
-            'enableDecryption: true.'
+        ? '$base. Works only if the key was created to decrypt '
+            '(decryptionAlgorithms: [DecryptionAlgorithm.classical]).'
         : '$base.';
   }
 
@@ -189,6 +189,13 @@ final class UnsupportedScheme extends EncryptionScheme {
 abstract final class EncryptionTarget {
   /// Resolves the scheme from what `createKeys` / `getKeyInfo` returned.
   ///
+  /// [keyType] and [decryptionAlgorithm] are the names of the plugin's
+  /// `KeyType` and `DecryptionAlgorithm` values (`result.keyType?.name`,
+  /// `result.decryptionAlgorithm?.name`): strings, as a server receives
+  /// them, so that this file needs nothing from the plugin. Both are
+  /// optional, since the keys themselves say what they are; a
+  /// [decryptionAlgorithm] the keys contradict is unsupported.
+  ///
   /// - **Windows**: unsupported (`decrypt()` returns `notAvailable`).
   /// - **Android**: hybrid mode (`isHybridMode` or a `decryptingPublicKey`)
   ///   → Android ECIES to `decryptingPublicKey`; RSA → OAEP SHA-256 /
@@ -198,10 +205,10 @@ abstract final class EncryptionTarget {
   ///   SHA-256 / MGF1-SHA-256 to `decryptingPublicKey ?? publicKey`.
   static EncryptionScheme resolve({
     required DevicePlatform platform,
-    String? algorithm,
+    String? keyType,
     String? publicKey,
     String? decryptingPublicKey,
-    String? decryptingAlgorithm,
+    String? decryptionAlgorithm,
     bool? isHybridMode,
   }) {
     switch (platform) {
@@ -222,26 +229,28 @@ abstract final class EncryptionTarget {
               'with getKeyInfo().',
             );
           }
-          if (decryptingAlgorithm != null && !_isEc(decryptingAlgorithm)) {
+          if (decryptionAlgorithm != null &&
+              decryptionAlgorithm != _classical) {
             return UnsupportedScheme(
-                'Unexpected decrypting key algorithm "$decryptingAlgorithm".');
+                'Unexpected decryption algorithm "$decryptionAlgorithm".');
           }
           return _ecies(decryptingPublicKey, EciesVariant.android);
         }
-        final family = _family(algorithm, publicKey);
+        final family = _family(keyType, publicKey);
         if (family == _KeyFamily.rsa) {
           return _oaep(publicKey!, RsaOaepMgf1.sha1);
         }
         if (family == _KeyFamily.ec) {
           return const UnsupportedScheme(
             'EC signing-only key: it has no decryption key. Recreate it with '
-            'enableDecryption: true to get a hybrid ECIES key.',
+            'decryptionAlgorithms: [DecryptionAlgorithm.classical] to get a '
+            'hybrid ECIES key.',
           );
         }
         return _noKey(publicKey);
       case DevicePlatform.ios:
       case DevicePlatform.macos:
-        final family = _family(algorithm, publicKey);
+        final family = _family(keyType, publicKey);
         if (family == _KeyFamily.ec) {
           return _ecies(publicKey!, EciesVariant.apple);
         }
@@ -261,13 +270,16 @@ abstract final class EncryptionTarget {
             : 'Unrecognised key algorithm.',
       );
 
-  static bool _isEc(String algorithm) =>
-      algorithm.toUpperCase().startsWith('EC');
+  /// `DecryptionAlgorithm.classical.name`.
+  static const String _classical = 'classical';
 
-  static _KeyFamily? _family(String? algorithm, String? publicKey) {
+  /// The family a `KeyType` name belongs to (`rsa2048`, `rsa3072`,
+  /// `ecdsaP256`, ...), or what the key itself says when there is no name or
+  /// it isn't one that decrypts.
+  static _KeyFamily? _family(String? keyType, String? publicKey) {
     if (publicKey == null) return null;
-    if (algorithm != null) {
-      final upper = algorithm.toUpperCase();
+    if (keyType != null) {
+      final upper = keyType.toUpperCase();
       if (upper.startsWith('RSA')) return _KeyFamily.rsa;
       if (upper.startsWith('EC')) return _KeyFamily.ec;
     }

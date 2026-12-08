@@ -5,13 +5,13 @@ import 'sealed_item.dart';
 /// The two vault key types offered at setup.
 ///
 /// Both can decrypt, which a vault key has to. The plugin's P-384 and ML-DSA
-/// types only sign (`createKeys` rejects `enableDecryption` for them), so
-/// they are not offered here.
+/// types only sign (`createKeys` skips them when classical decryption is
+/// asked for), so they are not offered here.
 enum VaultKeyChoice {
-  /// `SignatureType.ecdsa`: Android hybrid ECIES, Apple Secure Enclave ECIES.
+  /// `KeyType.ecdsaP256`: Android hybrid ECIES, Apple Secure Enclave ECIES.
   ec('EC (ECIES)'),
 
-  /// `SignatureType.rsa`: RSA-2048 with OAEP.
+  /// `KeyType.rsa2048`: RSA-2048 with OAEP.
   rsa('RSA-OAEP');
 
   const VaultKeyChoice(this.label);
@@ -19,9 +19,10 @@ enum VaultKeyChoice {
   /// Display name.
   final String label;
 
-  /// The choice matching a key's algorithm string (`EC` / `RSA`).
-  static VaultKeyChoice fromAlgorithm(String? algorithm) =>
-      (algorithm ?? '').toUpperCase().startsWith('RSA')
+  /// The choice matching the name of a key's `keyType` (`ecdsaP256`,
+  /// `rsa2048`, ...), as `getKeyInfo` reports it.
+  static VaultKeyChoice fromKeyType(String? keyType) =>
+      (keyType ?? '').startsWith('rsa')
           ? VaultKeyChoice.rsa
           : VaultKeyChoice.ec;
 }
@@ -37,8 +38,7 @@ class VaultKeyRecord {
     required this.platform,
     required this.choice,
     required this.useDeviceCredentials,
-    required this.algorithm,
-    required this.keySize,
+    required this.keyType,
     required this.isHybridMode,
     required this.publicKey,
     required this.decryptingPublicKey,
@@ -53,8 +53,7 @@ class VaultKeyRecord {
         platform: DevicePlatform.fromName(json['platform'] as String?),
         choice: VaultKeyChoice.values.byName(json['choice'] as String),
         useDeviceCredentials: json['useDeviceCredentials'] as bool? ?? false,
-        algorithm: json['algorithm'] as String? ?? '',
-        keySize: json['keySize'] as int?,
+        keyType: json['keyType'] as String? ?? '',
         isHybridMode: json['isHybridMode'] as bool? ?? false,
         publicKey: json['publicKey'] as String?,
         decryptingPublicKey: json['decryptingPublicKey'] as String?,
@@ -76,11 +75,9 @@ class VaultKeyRecord {
   /// Whether the key accepts the device PIN / passcode.
   final bool useDeviceCredentials;
 
-  /// `algorithm` from `createKeys` (`EC` / `RSA`).
-  final String algorithm;
-
-  /// `keySize` from `createKeys`.
-  final int? keySize;
+  /// The name of the signing key's `keyType` from `createKeys`, e.g.
+  /// `ecdsaP256`.
+  final String keyType;
 
   /// `isHybridMode` from `createKeys` (Android EC with decryption).
   final bool isHybridMode;
@@ -109,8 +106,7 @@ class VaultKeyRecord {
         'platform': platform.name,
         'choice': choice.name,
         'useDeviceCredentials': useDeviceCredentials,
-        'algorithm': algorithm,
-        'keySize': keySize,
+        'keyType': keyType,
         'isHybridMode': isHybridMode,
         'publicKey': publicKey,
         'decryptingPublicKey': decryptingPublicKey,

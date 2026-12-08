@@ -147,20 +147,20 @@ class DecryptController extends ExplorerController {
       }
       resolved = EncryptionTarget.resolve(
         platform: state.platform,
-        algorithm: info.algorithm ?? record?.algorithm,
+        keyType: (info.keyType ?? record?.keyType)?.name,
         publicKey: publicKey,
         decryptingPublicKey: decryptingPublicKey,
-        decryptingAlgorithm:
-            info.decryptingAlgorithm ?? record?.decryptingAlgorithm,
+        decryptionAlgorithm:
+            (info.decryptionAlgorithm ?? record?.decryptionAlgorithm)?.name,
         isHybridMode: info.isHybridMode,
       );
-      final config = state.recordFor(alias)?.config;
       if (resolved is RsaOaepScheme &&
           state.platform == DevicePlatform.android &&
-          config != null &&
-          config.enableDecryption != true) {
-        notes.add('This RSA key was created without enableDecryption, so '
-            'the Android keystore will refuse to decrypt with it.');
+          info.decryptionAlgorithm == null) {
+        notes.add('getKeyInfo reports no decryptionAlgorithm: this RSA key '
+            'was created without DecryptionAlgorithm.classical in '
+            'decryptionAlgorithms, so the Android keystore will refuse to '
+            'decrypt with it.');
       }
     }
     schemeAlias = alias;

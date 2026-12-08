@@ -179,45 +179,57 @@ class BiometricSignaturePlugin : FlutterPlugin, BiometricSignatureApi, ActivityA
                     }
                 }
 
-                val useDeviceCredentials = config?.useDeviceCredentials ?: false
-                val enableDecryption = config?.enableDecryption ?: false
-                // Defaults to `true` on every platform, matching AndroidKeyStore's
-                // own default for auth-bound keys.
-                val invalidateOnEnrollment = config?.setInvalidatedByBiometricEnrollment ?: true
-                val signatureType = config?.signatureType ?: SignatureType.RSA
-                val requireAuthentication = config?.requireAuthentication ?: true
-                // A non-interactive key (requireAuthentication == false) must never
-                // prompt, not even at creation time, regardless of enforceBiometric.
-                val enforceBiometric = (config?.enforceBiometric ?: false) && requireAuthentication
-
-                // Both checks run before any prompt and before the existing
-                // key for the alias is deleted, so a rejected request changes
-                // nothing. A type the device can't create is never replaced by
-                // another algorithm.
-                val algorithmSpec = keyAlgorithmSpecFor(signatureType)
-                if (enableDecryption && !algorithmSpec.supportsDecryption) {
+                // What to create is the first of config.keyTypes this device
+                // supports that can decrypt with one of
+                // config.decryptionAlgorithms, if any are asked for. That is
+                // settled here, before any prompt and before the existing key
+                // for the alias is deleted, so a request nothing satisfies
+                // changes nothing, and no type outside the lists is created.
+                val keyTypes = config?.keyTypes ?: listOf(KeyType.RSA2048)
+                val decryptionAlgorithms = config?.decryptionAlgorithms.orEmpty()
+                if (keyTypes.isEmpty()) {
                     callback(
                         Result.success(
                             KeyCreationResult(
                                 code = BiometricError.INVALID_INPUT,
-                                error = "enableDecryption is not available for ${signatureType.name} keys"
+                                error = "keyTypes must name at least one key type"
                             )
                         )
                     )
                     return@launch
                 }
-                val supported = withContext(Dispatchers.IO) { keyManager.isSignatureTypeSupported(signatureType) }
-                if (!supported) {
+                val selection = withContext(Dispatchers.IO) {
+                    selectKey(
+                        keyTypes,
+                        decryptionAlgorithms,
+                        isKeyTypeSupported = keyManager::isKeyTypeSupported,
+                        decryptsClassically = { keyAlgorithmSpecFor(it).supportsDecryption }
+                    )
+                }
+                if (selection == null) {
                     callback(
                         Result.success(
                             KeyCreationResult(
                                 code = BiometricError.NOT_SUPPORTED,
-                                error = "${signatureType.name} keys are not supported on this device"
+                                error = unsupportedRequestMessage(keyTypes, decryptionAlgorithms)
                             )
                         )
                     )
                     return@launch
                 }
+                val algorithmSpec = keyAlgorithmSpecFor(selection.keyType)
+
+                val useDeviceCredentials = config?.useDeviceCredentials ?: false
+                // Whether the signing key itself decrypts (RSA), or gets a
+                // software ECIES key beside it (P-256).
+                val enableDecryption = selection.decryptionAlgorithm == DecryptionAlgorithm.CLASSICAL
+                // Defaults to `true` on every platform, matching AndroidKeyStore's
+                // own default for auth-bound keys.
+                val invalidateOnEnrollment = config?.setInvalidatedByBiometricEnrollment ?: true
+                val requireAuthentication = config?.requireAuthentication ?: true
+                // A non-interactive key (requireAuthentication == false) must never
+                // prompt, not even at creation time, regardless of enforceBiometric.
+                val enforceBiometric = (config?.enforceBiometric ?: false) && requireAuthentication
 
                 val prompt = promptMessage ?: "Authenticate to create keys"
                 val promptSubtitle = config?.promptSubtitle
@@ -343,6 +355,7 @@ class BiometricSignaturePlugin : FlutterPlugin, BiometricSignatureApi, ActivityA
         val response = buildKeyResponse(
             generated.keyPair.public,
             keyFormat,
+            decrypts = enableDecryption && algorithmSpec.isRsa,
             authenticationType = authType,
             attestationCertificateChain = generated.attestationCertChain,
             attestationFailure = generated.attestationFailure,
@@ -969,9 +982,6 @@ class BiometricSignaturePlugin : FlutterPlugin, BiometricSignatureApi, ActivityA
                         null
                     }
 
-                    val algorithm = described.algorithm
-                    val keySize = described.keySizeBits?.toLong()
-
                     val formattedPublicKey = FormatUtils.formatOutput(publicKey.encoded, keyFormat)
 
                     val isHybridMode = mode == KeyMode.HYBRID_EC
@@ -979,9 +989,13 @@ class BiometricSignaturePlugin : FlutterPlugin, BiometricSignatureApi, ActivityA
                         val pubBytes = fileIOHelper.readFileIfExists(Constants.ecPubFilename(keyAlias))
                         if (pubBytes != null) {
                             val decryptKey = KeyFactory.getInstance("EC").generatePublic(X509EncodedKeySpec(pubBytes))
-                            Triple(FormatUtils.formatOutput(decryptKey.encoded, keyFormat).value, "EC", 256L)
+                            FormatUtils.formatOutput(decryptKey.encoded, keyFormat).value
                         } else null
                     } else null
+                    // What the alias decrypts with: the ECIES key of hybrid
+                    // mode, or an RSA key created to.
+                    val decrypts = decryptingInfo != null ||
+                        (described.algorithm == "RSA" && keyManager.decrypts(entry.privateKey))
 
                     // Null for unattested keys (a single self-signed keystore
                     // certificate). attestationChainOf never throws, so a chain
@@ -993,13 +1007,11 @@ class BiometricSignaturePlugin : FlutterPlugin, BiometricSignatureApi, ActivityA
                     KeyInfo(
                         exists = true,
                         isValid = isValid,
-                        algorithm = algorithm,
-                        keySize = keySize,
+                        keyType = keyTypeOf(described),
                         isHybridMode = isHybridMode,
                         publicKey = formattedPublicKey.value,
-                        decryptingPublicKey = decryptingInfo?.first,
-                        decryptingAlgorithm = decryptingInfo?.second,
-                        decryptingKeySize = decryptingInfo?.third,
+                        decryptingPublicKey = decryptingInfo,
+                        decryptionAlgorithm = if (decrypts) DecryptionAlgorithm.CLASSICAL else null,
                         attestationCertificateChain = attestationChain,
                         securityLevel = description.securityLevel,
                         requiresAuthentication = description.requiresAuthentication,
@@ -1131,12 +1143,28 @@ class BiometricSignaturePlugin : FlutterPlugin, BiometricSignatureApi, ActivityA
         callback(Result.success(keyguardManager.isDeviceSecure))
     }
 
-    override fun isSignatureTypeSupported(type: SignatureType, callback: (Result<Boolean>) -> Unit) {
+    override fun supportedKeyTypes(typesToCheck: List<KeyType>?, callback: (Result<List<KeyType>>) -> Unit) {
         pluginScope.launch {
             val supported = withContext(Dispatchers.IO) {
-                runCatching { keyManager.isSignatureTypeSupported(type) }.getOrDefault(false)
+                (typesToCheck ?: KeyType.values().toList()).distinct().filter { type ->
+                    runCatching { keyManager.isKeyTypeSupported(type) }.getOrDefault(false)
+                }
             }
             callback(Result.success(supported))
+        }
+    }
+
+    /** What `createKeys` reports when nothing in its preference lists can be created here. */
+    private fun unsupportedRequestMessage(
+        keyTypes: List<KeyType>,
+        decryptionAlgorithms: List<DecryptionAlgorithm>
+    ): String {
+        val types = keyTypes.joinToString { it.name }
+        return if (decryptionAlgorithms.isEmpty()) {
+            "None of the requested key types ($types) is supported on this device"
+        } else {
+            "No requested key type ($types) is supported on this device together with a requested " +
+                "decryption algorithm (${decryptionAlgorithms.joinToString { it.name }})"
         }
     }
 
@@ -1144,34 +1172,24 @@ class BiometricSignaturePlugin : FlutterPlugin, BiometricSignatureApi, ActivityA
         publicKey: PublicKey,
         format: KeyFormat,
         decryptingKey: PublicKey? = null,
+        // Whether the signing key itself decrypts (an RSA key created to).
+        decrypts: Boolean = false,
         authenticationType: AuthenticationType? = null,
         attestationCertificateChain: List<ByteArray>? = null,
         attestationFailure: KeyAttestationException? = null,
         securityLevel: KeySecurityLevel? = null
     ): KeyCreationResult {
         val formatted = FormatUtils.formatOutput(publicKey.encoded, format)
-        val described = describePublicKey(publicKey)
-
-        var decryptingFormatted: FormatUtils.FormattedOutput? = null
-        var decryptingAlgorithm: String? = null
-        var decryptingKeySize: Long? = null
-
-        if (decryptingKey != null) {
-            decryptingFormatted = FormatUtils.formatOutput(decryptingKey.encoded, format)
-            val describedDecrypting = describePublicKey(decryptingKey)
-            decryptingAlgorithm = describedDecrypting.algorithm
-            decryptingKeySize = describedDecrypting.keySizeBits?.toLong()
-        }
+        val decryptingFormatted = decryptingKey?.let { FormatUtils.formatOutput(it.encoded, format) }
 
         return KeyCreationResult(
             publicKey = formatted.value,
             publicKeyBytes = publicKey.encoded,
             code = BiometricError.SUCCESS,
-            algorithm = described.algorithm,
-            keySize = described.keySizeBits?.toLong(),
+            keyType = keyTypeOf(publicKey),
             decryptingPublicKey = decryptingFormatted?.value,
-            decryptingAlgorithm = decryptingAlgorithm,
-            decryptingKeySize = decryptingKeySize,
+            // The ECIES key of hybrid mode, or the RSA key itself.
+            decryptionAlgorithm = if (decryptingKey != null || decrypts) DecryptionAlgorithm.CLASSICAL else null,
             isHybridMode = decryptingKey != null,
             authenticationType = authenticationType,
             attestationCertificateChain = attestationCertificateChain,
@@ -1198,16 +1216,31 @@ class BiometricSignaturePlugin : FlutterPlugin, BiometricSignatureApi, ActivityA
         }
 
         val pubFormatted = FormatUtils.formatOutput(publicKey.encoded, keyFormat)
-        val described = describePublicKey(publicKey)
 
         return SignatureResult(
             signature = sigString,
             signatureBytes = signatureBytes,
             publicKey = pubFormatted.value,
             code = BiometricError.SUCCESS,
-            algorithm = described.algorithm,
-            keySize = described.keySizeBits?.toLong(),
+            keyType = keyTypeOf(publicKey),
             authenticationType = authenticationType
         )
+    }
+
+    override fun supportedDecryptionAlgorithms(
+        algorithmsToCheck: List<DecryptionAlgorithm>?,
+        callback: (Result<List<DecryptionAlgorithm>>) -> Unit
+    ) {
+        pluginScope.launch {
+            val supported = (algorithmsToCheck ?: DecryptionAlgorithm.values().toList()).distinct().filter {
+                when (it) {
+                    // RSA keys decrypt in the keystore, P-256 keys through
+                    // hybrid mode: every device this plugin runs on can do
+                    // both.
+                    DecryptionAlgorithm.CLASSICAL -> true
+                }
+            }
+            callback(Result.success(supported))
+        }
     }
 }

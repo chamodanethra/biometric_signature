@@ -34,7 +34,7 @@ internal enum class MlDsaParameterSet(val label: String, val publicKeyBytes: Int
 }
 
 /**
- * How the keystore generates a signing key of one [SignatureType].
+ * How the keystore generates a signing key of one [KeyType].
  *
  * [digest] is null for algorithms that hash internally (ML-DSA). StrongBox
  * only implements RSA-2048 and P-256, so [strongBoxEligible] is false for
@@ -53,8 +53,8 @@ internal data class KeyAlgorithmSpec(
     val isMlDsa: Boolean get() = keystoreAlgorithm.startsWith(ML_DSA_FAMILY)
 }
 
-internal fun keyAlgorithmSpecFor(type: SignatureType): KeyAlgorithmSpec = when (type) {
-    SignatureType.RSA -> KeyAlgorithmSpec(
+internal fun keyAlgorithmSpecFor(type: KeyType): KeyAlgorithmSpec = when (type) {
+    KeyType.RSA2048 -> KeyAlgorithmSpec(
         keystoreAlgorithm = KeyProperties.KEY_ALGORITHM_RSA,
         rsaKeySizeBits = 2048,
         digest = KeyProperties.DIGEST_SHA256,
@@ -62,7 +62,7 @@ internal fun keyAlgorithmSpecFor(type: SignatureType): KeyAlgorithmSpec = when (
         supportsDecryption = true
     )
 
-    SignatureType.ECDSA -> KeyAlgorithmSpec(
+    KeyType.ECDSA_P256 -> KeyAlgorithmSpec(
         keystoreAlgorithm = KeyProperties.KEY_ALGORITHM_EC,
         ecCurve = "secp256r1",
         digest = KeyProperties.DIGEST_SHA256,
@@ -71,25 +71,25 @@ internal fun keyAlgorithmSpecFor(type: SignatureType): KeyAlgorithmSpec = when (
         supportsDecryption = true
     )
 
-    SignatureType.RSA3072 -> KeyAlgorithmSpec(
+    KeyType.RSA3072 -> KeyAlgorithmSpec(
         keystoreAlgorithm = KeyProperties.KEY_ALGORITHM_RSA,
         rsaKeySizeBits = 3072,
         digest = KeyProperties.DIGEST_SHA256,
         supportsDecryption = true
     )
 
-    SignatureType.ECDSA_P384 -> KeyAlgorithmSpec(
+    KeyType.ECDSA_P384 -> KeyAlgorithmSpec(
         keystoreAlgorithm = KeyProperties.KEY_ALGORITHM_EC,
         ecCurve = "secp384r1",
         digest = KeyProperties.DIGEST_SHA384
     )
 
-    SignatureType.ML_DSA65 -> KeyAlgorithmSpec(
+    KeyType.ML_DSA65 -> KeyAlgorithmSpec(
         keystoreAlgorithm = MlDsaParameterSet.ML_DSA_65.label,
         minSdk = ML_DSA_MIN_SDK
     )
 
-    SignatureType.ML_DSA87 -> KeyAlgorithmSpec(
+    KeyType.ML_DSA87 -> KeyAlgorithmSpec(
         keystoreAlgorithm = MlDsaParameterSet.ML_DSA_87.label,
         minSdk = ML_DSA_MIN_SDK
     )
@@ -130,6 +130,57 @@ internal fun describePublicKey(publicKey: PublicKey): PublicKeyDescription {
     val keySize = (publicKey as? RSAKey)?.modulus?.bitLength()
         ?: (publicKey as? ECKey)?.params?.order?.bitLength()
     return PublicKeyDescription(algorithm, keySize)
+}
+
+/**
+ * The [KeyType] of a signing key, from its public key. Null for a key that
+ * isn't one of the types this plugin creates.
+ */
+internal fun keyTypeOf(publicKey: PublicKey): KeyType? = keyTypeOf(describePublicKey(publicKey))
+
+internal fun keyTypeOf(described: PublicKeyDescription): KeyType? = when (described.algorithm to described.keySizeBits) {
+    "RSA" to 2048 -> KeyType.RSA2048
+    "RSA" to 3072 -> KeyType.RSA3072
+    "EC" to 256 -> KeyType.ECDSA_P256
+    "EC" to 384 -> KeyType.ECDSA_P384
+    MlDsaParameterSet.ML_DSA_65.label to MlDsaParameterSet.ML_DSA_65.publicKeyBits -> KeyType.ML_DSA65
+    MlDsaParameterSet.ML_DSA_87.label to MlDsaParameterSet.ML_DSA_87.publicKeyBits -> KeyType.ML_DSA87
+    else -> null
+}
+
+/** What `createKeys` creates for a request: the signing key's type, and what the alias decrypts with, if anything. */
+internal data class KeySelection(val keyType: KeyType, val decryptionAlgorithm: DecryptionAlgorithm?)
+
+/**
+ * Picks what `createKeys` creates from its two preference lists
+ * (`CreateKeysConfig.keyTypes` and `decryptionAlgorithms`).
+ *
+ * The key type decides first: the result is the first of [keyTypes] the
+ * device supports that can decrypt with one of [decryptionAlgorithms], with
+ * the first algorithm that works for it. Classical decryption works with the
+ * types [decryptsClassically] names. With no algorithm asked for, it is
+ * simply the first supported type. Null if nothing in the lists can be
+ * created.
+ *
+ * The checks are callbacks, and are only made when the answer matters.
+ */
+internal fun selectKey(
+    keyTypes: List<KeyType>,
+    decryptionAlgorithms: List<DecryptionAlgorithm>,
+    isKeyTypeSupported: (KeyType) -> Boolean,
+    decryptsClassically: (KeyType) -> Boolean
+): KeySelection? {
+    for (keyType in keyTypes) {
+        if (!isKeyTypeSupported(keyType)) continue
+        if (decryptionAlgorithms.isEmpty()) return KeySelection(keyType, null)
+        for (algorithm in decryptionAlgorithms) {
+            val works = when (algorithm) {
+                DecryptionAlgorithm.CLASSICAL -> decryptsClassically(keyType)
+            }
+            if (works) return KeySelection(keyType, algorithm)
+        }
+    }
+    return null
 }
 
 /** The DER encoding of the OID arc `2.16.840.1.101.3.4.3`, which the ML-DSA OIDs (`.18`, `.19`) extend. */
