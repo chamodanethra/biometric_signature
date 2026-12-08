@@ -71,8 +71,11 @@ Try this:
 1. **Keys**: create an EC key under `explorer_a`, then create it again with *failIfExists* to
    get `keyAlreadyExists`. On Android, add a 32-byte attestation challenge and open the
    attestation report; a 129-byte challenge gives `invalidInput`. The Device screen lists
-   the signature types this device can create (`isSignatureTypeSupported`); pick one it
-   can't to get `notSupported`, or the *Post-quantum* preset where it can.
+   the key types this device can create (`supportedKeyTypes`); pick only ones it can't to
+   get `notSupported`, or the *Post-quantum* preset where it can. `keyTypes` and
+   `decryptionAlgorithms` are lists in order of preference: the *Best available* preset
+   lists the key types strongest first, and the screen says which one this device will
+   create before you tap.
 2. **Sign**: sign a random nonce with `createSignatureFromBytes`, then *Verify locally*. The
    same check rejects a message with one flipped bit.
 3. **Decrypt**: the Explorer picks the encryption scheme from the key it finds, encrypts
@@ -139,11 +142,11 @@ succeeds after the user authenticates.
 
 | Platform and key | Scheme the server encrypts with |
 |------------------|---------------------------------|
-| Android `ecdsa` + `enableDecryption` | ECIES P-256, X9.63-KDF-SHA256 with empty shared info, AES-128-GCM with a derived 12-byte IV, against `decryptingPublicKey` |
-| Android `rsa` + `enableDecryption` | RSA-OAEP, SHA-256, MGF1-SHA-1 |
-| iOS/macOS `ecdsa` | Apple `eciesEncryptionStandardX963SHA256AESGCM` |
-| iOS/macOS `rsa` | RSA-OAEP, SHA-256, MGF1-SHA-256 |
-| Windows | Not supported (`decrypt` returns `notAvailable`) |
+| Android `ecdsaP256`, `classical` | ECIES P-256, X9.63-KDF-SHA256 with empty shared info, AES-128-GCM with a derived 12-byte IV, against `decryptingPublicKey` |
+| Android `rsa2048`, `classical` | RSA-OAEP, SHA-256, MGF1-SHA-1 |
+| iOS/macOS `ecdsaP256`, `classical` | Apple `eciesEncryptionStandardX963SHA256AESGCM` |
+| iOS/macOS `rsa2048`, `classical` | RSA-OAEP, SHA-256, MGF1-SHA-256 |
+| Windows | Not supported (`createKeys` returns `notSupported` for a key that decrypts) |
 
 Try this: reveal a server secret in base64 and in hex; add a note (sealing needs no prompt,
 revealing does); compare `simplePrompt` (a UI gate) with `decrypt` (a cryptographic gate);
@@ -169,18 +172,20 @@ re-provisioning. [More](secure_vault/README.md)
 | `createKeys` with `keyAlias`, `failIfExists` | ✓ | ✓ | ✓ | ✓ |
 | `attestationChallenge` / `attestationCertificateChain` | ✓ | ✓ | ✓ | |
 | `requireAuthentication: false` | ✓ | | ✓ | |
-| `enableDecryption`, hybrid mode | ✓ | | | ✓ |
+| `decryptionAlgorithms: [classical]`, hybrid mode | ✓ | | | ✓ |
 | `createSignature` (text) | ✓ | | ✓ | |
 | `createSignatureFromBytes` | ✓ | ✓ | ✓ | |
 | `decrypt` with `PayloadFormat` base64 / hex | ✓ | | | ✓ |
+| `supportedDecryptionAlgorithms` | ✓ | | | |
 | `getKeyInfo(checkValidity: true)` | ✓ | ✓ | ✓ | ✓ |
 | `getKeyInfo(keyFormat: KeyFormat.pem)` | ✓ | | | ✓ |
 | `biometricKeyExists` | ✓ | | | ✓ |
 | `deleteKeys` / `deleteAllKeys` | ✓ | ✓ | ✓ | ✓ |
 | `simplePrompt` | ✓ | ✓ | | ✓ |
 | `biometricAuthAvailable`, `isDeviceLockSet` | ✓ | ✓ | ✓ | ✓ |
-| `isSignatureTypeSupported` | ✓ | ✓ | | |
-| `signatureType` beyond `rsa` / `ecdsa` (RSA-3072, P-384, ML-DSA) | ✓ | ✓ | ✓ | |
+| `supportedKeyTypes` | ✓ | ✓ | | |
+| `keyTypes` with a fallback (`[ecdsaP256, rsa2048]`) | ✓ | ✓ | ✓ | |
+| Key types beyond `rsa2048` / `ecdsaP256` (RSA-3072, P-384, ML-DSA) | ✓ | ✓ | ✓ | |
 | Prompt texts (`promptSubtitle`, `promptDescription`, `cancelButtonText`) | ✓ | ✓ | ✓ | ✓ |
 | `keyInvalidated` / `keyNotFound` recovery | ✓ | ✓ | ✓ | ✓ |
 | `authenticationType` | ✓ | ✓ | ✓ | ✓ |

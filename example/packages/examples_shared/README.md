@@ -16,7 +16,7 @@ exists to show what a real server has to verify.
 | `package:examples_shared/attestation.dart` | no | X.509 parsing, Android key attestation `KeyDescription`, chain validation up to Google's roots (trusted by public-key hash), `AttestationVerifier` → `AttestationReport`. |
 | `package:examples_shared/server.dart` | none | `MockTransport` (JSON round trip, latency, wire log, fault injection), `ChallengeStore`, `ReplayCache`, `KeyValueStore` (in-memory; the scenario apps add a `SharedPreferences` one, so the published `example/` doesn't pull in that plugin), `AuditLog`, `Clock`. |
 | `package:examples_shared/ui.dart` | yes | Theme and `StatusColors`, widgets (`AttestationReportView`, `WireLogView`, `ErrorBanner`, `DevConsoleScaffold`, …), `currentDevicePlatform()` and `PlatformCapabilities`, `guidanceFor(BiometricError)`, `probeKey`. |
-| `package:examples_shared/testing.dart` | yes | `SoftwareBiometricPlatform` (a fake plugin platform with real crypto for every `SignatureType`, mirroring which types each platform can create), synthetic attestation chains, a certificate builder. |
+| `package:examples_shared/testing.dart` | yes | `SoftwareBiometricPlatform` (a fake plugin platform with real crypto for every `KeyType`, mirroring which types each platform can create and how `createKeys` picks from its preference lists), synthetic attestation chains, a certificate builder. |
 
 ## Ground rules the code follows
 

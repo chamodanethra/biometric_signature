@@ -42,7 +42,7 @@ Three further flows use the same building blocks:
 
 - **Recovery (re-bind).** `/recovery/begin` and `/recovery/finish` take the one-time recovery code. The server verifies a fresh attestation for a replacement key, marks the old key `superseded`, and issues a new code.
 - **Removal.** `/devices/unbind/begin` and `/devices/unbind/finish` accept a signed request with purpose `unbind`, after which the key stops working.
-- **Key upgrade (rotation).** `/devices/rotate/begin` and `/devices/rotate/finish` replace an account's key with one of another signature type, without the recovery code. See [Algorithm policy and key upgrades](#algorithm-policy-and-key-upgrades).
+- **Key upgrade (rotation).** `/devices/rotate/begin` and `/devices/rotate/finish` replace an account's key with one of another key type, without the recovery code. See [Algorithm policy and key upgrades](#algorithm-policy-and-key-upgrades).
 
 ## Algorithm policy and key upgrades
 
@@ -52,7 +52,7 @@ Switching an algorithm off (or raising the minimum RSA size) does two things: ne
 
 *Upgrade key algorithm* on an account's detail screen replaces the key:
 
-1. The app lists the types that `isSignatureTypeSupported` reports for this device, that the policy accepts, and that are not weaker than the current key.
+1. The app lists the types that `supportedKeyTypes()` reports for this device, that the policy accepts, and that are not weaker than the current key.
 2. `/devices/rotate/begin` issues a single-use nonce bound to the user and the key being replaced. On Android it is also the attestation challenge of the new key.
 3. The app creates the new key under a **fresh alias**, so the current key keeps working until the end.
 4. Both keys sign the same canonical payload: the usual challenge fields plus `deviceKeyId` (the old key) and `newKeyFingerprint`. The old key's signature authorizes exactly this new key; the new key's proves the client holds it and that the server can verify its algorithm before the old key is retired.
@@ -66,7 +66,7 @@ Expect three prompts: one to create the key and one signature from each key. The
 | API | Where | Why |
 |---|---|---|
 | `biometricAuthAvailable()`, `isDeviceLockSet()` | `client/preflight.dart`, Device check screen | Send the user to Settings *before* creating a key. The screens map `passcodeNotSet`, `notEnrolled` and `notAvailable` to guidance. |
-| `createKeys` | `client/auth_client.dart` `_createKey` | `keyAlias: acct_<random>` gives one key per account. It also passes `signatureType: ecdsa`, `failIfExists: true`, `enforceBiometric: true`, the user's `useDeviceCredentials` (default off) and `setInvalidatedByBiometricEnrollment` (default on), `promptSubtitle` / `promptDescription` / `cancelButtonText`, and `attestationChallenge` on Android only. |
+| `createKeys` | `client/auth_client.dart` `_createKey` | `keyAlias: acct_<random>` gives one key per account. It also passes `keyTypes: [ecdsaP256, rsa2048]` (P-256 wherever the device has it, RSA-2048 on Windows), `failIfExists: true`, `enforceBiometric: true`, the user's `useDeviceCredentials` (default off) and `setInvalidatedByBiometricEnrollment` (default on), `promptSubtitle` / `promptDescription` / `cancelButtonText`, and `attestationChallenge` on Android only. |
 | `KeyCreationResult.attestationCertificateChain` | registration upload | DER certificates, leaf first, verified by `AttestationVerifier` from `examples_shared`. |
 | `getKeyInfo(keyAlias)` | retry upload | Reads the public key **and the same attestation chain** back after a failed upload, with no second prompt. |
 | `getKeyInfo(checkValidity: true)` (via `probeKey`) | `client/reconcile.dart`, after sign-in failures | Detects missing and invalidated keys on launch and after errors. |
@@ -93,7 +93,7 @@ Errors always arrive in `result.code`; the plugin never throws them. The client 
 
 | | Android | iOS / macOS | Windows |
 |---|---|---|---|
-| Key | EC P-256 in TEE / StrongBox | EC P-256 in the Secure Enclave | RSA-2048 (Windows Hello). `signatureType` is ignored. |
+| Key | EC P-256 in TEE / StrongBox | EC P-256 in the Secure Enclave | RSA-2048 (Windows Hello), the second entry of `keyTypes`: Windows has no EC keys. |
 | Attestation | Yes, with trust tier StrongBox or TEE | No. `attestationChallenge` → `notSupported` | No |
 | With "Require attestation" on (the default) | Registers | Rejected by the server, with an explanation | Rejected by the server |
 | With it off | A chain that fails verification registers as **Untrusted** | Registers as **Not attested** | Registers as **Not attested**; the server verifies RSA PKCS#1 v1.5 |

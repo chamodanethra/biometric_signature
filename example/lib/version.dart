@@ -2,4 +2,4 @@
 ///
 /// `test/version_test.dart` fails when this drifts from the plugin's
 /// `pubspec.yaml`, so the number shown in the app is never stale.
-const String pluginVersion = '13.4.0';
+const String pluginVersion = '14.0.0';
