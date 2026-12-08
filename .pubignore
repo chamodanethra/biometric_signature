@@ -8,6 +8,8 @@ secure_vault/
 # (matched by test/ below) and generator scripts do not.
 example/packages/examples_shared/tool/
 passwordless_login/
+# Maintainer scripts (vendoring mlkem-native).
+/tool/
 assets/
 test/
 .github/
