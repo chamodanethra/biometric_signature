@@ -33,8 +33,11 @@ class _SetupScreenState extends State<SetupScreen> {
     _preflight ??= AppScope.read(context).preflight();
   }
 
-  void _recheck() =>
-      setState(() => _preflight = AppScope.read(context).preflight());
+  // A block body: setState asserts that its callback doesn't return the
+  // future it assigns.
+  void _recheck() => setState(() {
+        _preflight = AppScope.read(context).preflight();
+      });
 
   Future<void> _run(
       Future<ProvisionOutcome> Function(VaultController c) action) async {

@@ -41,7 +41,11 @@ class _KeyStatusScreenState extends State<KeyStatusScreen> {
     return _KeyStatus(health, existsAndValid);
   }
 
-  void _refresh() => setState(() => _status = _load());
+  // A block body: setState asserts that its callback doesn't return the
+  // future it assigns.
+  void _refresh() => setState(() {
+        _status = _load();
+      });
 
   Future<void> _reprovision() async {
     final controller = AppScope.read(context);
