@@ -352,6 +352,7 @@ void main() {
         keyType: info.keyType?.name,
         publicKey: info.publicKey,
         decryptingPublicKey: info.decryptingPublicKey,
+        decryptionAlgorithm: info.decryptionAlgorithm?.name,
         isHybridMode: info.isHybridMode,
       );
       expect(again.toJson(), scheme.toJson());
@@ -463,6 +464,31 @@ void main() {
                   payload: 'AA==', payloadFormat: PayloadFormat.base64))
               .code,
           BiometricError.unknown);
+    });
+
+    test('nothing is sealed to an Android RSA key that only signs', () async {
+      install(DevicePlatform.android);
+      final rsa = await api.createKeys(
+          config: CreateKeysConfig(keyTypes: [KeyType.rsa2048]));
+      expect(rsa.decryptionAlgorithm, isNull);
+      // Its public key is an ordinary RSA key: only the result's
+      // decryptionAlgorithm says that it can't decrypt.
+      final scheme = EncryptionTarget.resolve(
+        platform: DevicePlatform.android,
+        keyType: rsa.keyType?.name,
+        publicKey: rsa.publicKey,
+        decryptionAlgorithm: rsa.decryptionAlgorithm?.name,
+        isHybridMode: rsa.isHybridMode,
+      );
+      expect(scheme, isA<UnsupportedScheme>());
+      // What a sender who ignored that would have sealed can't be opened.
+      final sealed =
+          RsaOaepScheme(RsaOaepMgf1.sha1, publicKeyToSpki(rsa.publicKey!))
+              .encryptToBase64('x');
+      final opened = await api.decrypt(
+          payload: sealed, payloadFormat: PayloadFormat.base64);
+      expect(opened.code, BiometricError.unknown);
+      expect(opened.decryptedData, isNull);
     });
   });
 

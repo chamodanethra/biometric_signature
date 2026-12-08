@@ -66,12 +66,15 @@ class VaultAddress {
     } catch (e) {
       throw SharingException('The address is malformed: $e');
     }
-    // The key itself says what it is (P-256 or RSA), so no key type or
-    // algorithm name is needed here.
+    // The key itself says what it is (P-256 or RSA), so no key type is
+    // needed here. An address is only issued for a vault key, which is
+    // created to decrypt: that is the one thing an Android RSA key can't
+    // show, so it is stated.
     final derived = EncryptionTarget.resolve(
       platform: platform,
       publicKey: hybrid ? null : pem,
       decryptingPublicKey: hybrid ? pem : null,
+      decryptionAlgorithm: 'classical',
       isHybridMode: hybrid,
     );
     if (derived is UnsupportedScheme) {

@@ -154,14 +154,6 @@ class DecryptController extends ExplorerController {
             (info.decryptionAlgorithm ?? record?.decryptionAlgorithm)?.name,
         isHybridMode: info.isHybridMode,
       );
-      if (resolved is RsaOaepScheme &&
-          state.platform == DevicePlatform.android &&
-          info.decryptionAlgorithm == null) {
-        notes.add('getKeyInfo reports no decryptionAlgorithm: this RSA key '
-            'was created without DecryptionAlgorithm.classical in '
-            'decryptionAlgorithms, so the Android keystore will refuse to '
-            'decrypt with it.');
-      }
     }
     schemeAlias = alias;
     keyInfo = info;
