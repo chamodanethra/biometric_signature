@@ -89,6 +89,85 @@ void main() {
     expect(find.byKey(const ValueKey('plaintext')), findsNothing);
   });
 
+  testWidgets('an X-Wing vault: HPKE items, revealed with decryptBytes',
+      (tester) async {
+    tallView(tester);
+    final device = TestDevice(DevicePlatform.ios)..use();
+    await tester.pumpWidget(SecureVaultApp(services: device.services));
+    await tester.pumpAndSettle();
+    // The choices scroll sideways where three don't fit.
+    await tester.ensureVisible(find.text('X-Wing (post-quantum)'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('X-Wing (post-quantum)'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('ML-KEM-768 + X25519'), findsOneWidget);
+    await tester.tap(find.text('Create vault key'));
+    await tester.pumpAndSettle();
+    expect(find.text('HPKE (X-Wing)'), findsOneWidget);
+    // The signing key confirmed the X-Wing key for the server.
+    expect(device.callCount('createSignature'), 1);
+
+    // The long item needs no envelope.
+    await tester.tap(find.text('Account recovery codes'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('wrapped data key'), findsNothing);
+    expect(find.textContaining('1120-byte X-Wing encapsulated key'),
+        findsOneWidget);
+    await tester.tap(find.byKey(const ValueKey('reveal-button')));
+    await tester.pump();
+    await tester.pump();
+    expect(find.byKey(const ValueKey('plaintext')), findsOneWidget);
+    expect(device.callCount('decryptBytes'), 1);
+    expect(device.callCount('decrypt'), 0);
+    // Let the auto-hide timer run out.
+    await tester.pump(const Duration(seconds: 31));
+  });
+
+  testWidgets('a classical vault can move to X-Wing from the key status',
+      (tester) async {
+    tallView(tester);
+    final device = TestDevice(DevicePlatform.android)..use();
+    await tester.pumpWidget(SecureVaultApp(services: device.services));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Create vault key'));
+    await tester.pumpAndSettle();
+    expect(find.text('ECIES (Android hybrid)'), findsOneWidget);
+
+    await tester.tap(find.byTooltip('Key status'));
+    await tester.pumpAndSettle();
+    final move = find.byKey(const ValueKey('keyStatus.moveToXWing'));
+    await tester.ensureVisible(move);
+    await tester.pumpAndSettle();
+    await tester.tap(move);
+    await tester.pumpAndSettle();
+    // The dialog says what is lost before anything is deleted.
+    expect(find.textContaining('become unreadable forever'), findsOneWidget);
+    expect(device.callCount('deleteKeys'), 0);
+    await tester.tap(find.text('Move to X-Wing'));
+    await tester.pumpAndSettle();
+
+    expect(device.fake.keyFor('vault')!.xWingKey, isNotNull);
+    expect(find.text('HPKE (X-Wing)'), findsWidgets);
+    // Already post-quantum: nothing left to move to.
+    expect(move, findsNothing);
+  });
+
+  testWidgets('X-Wing is not offered where the device cannot create it',
+      (tester) async {
+    tallView(tester);
+    final device = TestDevice(DevicePlatform.android)..use();
+    device.fake.xWingSupported = false;
+    await tester.pumpWidget(SecureVaultApp(services: device.services));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('X-Wing is not offered'), findsOneWidget);
+    await tester.ensureVisible(find.text('X-Wing (post-quantum)'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('X-Wing (post-quantum)'), warnIfMissed: false);
+    await tester.pumpAndSettle();
+    // The disabled segment didn't take the tap.
+    expect(find.textContaining('Hybrid mode'), findsOneWidget);
+  });
+
   testWidgets('Windows explains why there is no vault', (tester) async {
     tallView(tester);
     final device = TestDevice(DevicePlatform.windows)..use();

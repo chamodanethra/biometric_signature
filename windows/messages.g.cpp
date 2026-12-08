@@ -1295,11 +1295,13 @@ DecryptConfig::DecryptConfig(
   const std::string* prompt_subtitle,
   const std::string* prompt_description,
   const std::string* cancel_button_text,
-  const bool* allow_device_credentials)
+  const bool* allow_device_credentials,
+  const std::vector<uint8_t>* info)
  : prompt_subtitle_(prompt_subtitle ? std::optional<std::string>(*prompt_subtitle) : std::nullopt),
     prompt_description_(prompt_description ? std::optional<std::string>(*prompt_description) : std::nullopt),
     cancel_button_text_(cancel_button_text ? std::optional<std::string>(*cancel_button_text) : std::nullopt),
-    allow_device_credentials_(allow_device_credentials ? std::optional<bool>(*allow_device_credentials) : std::nullopt) {}
+    allow_device_credentials_(allow_device_credentials ? std::optional<bool>(*allow_device_credentials) : std::nullopt),
+    info_(info ? std::optional<std::vector<uint8_t>>(*info) : std::nullopt) {}
 
 const std::string* DecryptConfig::prompt_subtitle() const {
   return prompt_subtitle_ ? &(*prompt_subtitle_) : nullptr;
@@ -1353,13 +1355,27 @@ void DecryptConfig::set_allow_device_credentials(bool value_arg) {
 }
 
 
+const std::vector<uint8_t>* DecryptConfig::info() const {
+  return info_ ? &(*info_) : nullptr;
+}
+
+void DecryptConfig::set_info(const std::vector<uint8_t>* value_arg) {
+  info_ = value_arg ? std::optional<std::vector<uint8_t>>(*value_arg) : std::nullopt;
+}
+
+void DecryptConfig::set_info(const std::vector<uint8_t>& value_arg) {
+  info_ = value_arg;
+}
+
+
 EncodableList DecryptConfig::ToEncodableList() const {
   EncodableList list;
-  list.reserve(4);
+  list.reserve(5);
   list.push_back(prompt_subtitle_ ? EncodableValue(*prompt_subtitle_) : EncodableValue());
   list.push_back(prompt_description_ ? EncodableValue(*prompt_description_) : EncodableValue());
   list.push_back(cancel_button_text_ ? EncodableValue(*cancel_button_text_) : EncodableValue());
   list.push_back(allow_device_credentials_ ? EncodableValue(*allow_device_credentials_) : EncodableValue());
+  list.push_back(info_ ? EncodableValue(*info_) : EncodableValue());
   return list;
 }
 
@@ -1380,6 +1396,10 @@ DecryptConfig DecryptConfig::FromEncodableList(const EncodableList& list) {
   auto& encodable_allow_device_credentials = list[3];
   if (!encodable_allow_device_credentials.IsNull()) {
     decoded.set_allow_device_credentials(std::get<bool>(encodable_allow_device_credentials));
+  }
+  auto& encodable_info = list[4];
+  if (!encodable_info.IsNull()) {
+    decoded.set_info(std::get<std::vector<uint8_t>>(encodable_info));
   }
   return decoded;
 }

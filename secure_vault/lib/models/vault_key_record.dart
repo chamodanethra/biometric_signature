@@ -2,29 +2,42 @@ import 'package:examples_shared/crypto.dart';
 
 import 'sealed_item.dart';
 
-/// The two vault key types offered at setup.
+/// The vault key types offered at setup.
 ///
-/// Both can decrypt, which a vault key has to. The plugin's P-384 and ML-DSA
-/// types only sign (`createKeys` skips them when classical decryption is
-/// asked for), so they are not offered here.
+/// All of them can decrypt, which a vault key has to. The plugin's P-384 and
+/// ML-DSA types only sign (`createKeys` skips them when classical decryption
+/// is asked for), so they are not offered on their own here.
 enum VaultKeyChoice {
   /// `KeyType.ecdsaP256`: Android hybrid ECIES, Apple Secure Enclave ECIES.
   ec('EC (ECIES)'),
 
   /// `KeyType.rsa2048`: RSA-2048 with OAEP.
-  rsa('RSA-OAEP');
+  rsa('RSA-OAEP'),
+
+  /// `DecryptionAlgorithm.xWing`: a post-quantum decryption key (ML-KEM-768
+  /// + X25519, used through HPKE) beside a P-256 signing key. What is sealed
+  /// to it stays confidential even if a quantum computer later breaks the
+  /// other two.
+  xWing('X-Wing (post-quantum)');
 
   const VaultKeyChoice(this.label);
 
   /// Display name.
   final String label;
 
-  /// The choice matching the name of a key's `keyType` (`ecdsaP256`,
-  /// `rsa2048`, ...), as `getKeyInfo` reports it.
-  static VaultKeyChoice fromKeyType(String? keyType) =>
-      (keyType ?? '').startsWith('rsa')
-          ? VaultKeyChoice.rsa
-          : VaultKeyChoice.ec;
+  /// The choice matching what `getKeyInfo` reports, by name
+  /// (`keyType?.name`, `decryptionAlgorithm?.name`): an X-Wing decryption
+  /// key decides, whatever signs beside it; otherwise the signing key's type
+  /// does.
+  static VaultKeyChoice fromKey({
+    String? keyType,
+    String? decryptionAlgorithm,
+  }) {
+    if (decryptionAlgorithm == 'xWing') return VaultKeyChoice.xWing;
+    return (keyType ?? '').startsWith('rsa')
+        ? VaultKeyChoice.rsa
+        : VaultKeyChoice.ec;
+  }
 }
 
 /// What the device remembers about its registered vault key.
@@ -69,7 +82,7 @@ class VaultKeyRecord {
   /// Platform that created the key.
   final DevicePlatform platform;
 
-  /// EC or RSA.
+  /// EC, RSA or X-Wing.
   final VaultKeyChoice choice;
 
   /// Whether the key accepts the device PIN / passcode.
@@ -79,13 +92,14 @@ class VaultKeyRecord {
   /// `ecdsaP256`.
   final String keyType;
 
-  /// `isHybridMode` from `createKeys` (Android EC with decryption).
+  /// `isHybridMode` from `createKeys`: a separate decryption key (Android EC
+  /// with decryption, or an X-Wing key on any platform).
   final bool isHybridMode;
 
   /// Signing public key (base64 SPKI).
   final String? publicKey;
 
-  /// Android hybrid decryption public key (base64 SPKI).
+  /// The separate decryption key, if there is one (base64 SPKI).
   final String? decryptingPublicKey;
 
   /// How items are sealed to this key.

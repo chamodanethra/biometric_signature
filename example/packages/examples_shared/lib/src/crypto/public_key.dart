@@ -11,6 +11,8 @@ import '../encoding/bytes.dart';
 import '../encoding/der.dart';
 import '../encoding/pem.dart';
 import 'ml_dsa.dart';
+import 'ml_kem.dart';
+import 'x_wing.dart';
 
 /// Object identifiers used for public keys.
 abstract final class KeyOids {
@@ -31,6 +33,10 @@ abstract final class KeyOids {
 
   /// id-ml-dsa-87 (FIPS 204, RFC 9881).
   static const String mlDsa87 = '2.16.840.1.101.3.4.3.19';
+
+  /// X-Wing (draft-connolly-cfrg-xwing-kem), the OID the plugin and Bouncy
+  /// Castle encode X-Wing keys with.
+  static const String xWing = '1.3.6.1.4.1.62253.25722';
 
   /// Friendly names for OIDs that show up in attestation chains but are not
   /// supported by this package.
@@ -167,6 +173,25 @@ sealed class ParsedPublicKey {
               '${parameterSet.publicKeyLength} bytes, got ${rawKey.length}');
         }
         return MlDsaPublicKeyInfo._(spki, parameterSet, rawKey);
+      case KeyOids.xWing:
+        // As for ML-DSA: the algorithm has no parameters.
+        if (algId.length != 1) {
+          throw const FormatException(
+              'X-Wing AlgorithmIdentifier must not have parameters');
+        }
+        final rawKey = Uint8List.fromList(keyBits.bytes);
+        if (rawKey.length != XWing.publicKeyLength) {
+          throw FormatException('X-Wing public key must be '
+              '${XWing.publicKeyLength} bytes, got ${rawKey.length}');
+        }
+        // What every sender has to check before encapsulating (FIPS 203,
+        // section 7.2): done once here, so a parsed key is a usable one.
+        if (!MlKem768.isValidEncapsulationKey(Uint8List.sublistView(
+            rawKey, 0, MlKem768.encapsulationKeyLength))) {
+          throw const FormatException(
+              'X-Wing public key holds an invalid ML-KEM-768 key');
+        }
+        return XWingPublicKeyInfo._(spki, rawKey);
       default:
         final name = KeyOids.knownUnsupported[oid] ?? oid;
         return UnsupportedPublicKey._(
@@ -180,8 +205,8 @@ sealed class ParsedPublicKey {
   /// The SubjectPublicKeyInfo DER bytes.
   final Uint8List spki;
 
-  /// The algorithm as the plugin reports it: `RSA`, `EC`, `ML-DSA-65` or
-  /// `ML-DSA-87`.
+  /// The algorithm as the plugin reports it: `RSA`, `EC`, `ML-DSA-65`,
+  /// `ML-DSA-87` or, for a decryption key, `X-Wing`.
   String get algorithm;
 
   /// Key size in bits (0 when unknown).
@@ -319,6 +344,38 @@ final class MlDsaPublicKeyInfo extends ParsedPublicKey {
       constantTimeEquals(other.rawKey, rawKey);
 }
 
+/// An X-Wing public key (ML-KEM-768 + X25519): what a key created with
+/// `DecryptionAlgorithm.xWing` reports as its `decryptingPublicKey`. It
+/// encrypts (through HPKE, see `HpkeXWingScheme`) and never verifies.
+final class XWingPublicKeyInfo extends ParsedPublicKey {
+  XWingPublicKeyInfo._(super.spki, this.rawKey);
+
+  /// Builds SPKI DER for a raw public key and parses it.
+  factory XWingPublicKeyInfo.fromRawKey(List<int> rawKey) =>
+      ParsedPublicKey.fromSpki(encodeXWingSpki(rawKey)) as XWingPublicKeyInfo;
+
+  /// The algorithm name the plugin reports.
+  static const String algorithmName = 'X-Wing';
+
+  /// The raw public key (1216 bytes: the ML-KEM-768 key, then the X25519
+  /// key): what HPKE libraries take, and CryptoKit's `rawRepresentation`.
+  final Uint8List rawKey;
+
+  @override
+  String get algorithm => algorithmName;
+
+  /// The public key size, which is what the plugin reports for X-Wing.
+  @override
+  int get keySizeBits => XWing.publicKeyLength * 8;
+
+  @override
+  String get description => algorithmName;
+
+  @override
+  bool sameKeyAs(ParsedPublicKey other) =>
+      other is XWingPublicKeyInfo && constantTimeEquals(other.rawKey, rawKey);
+}
+
 /// A syntactically valid SPKI whose algorithm is not implemented here
 /// (for example an Ed25519 key).
 final class UnsupportedPublicKey extends ParsedPublicKey {
@@ -410,6 +467,13 @@ Uint8List encodeEcSpki(EcCurve curve, List<int> uncompressedPoint) =>
 Uint8List encodeMlDsaSpki(MlDsaParameterSet parameterSet, List<int> rawKey) =>
     DerEncoder.sequence([
       DerEncoder.sequence([DerEncoder.oid(parameterSet.oid)]),
+      DerEncoder.bitString(rawKey),
+    ]);
+
+/// SubjectPublicKeyInfo DER for an X-Wing key: the algorithm OID with no
+/// parameters, then the raw public key.
+Uint8List encodeXWingSpki(List<int> rawKey) => DerEncoder.sequence([
+      DerEncoder.sequence([DerEncoder.oid(KeyOids.xWing)]),
       DerEncoder.bitString(rawKey),
     ]);
 

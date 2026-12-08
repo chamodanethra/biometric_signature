@@ -491,6 +491,9 @@ class KeyManager(private val appContext: Context, private val fileIO: FileIOHelp
                 file.delete()
             }
         }
+
+        // An X-Wing decryption key belongs to the alias as well.
+        XWingKeyStore(fileIO).delete(keyAlias)
     }
 
     fun deleteAllKeys() {
@@ -517,6 +520,8 @@ class KeyManager(private val appContext: Context, private val fileIO: FileIOHelp
                 file.delete()
             }
         }
+
+        XWingKeyStore(fileIO).deleteAll()
     }
 
     /**

@@ -6,13 +6,15 @@ import 'package:flutter/material.dart';
 import '../app.dart';
 import '../client/vault_controller.dart';
 import '../models/sealed_item.dart';
+import '../models/vault_key_record.dart';
 import '../widgets/common.dart';
 
 class _KeyStatus {
-  const _KeyStatus(this.health, this.existsAndValid);
+  const _KeyStatus(this.health, this.existsAndValid, this.xWingSupported);
 
   final KeyHealth health;
   final bool existsAndValid;
+  final bool xWingSupported;
 }
 
 /// The vault key as the plugin reports it, next to what the server
@@ -38,7 +40,8 @@ class _KeyStatusScreenState extends State<KeyStatusScreen> {
     final controller = AppScope.read(context);
     final health = await controller.refreshKeyHealth();
     final existsAndValid = await controller.keys.existsAndValid();
-    return _KeyStatus(health, existsAndValid);
+    final xWingSupported = await controller.keys.isXWingSupported();
+    return _KeyStatus(health, existsAndValid, xWingSupported);
   }
 
   // A block body: setState asserts that its callback doesn't return the
@@ -47,20 +50,34 @@ class _KeyStatusScreenState extends State<KeyStatusScreen> {
         _status = _load();
       });
 
-  Future<void> _reprovision() async {
+  /// Re-provisions with the same key type, or moves the vault to [choice].
+  Future<void> _reprovision({VaultKeyChoice? choice}) async {
     final controller = AppScope.read(context);
     final messenger = ScaffoldMessenger.of(context);
     final ok = await confirmAction(
       context,
-      title: 'Re-provision the vault key?',
-      message: 'deleteKeys(keyAlias: "vault"), then createKeys and a new '
-          'registration. The server re-seals its secrets to the new key. '
-          'Notes and shared items sealed to the old key become unreadable '
-          'forever.',
-      confirmLabel: 'Re-provision',
+      title: choice == VaultKeyChoice.xWing
+          ? 'Move the vault to a post-quantum key?'
+          : 'Re-provision the vault key?',
+      message: choice == VaultKeyChoice.xWing
+          ? 'deleteKeys(keyAlias: "vault"), then createKeys with '
+              'decryptionAlgorithm: xWing and a new registration. The '
+              'server re-seals its secrets to the new key with HPKE, and '
+              'from then on refuses a classical key for this device. '
+              'Nothing sealed to the old key can be carried over: notes and '
+              'shared items that exist only here become unreadable forever, '
+              'so reveal and save what you need first. Anything already '
+              'sent under the old key stays exposed to whoever recorded it; '
+              'rotate those secrets at their source.'
+          : 'deleteKeys(keyAlias: "vault"), then createKeys and a new '
+              'registration. The server re-seals its secrets to the new key. '
+              'Notes and shared items sealed to the old key become unreadable '
+              'forever.',
+      confirmLabel:
+          choice == VaultKeyChoice.xWing ? 'Move to X-Wing' : 'Re-provision',
     );
     if (!ok) return;
-    final outcome = await controller.reprovision();
+    final outcome = await controller.reprovision(choice: choice);
     showSnack(
         messenger,
         switch (outcome) {
@@ -76,6 +93,9 @@ class _KeyStatusScreenState extends State<KeyStatusScreen> {
                     '$syncError',
           KeyCreationFailed(:final code) =>
             'Key creation failed: ${guidanceFor(code).title} (${code.name}).',
+          KeyBindingFailed(:final code) =>
+            'The new key was not confirmed: ${guidanceFor(code).title} '
+                '(${code.name}). Re-provision to try again.',
           RegistrationFailed(:final message) => 'Registration failed: $message',
         });
     if (mounted) _refresh();
@@ -122,6 +142,19 @@ class _KeyStatusScreenState extends State<KeyStatusScreen> {
                     icon: const Icon(Icons.autorenew),
                     label: Text(controller.busy ?? 'Re-provision vault key'),
                   ),
+                  // The migration path for a vault created with a classical
+                  // key: a new key, not a conversion.
+                  if (status.xWingSupported &&
+                      controller.record != null &&
+                      controller.record!.choice != VaultKeyChoice.xWing)
+                    FilledButton.tonalIcon(
+                      key: const ValueKey('keyStatus.moveToXWing'),
+                      onPressed: controller.busy == null
+                          ? () => _reprovision(choice: VaultKeyChoice.xWing)
+                          : null,
+                      icon: const Icon(Icons.shield_outlined),
+                      label: const Text('Move to a post-quantum key'),
+                    ),
                   OutlinedButton.icon(
                     onPressed: _refresh,
                     icon: const Icon(Icons.refresh),
@@ -233,10 +266,17 @@ class _KeyStatusScreenState extends State<KeyStatusScreen> {
             ),
           ],
           if (info.isHybridMode == true)
-            const Caption('Hybrid mode: the hardware EC key signs; the '
-                'separate software EC key (wrapped by a biometric-bound '
-                'keystore AES key) decrypts. Only the signing key could be '
-                'covered by key attestation.'),
+            Caption(info.decryptionAlgorithm == DecryptionAlgorithm.xWing
+                ? 'A second key: the hardware key signs; the X-Wing key '
+                    '(a software key whose seed secure hardware releases '
+                    'only after authentication) decrypts, and nothing else '
+                    'does. Only the signing key could be covered by key '
+                    'attestation, which is why it signs for the X-Wing key '
+                    'at registration.'
+                : 'Hybrid mode: the hardware EC key signs; the separate '
+                    'software EC key (wrapped by a biometric-bound keystore '
+                    'AES key) decrypts. Only the signing key could be '
+                    'covered by key attestation.'),
         ],
       ),
     );

@@ -185,14 +185,18 @@ class BiometricSignature {
   /// every one is checked. Like [supportedKeyTypes], this is about the
   /// algorithms only, not about biometric enrollment or the screen lock.
   ///
-  /// To get a key that decrypts, list the algorithms you accept in
-  /// [CreateKeysConfig.decryptionAlgorithms]:
+  /// [DecryptionAlgorithm.xWing] keys protect what is sent to the device
+  /// against a future quantum computer, but not every device can create
+  /// one. You can ask first, or list both and let [createKeys] pick:
   ///
   /// ```dart
   /// final result = await biometricSignature.createKeys(
   ///   config: CreateKeysConfig(
-  ///     keyTypes: [KeyType.ecdsaP256, KeyType.rsa2048],
-  ///     decryptionAlgorithms: [DecryptionAlgorithm.classical],
+  ///     keyTypes: [KeyType.ecdsaP256],
+  ///     decryptionAlgorithms: [
+  ///       DecryptionAlgorithm.xWing,
+  ///       DecryptionAlgorithm.classical,
+  ///     ],
   ///   ),
   /// );
   /// ```
@@ -200,9 +204,10 @@ class BiometricSignature {
   /// Send [KeyCreationResult.decryptionAlgorithm] to your server with the
   /// public key, so it knows how to encrypt.
   ///
-  /// - **Android**: [DecryptionAlgorithm.classical] always.
-  /// - **iOS/macOS**: [DecryptionAlgorithm.classical], where there is a
-  ///   Secure Enclave.
+  /// - **Android**: [DecryptionAlgorithm.classical] always;
+  ///   [DecryptionAlgorithm.xWing] unless the app's build left out the
+  ///   plugin's native library.
+  /// - **iOS/macOS**: both need a Secure Enclave.
   /// - **Windows**: none. Windows Hello keys can't decrypt.
   Future<Set<DecryptionAlgorithm>> supportedDecryptionAlgorithms([
     Set<DecryptionAlgorithm>? algorithmsToCheck,

@@ -211,8 +211,11 @@ class SyntheticAttestation {
       EcPublicKeyInfo(curve: EcCurve.p384) => (3, 5),
       EcPublicKeyInfo() => (3, 4),
       MlDsaPublicKeyInfo() => (4, 0),
-      UnsupportedPublicKey() => throw ArgumentError.value(
-          key.description, 'attestedSpki', 'cannot be attested'),
+      // An X-Wing key is a software key the keystore never sees.
+      XWingPublicKeyInfo() ||
+      UnsupportedPublicKey() =>
+        throw ArgumentError.value(
+            key.description, 'attestedSpki', 'cannot be attested'),
     };
     return [
       authorizationEntry(

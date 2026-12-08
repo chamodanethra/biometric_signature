@@ -251,8 +251,8 @@ enum class KeyType {
   // - **iOS/macOS**: iOS 26+ / macOS 26+, in the Secure Enclave.
   // - **Windows**: not supported.
   //
-  // ML-DSA keys only sign: `createKeys` passes over them when a key that
-  // decrypts is asked for.
+  // ML-DSA keys only sign. An alias with one decrypts only through an
+  // X-Wing key beside it ([DecryptionAlgorithm.xWing]).
   kMlDsa65 = 4,
   // ML-DSA-87 (FIPS 204), the higher-security parameter set. Same platform
   // support and limits as [mlDsa65].
@@ -303,7 +303,39 @@ enum class AttestationMode {
 enum class DecryptionAlgorithm {
   // The signing key's own algorithm: RSA-OAEP for RSA keys and ECIES for
   // P-256 keys. P-384 and ML-DSA keys can't decrypt this way.
-  kClassical = 0
+  //
+  // Both rest on problems a large quantum computer would solve, so a
+  // ciphertext recorded today could be decrypted once one exists.
+  kClassical = 0,
+  // X-Wing: ML-KEM-768 (FIPS 203) and X25519 combined, used through HPKE
+  // (RFC 9180). A ciphertext stays confidential as long as either of the two
+  // holds, so data sent today is also protected against a future quantum
+  // computer.
+  //
+  // The decryption key is a second key next to the signing key, whatever
+  // its [KeyType] is: [KeyInfo.isHybridMode] is true,
+  // [KeyInfo.decryptionAlgorithm] is [xWing], and
+  // [KeyInfo.decryptingPublicKey] is the key senders encrypt to. The signing
+  // key of such an alias doesn't decrypt.
+  //
+  // Senders use HPKE in base mode with the X-Wing KEM (`0x647a`),
+  // HKDF-SHA256 (`0x0001`) and AES-256-GCM (`0x0002`), and send the
+  // encapsulated key (1120 bytes) followed by the ciphertext. See
+  // [DecryptConfig.info] for HPKE's `info` value.
+  //
+  // No secure hardware holds X-Wing keys yet, so this is always a
+  // **software** key. Its 32-byte seed is stored encrypted under a
+  // hardware-held key that needs the same user authentication as the signing
+  // key to release it (an AES-256 keystore key on Android, a keychain item
+  // protected by the Secure Enclave on iOS/macOS), so it is protected at
+  // rest, but not while the app is decrypting with it.
+  // [KeyInfo.securityLevel] keeps describing the signing key.
+  //
+  // - **Android**: runs on a small native library the plugin builds.
+  // - **iOS/macOS**: needs a Secure Enclave. Uses CryptoKit on iOS 26+ /
+  //   macOS 26+ and an implementation bundled with the plugin before that.
+  // - **Windows**: not supported.
+  kXWing = 1
 };
 
 // Output format for public keys.
@@ -678,18 +710,25 @@ class KeyInfo {
   void set_public_key(std::string_view value_arg);
 
   // Decryption key public key for hybrid mode, formatted like [publicKey]:
-  // the P-256 ECIES key of Android's hybrid mode.
+  // the P-256 ECIES key of Android's hybrid mode, or an X-Wing key.
+  // [decryptionAlgorithm] says which.
+  //
+  // For an X-Wing key this is a SubjectPublicKeyInfo with the algorithm OID
+  // 1.3.6.1.4.1.62253.25722 and no parameters. The raw 1216-byte key that
+  // HPKE libraries take is its last 1216 bytes.
   const std::string* decrypting_public_key() const;
   void set_decrypting_public_key(const std::string_view* value_arg);
   void set_decrypting_public_key(std::string_view value_arg);
 
   // What the alias decrypts with, or null if it can't decrypt.
   //
-  // [DecryptionAlgorithm.classical] is RSA-OAEP to [publicKey] for an RSA
-  // key. For a P-256 key it is ECIES, to [decryptingPublicKey] on Android
-  // (hybrid mode) and to [publicKey] on iOS and macOS.
+  // - [DecryptionAlgorithm.xWing]: HPKE to the X-Wing key in
+  //   [decryptingPublicKey].
+  // - [DecryptionAlgorithm.classical]: RSA-OAEP to [publicKey] for an RSA
+  //   key. For a P-256 key, ECIES to [decryptingPublicKey] on Android
+  //   (hybrid mode) and to [publicKey] on iOS and macOS.
   //
-  // On iOS and macOS every RSA and P-256 key reports
+  // On iOS and macOS every RSA and P-256 key without an X-Wing key reports
   // [DecryptionAlgorithm.classical], because those keys can always decrypt.
   // On Android a key reports it only if it was created to decrypt. Always
   // null on Windows.
@@ -710,9 +749,11 @@ class KeyInfo {
 
   // Where the signing key is stored and used. See [KeySecurityLevel].
   //
-  // In Android hybrid mode this describes the signing key only; the
-  // decryption key is a software key wrapped by a keystore AES key. Null on
-  // Windows, and on Android if the key's metadata can't be read.
+  // In hybrid mode this describes the signing key only. The decryption key
+  // (the ECIES key of Android's hybrid mode, or an X-Wing key on any
+  // platform) is a software key whose private part is stored encrypted
+  // under a hardware-held key. Null on Windows, and on Android if the key's
+  // metadata can't be read.
   const KeySecurityLevel* security_level() const;
   void set_security_level(const KeySecurityLevel* value_arg);
   void set_security_level(const KeySecurityLevel& value_arg);
@@ -860,13 +901,19 @@ class CreateKeysConfig {
   // With a non-empty list, `createKeys` only creates a key that decrypts
   // with one of the entries. It goes through [keyTypes] in order, and for
   // each type the device supports it takes the first entry here that works
-  // with that type. [DecryptionAlgorithm.classical] works with
-  // [KeyType.rsa2048], [KeyType.rsa3072] and [KeyType.ecdsaP256]; the other
-  // types only sign, so they are passed over.
+  // with that type:
+  // - [DecryptionAlgorithm.xWing] works beside every key type, where the
+  //   device supports it. The X-Wing key is a second key; the signing key
+  //   then doesn't decrypt, on iOS and macOS either.
+  // - [DecryptionAlgorithm.classical] works with [KeyType.rsa2048],
+  //   [KeyType.rsa3072] and [KeyType.ecdsaP256] only.
   //
   // So `keyTypes: [mlDsa65, ecdsaP256]` with
-  // `decryptionAlgorithms: [classical]` creates a P-256 key that decrypts
-  // with ECIES, also on a device that has ML-DSA.
+  // `decryptionAlgorithms: [xWing, classical]` gives ML-DSA-65 with X-Wing
+  // where both exist, P-256 with X-Wing where only ML-DSA is missing, and
+  // P-256 with ECIES where X-Wing is missing. The key type decides first:
+  // a device with ML-DSA but without X-Wing skips ML-DSA-65, which couldn't
+  // decrypt, and creates P-256 with ECIES.
   // [KeyCreationResult.decryptionAlgorithm] says what was chosen.
   //
   // If no combination works, `createKeys` fails with
@@ -875,7 +922,8 @@ class CreateKeysConfig {
   // keys only sign.
   //
   // On iOS and macOS, RSA and P-256 keys can decrypt whether asked to or
-  // not. On Android a key only decrypts when asked to here.
+  // not, unless an X-Wing key was created. On Android a key only decrypts
+  // when asked to here.
   const flutter::EncodableList* decryption_algorithms() const;
   void set_decryption_algorithms(const flutter::EncodableList* value_arg);
   void set_decryption_algorithms(const flutter::EncodableList& value_arg);
@@ -962,9 +1010,9 @@ class CreateKeysConfig {
   //
   // If StrongBox key generation fails, the plugin retries once in the TEE;
   // the chain's `attestationSecurityLevel` tells your server which one
-  // produced the key. In Android's hybrid mode (a P-256 key that decrypts)
-  // only the keystore *signing* key is attested; the software decryption key
-  // cannot be.
+  // produced the key. With a separate decryption key (Android's hybrid
+  // mode for a P-256 key that decrypts, or an X-Wing key) only the keystore
+  // *signing* key is attested; the software decryption key cannot be.
   //
   // **iOS/macOS/Windows**: setting this field to a valid challenge makes
   // `createKeys` return [BiometricError.notSupported] without touching
@@ -1070,7 +1118,8 @@ class DecryptConfig {
     const std::string* prompt_subtitle,
     const std::string* prompt_description,
     const std::string* cancel_button_text,
-    const bool* allow_device_credentials);
+    const bool* allow_device_credentials,
+    const std::vector<uint8_t>* info);
 
   // [Android] Subtitle text for the biometric prompt.
   const std::string* prompt_subtitle() const;
@@ -1093,6 +1142,20 @@ class DecryptConfig {
   void set_allow_device_credentials(const bool* value_arg);
   void set_allow_device_credentials(bool value_arg);
 
+  // [Android/iOS/macOS] The HPKE `info` value the sender sealed the payload
+  // with, for a key created with [DecryptionAlgorithm.xWing]. Null and empty
+  // both mean no `info`, which is what HPKE libraries default to.
+  //
+  // `info` ties a ciphertext to its purpose: a payload sealed with one value
+  // only opens with the same value. At most 65535 bytes.
+  //
+  // A key that decrypts with RSA-OAEP or ECIES has nothing to bind it to, so
+  // a non-empty value with such a key returns [BiometricError.invalidInput]
+  // before any prompt.
+  const std::vector<uint8_t>* info() const;
+  void set_info(const std::vector<uint8_t>* value_arg);
+  void set_info(const std::vector<uint8_t>& value_arg);
+
  private:
   static DecryptConfig FromEncodableList(const flutter::EncodableList& list);
   flutter::EncodableList ToEncodableList() const;
@@ -1102,6 +1165,7 @@ class DecryptConfig {
   std::optional<std::string> prompt_description_;
   std::optional<std::string> cancel_button_text_;
   std::optional<bool> allow_device_credentials_;
+  std::optional<std::vector<uint8_t>> info_;
 };
 
 
@@ -1353,8 +1417,9 @@ class BiometricSignatureApi {
   // only: it does not look at biometric enrollment or the screen lock.
   //
   // - **Android**: [DecryptionAlgorithm.classical] always.
-  // - **iOS/macOS**: [DecryptionAlgorithm.classical], where there is a
-  //   Secure Enclave.
+  //   [DecryptionAlgorithm.xWing] when the plugin's native library is in the
+  //   app (it is unless the build opted out of it) and passes its self-test.
+  // - **iOS/macOS**: both need a Secure Enclave.
   // - **Windows**: none. Windows Hello keys can't decrypt.
   virtual void SupportedDecryptionAlgorithms(
     const flutter::EncodableList* algorithms_to_check,

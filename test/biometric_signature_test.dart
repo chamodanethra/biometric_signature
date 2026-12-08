@@ -444,17 +444,17 @@ void main() {
       );
       expect(
         await biometricSignature
-            .supportedDecryptionAlgorithms({DecryptionAlgorithm.classical}),
-        {DecryptionAlgorithm.classical},
+            .supportedDecryptionAlgorithms({DecryptionAlgorithm.xWing}),
+        isEmpty,
       );
 
-      // A platform whose keys can't decrypt, as on Windows.
-      fakePlatform.decryptionAlgorithms = {};
-      expect(await biometricSignature.supportedDecryptionAlgorithms(), isEmpty);
+      fakePlatform.decryptionAlgorithms = {
+        DecryptionAlgorithm.classical,
+        DecryptionAlgorithm.xWing,
+      };
       expect(
-        await biometricSignature
-            .supportedDecryptionAlgorithms({DecryptionAlgorithm.classical}),
-        isEmpty,
+        await biometricSignature.supportedDecryptionAlgorithms(),
+        {DecryptionAlgorithm.classical, DecryptionAlgorithm.xWing},
       );
     });
   });
@@ -1436,7 +1436,10 @@ void main() {
 
     test('DecryptionAlgorithm keeps its wire indices', () {
       // Pigeon sends an enum as its index: values may only be appended.
-      expect(DecryptionAlgorithm.values, [DecryptionAlgorithm.classical]);
+      expect(DecryptionAlgorithm.values, [
+        DecryptionAlgorithm.classical,
+        DecryptionAlgorithm.xWing,
+      ]);
     });
 
     test('createKeys sends decryptionAlgorithms in order', () async {
@@ -1449,20 +1452,23 @@ void main() {
         return codec.encodeMessage(<Object?>[
           KeyCreationResult(
             code: BiometricError.success,
-            keyType: KeyType.ecdsaP256,
+            keyType: KeyType.mlDsa65,
             isHybridMode: true,
-            decryptionAlgorithm: DecryptionAlgorithm.classical,
+            decryptionAlgorithm: DecryptionAlgorithm.xWing,
             decryptingPublicKey: 'spki',
           ),
         ]);
       });
 
-      const preference = [DecryptionAlgorithm.classical];
+      const preference = [
+        DecryptionAlgorithm.xWing,
+        DecryptionAlgorithm.classical,
+      ];
       KeyCreationResult? last;
       for (final algorithms in [preference, <DecryptionAlgorithm>[], null]) {
         last = await BiometricSignature().createKeys(
           config: CreateKeysConfig(
-            keyTypes: [KeyType.ecdsaP256],
+            keyTypes: [KeyType.mlDsa65],
             decryptionAlgorithms: algorithms,
           ),
         );
@@ -1470,8 +1476,8 @@ void main() {
 
       expect(sent, [preference, <DecryptionAlgorithm>[], null]);
       expect(last?.isHybridMode, isTrue);
-      expect(last?.keyType, KeyType.ecdsaP256);
-      expect(last?.decryptionAlgorithm, DecryptionAlgorithm.classical);
+      expect(last?.keyType, KeyType.mlDsa65);
+      expect(last?.decryptionAlgorithm, DecryptionAlgorithm.xWing);
       expect(last?.decryptingPublicKey, 'spki');
     });
 
@@ -1484,7 +1490,7 @@ void main() {
         final args = codec.decodeMessage(message)! as List<Object?>;
         sent.add(args.single);
         return codec.encodeMessage(<Object?>[
-          <DecryptionAlgorithm>[DecryptionAlgorithm.classical],
+          <DecryptionAlgorithm>[DecryptionAlgorithm.xWing],
         ]);
       });
 
@@ -1497,8 +1503,40 @@ void main() {
         null,
         [DecryptionAlgorithm.classical],
       ]);
-      expect(all, {DecryptionAlgorithm.classical});
-      expect(one, {DecryptionAlgorithm.classical});
+      expect(all, {DecryptionAlgorithm.xWing});
+      expect(one, {DecryptionAlgorithm.xWing});
+    });
+
+    test('decrypt and decryptBytes send the HPKE info', () async {
+      final info = Uint8List.fromList('vault/v1'.codeUnits);
+      final sentInfo = <Uint8List?>[];
+      for (final method in ['decrypt', 'decryptBytes']) {
+        messenger().setMockMessageHandler('$channelPrefix.$method', (
+          ByteData? message,
+        ) async {
+          final args = codec.decodeMessage(message)! as List<Object?>;
+          sentInfo.add(args.whereType<DecryptConfig>().single.info);
+          return codec.encodeMessage(<Object?>[
+            DecryptResult(code: BiometricError.success),
+          ]);
+        });
+      }
+
+      await BiometricSignature().decrypt(
+        payload: 'AA==',
+        payloadFormat: PayloadFormat.base64,
+        config: DecryptConfig(info: info),
+      );
+      await BiometricSignature().decryptBytes(
+        payload: Uint8List.fromList([0]),
+        config: DecryptConfig(info: info),
+      );
+      await BiometricSignature().decryptBytes(
+        payload: Uint8List.fromList([0]),
+        config: DecryptConfig(cancelButtonText: 'No'),
+      );
+
+      expect(sentInfo, [info, info, null]);
     });
 
     test('decrypt still decodes a text result', () async {

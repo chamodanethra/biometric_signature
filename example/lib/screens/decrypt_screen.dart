@@ -10,7 +10,8 @@ import '../widgets/alias_picker.dart';
 import '../widgets/form_widgets.dart';
 import '../widgets/result_card.dart';
 
-/// `decrypt`, with the encryption scheme derived from the actual key.
+/// `decrypt` and `decryptBytes`, with the encryption scheme derived from the
+/// actual key.
 class DecryptScreen extends StatelessWidget {
   /// Creates the screen.
   const DecryptScreen({super.key});
@@ -31,7 +32,8 @@ class DecryptScreen extends StatelessWidget {
               'only the device can decrypt, after authentication. The '
               'encryption scheme depends on the platform and on how the key '
               'was created, so the Explorer derives it from the key itself '
-              'instead of offering a toggle. decrypt() returns UTF-8 text.',
+              'instead of offering a toggle. decrypt() returns UTF-8 text; '
+              'decryptBytes() returns the plaintext bytes themselves.',
             ),
             if (!caps.supportsDecrypt)
               CapabilityBanner(
@@ -62,7 +64,7 @@ class DecryptScreen extends StatelessWidget {
                 alignment: Alignment.centerRight,
                 child: RunButton(
                   key: const ValueKey('decrypt.run'),
-                  label: 'decrypt',
+                  label: c.method.name,
                   icon: Icons.lock_open,
                   busy: decryptBusy,
                   onPressed: c.canDecrypt ? c.decrypt : null,
@@ -196,6 +198,14 @@ class _CiphertextCard extends StatelessWidget {
                 kind: StatusKind.warning,
               ),
             ],
+            if (c.schemeIsHpke) ...[
+              const SizedBox(height: 8),
+              const NoteList([
+                'Sealed with HPKE to the X-Wing key, bound to config.info '
+                    'below as it is when you tap "Encrypt locally". '
+                    'Decrypting with another info returns invalidInput.',
+              ]),
+            ],
             if (ct != null) ...[
               const SizedBox(height: 12),
               MonoBlock(
@@ -232,10 +242,28 @@ class _DecryptOptions extends StatelessWidget {
     final c = controller;
     final busy = c.isBusy(DecryptController.decryptOp);
     return SectionCard(
-      title: 'decrypt() arguments',
+      title: '${c.method.name}() arguments',
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
+          EnumChoice<DecryptMethod>(
+            key: const ValueKey('decrypt.method'),
+            name: 'method',
+            platforms: mobileAndMac,
+            values: DecryptMethod.values,
+            selected: c.method,
+            onChanged: busy ? null : (v) => c.update(() => c.method = v),
+            description: switch (c.method) {
+              DecryptMethod.decrypt =>
+                'decrypt(payload: String, payloadFormat) returns '
+                    'decryptedData, so the plaintext has to be UTF-8 text.',
+              DecryptMethod.decryptBytes =>
+                'decryptBytes(payload: Uint8List) returns decryptedBytes: '
+                    'any plaintext, with every key that can decrypt. The '
+                    'Explorer decodes the payload below with payloadFormat '
+                    'and passes the bytes.',
+            },
+          ),
           EnumChoice<PayloadFormat>(
             key: const ValueKey('decrypt.payloadFormat'),
             name: 'payloadFormat',
@@ -261,6 +289,17 @@ class _DecryptOptions extends StatelessWidget {
             const SizedBox(height: 8),
           ],
           ArgTextField(
+            key: const ValueKey('decrypt.info'),
+            name: 'config.info (UTF-8)',
+            platforms: mobileAndMac,
+            controller: c.hpkeInfo,
+            hint: 'e.g. my-app/v1/session-key',
+            helper: 'HPKE info, for X-Wing keys only: ties a payload to its '
+                'purpose. A classical key returns invalidInput for a '
+                'non-empty one.',
+            onChanged: (_) => c.update(() {}),
+          ),
+          ArgTextField(
             name: 'promptMessage',
             platforms: mobileAndMac,
             controller: c.promptMessage,
@@ -280,6 +319,13 @@ class _DecryptOptions extends StatelessWidget {
             platforms: mobileAndMac,
             controller: c.cancelButtonText,
           ),
+          if (c.payloadError != null)
+            CapabilityBanner(
+              key: const ValueKey('decrypt.payloadError'),
+              title: 'Not sent',
+              message: c.payloadError!,
+              kind: StatusKind.warning,
+            ),
           OptionSwitch(
             key: const ValueKey('decrypt.allowDeviceCredentials'),
             name: 'config.allowDeviceCredentials',
@@ -306,23 +352,26 @@ class _DecryptResult extends StatelessWidget {
   Widget build(BuildContext context) {
     final c = controller;
     final r = c.result!;
-    final expected = c.expectedPlaintext;
+    final roundTripOk = c.roundTripOk;
     final record = c.state.recordFor(c.state.selectedAlias);
+    final field = c.sentMethod == DecryptMethod.decryptBytes
+        ? 'decryptedBytes'
+        : 'decryptedData';
     return ResultCard(
       key: const ValueKey('decrypt.result'),
       title: 'DecryptResult',
-      subtitle: 'payloadFormat: ${c.sentFormat?.name}',
+      subtitle: c.sentMethod == DecryptMethod.decryptBytes
+          ? 'decryptBytes'
+          : 'payloadFormat: ${c.sentFormat?.name}',
       result: r,
       children: [
-        if (isSuccessCode(r.code) && expected != null)
+        if (isSuccessCode(r.code) && roundTripOk != null)
           CheckRow(
             key: const ValueKey('decrypt.roundtrip'),
-            kind: r.decryptedData == expected
-                ? StatusKind.success
-                : StatusKind.danger,
-            title: r.decryptedData == expected
-                ? 'Round trip OK: decryptedData equals the plaintext'
-                : 'decryptedData differs from the plaintext',
+            kind: roundTripOk ? StatusKind.success : StatusKind.danger,
+            title: roundTripOk
+                ? 'Round trip OK: $field equals the plaintext'
+                : '$field differs from the plaintext',
           ),
         if (r.authenticationType != null)
           AuthTypeNote(

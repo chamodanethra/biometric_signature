@@ -8,6 +8,7 @@ import androidx.test.platform.app.InstrumentationRegistry
 import com.visionflutter.biometric_signature.BiometricError
 import com.visionflutter.biometric_signature.BiometricSignaturePlugin
 import com.visionflutter.biometric_signature.CreateKeysConfig
+import com.visionflutter.biometric_signature.DecryptConfig
 import com.visionflutter.biometric_signature.DecryptResult
 import com.visionflutter.biometric_signature.DecryptionAlgorithm
 import com.visionflutter.biometric_signature.KeyCreationResult
@@ -28,10 +29,16 @@ import java.util.concurrent.atomic.AtomicReference
 import javax.crypto.Cipher
 import javax.crypto.spec.OAEPParameterSpec
 import javax.crypto.spec.PSource
+import org.bouncycastle.crypto.hpke.HPKE
+import org.bouncycastle.crypto.util.PublicKeyFactory
+import org.bouncycastle.pqc.crypto.xwing.XWingPublicKeyParameters
 import org.junit.After
+import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import org.junit.Assume.assumeTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 
@@ -123,6 +130,67 @@ class BackgroundSigningTest {
         }
         assertEquals(decrypted.error, BiometricError.SUCCESS, decrypted.code)
         assertEquals(plaintext, decrypted.decryptedData)
+    }
+
+    /**
+     * A sender that shares no code with the plugin, Bouncy Castle's HPKE,
+     * seals to the X-Wing key as a server would: from the SubjectPublicKeyInfo
+     * `createKeys` reported and nothing else. The plugin's native library
+     * opens it, on an engine with no activity.
+     */
+    @Test
+    fun opensWhatBouncyCastleSealsToAnXWingKeyFromAnEngineWithNoActivity() {
+        val probe = newEngine()
+        val supported = await<List<DecryptionAlgorithm>> { done ->
+            plugin(probe).supportedDecryptionAlgorithms(null) { done(it.getOrThrow()) }
+        }.contains(DecryptionAlgorithm.X_WING)
+        assumeTrue("X-Wing decryption keys are not supported on this device", supported)
+
+        val created = createKeyOnScreen(
+            CreateKeysConfig(
+                keyTypes = listOf(KeyType.ECDSA_P256),
+                requireAuthentication = false,
+                decryptionAlgorithms = listOf(DecryptionAlgorithm.X_WING),
+            )
+        )
+        assertEquals(DecryptionAlgorithm.X_WING, created.decryptionAlgorithm)
+        assertEquals(true, created.isHybridMode)
+
+        // Bouncy Castle reads the key from the encoding the plugin reports.
+        val recipient = PublicKeyFactory.createKey(
+            Base64.decode(created.decryptingPublicKey!!, Base64.DEFAULT)
+        )
+        assertTrue("Not an X-Wing key to Bouncy Castle: $recipient", recipient is XWingPublicKeyParameters)
+
+        // HPKE base mode with X-Wing, HKDF-SHA256 and AES-256-GCM; the payload
+        // is the encapsulated key followed by the ciphertext.
+        val info = "background/test".toByteArray()
+        val plaintext = byteArrayOf(0x00, 0xff.toByte(), 0x58, 0x2d, 0x57, 0x69, 0x6e, 0x67)
+        val sender = HPKE(HPKE.mode_base, HPKE.kem_X_WING, HPKE.kdf_HKDF_SHA256, HPKE.aead_AES_GCM256)
+            .setupBaseS(recipient, info)
+        val payload = sender.encapsulation + sender.seal(ByteArray(0), plaintext)
+        assertEquals(1120 + plaintext.size + 16, payload.size)
+
+        // A second engine, never attached to an activity, opens it.
+        val background = newEngine()
+        fun open(payload: ByteArray, info: ByteArray?): DecryptResult = await { done ->
+            plugin(background).decryptBytes(payload, ALIAS, DecryptConfig(info = info), null) {
+                done(it.getOrThrow())
+            }
+        }
+        val opened = open(payload, info)
+        assertEquals(opened.error, BiometricError.SUCCESS, opened.code)
+        assertArrayEquals(plaintext, opened.decryptedBytes)
+
+        // Bound to its info, and to every byte of the payload.
+        assertEquals(BiometricError.INVALID_INPUT, open(payload, null).code)
+        assertEquals(BiometricError.INVALID_INPUT, open(payload, "background/other".toByteArray()).code)
+        for (index in listOf(0, 1100, 1120, payload.size - 1)) {
+            val modified = payload.clone().also { it[index] = (it[index].toInt() xor 1).toByte() }
+            val refused = open(modified, info)
+            assertEquals("byte $index", BiometricError.INVALID_INPUT, refused.code)
+            assertNull(refused.decryptedBytes)
+        }
     }
 
     /**

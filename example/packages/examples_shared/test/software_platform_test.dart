@@ -267,6 +267,28 @@ void main() {
       }
     });
 
+    test('the key type decides before the decryption algorithm', () async {
+      const both = [DecryptionAlgorithm.classical, DecryptionAlgorithm.xWing];
+      const types = [KeyType.mlDsa65, KeyType.ecdsaP256];
+      Future<KeyCreationResult> create(bool xWing) {
+        install(DevicePlatform.android).xWingSupported = xWing;
+        return api.createKeys(
+          config: CreateKeysConfig(keyTypes: types, decryptionAlgorithms: both),
+        );
+      }
+
+      // ML-DSA-65 comes first and can decrypt with X-Wing, so that is what
+      // is created, although classical decryption was preferred.
+      final preferred = await create(true);
+      expect(preferred.keyType, KeyType.mlDsa65);
+      expect(preferred.decryptionAlgorithm, DecryptionAlgorithm.xWing);
+      // Without X-Wing an ML-DSA key couldn't decrypt at all.
+      final fallback = await create(false);
+      expect(fallback.keyType, KeyType.ecdsaP256);
+      expect(fallback.decryptionAlgorithm, DecryptionAlgorithm.classical);
+      expect(fallback.isHybridMode, isTrue);
+    });
+
     test('what a key decrypts with is reported per platform', () async {
       Future<DecryptionAlgorithm?> reportedFor(
           DevicePlatform platform, KeyType type,
@@ -480,6 +502,231 @@ void main() {
                   payload: 'AA==', payloadFormat: PayloadFormat.base64))
               .code,
           BiometricError.unknown);
+    });
+  });
+
+  group('X-Wing decryption keys', () {
+    final info = Uint8List.fromList(utf8.encode('examples/test'));
+
+    HpkeXWingScheme schemeOf(
+      DevicePlatform platform, {
+      required String? keyType,
+      required String? publicKey,
+      required String? decryptingPublicKey,
+      required String? decryptionAlgorithm,
+      required bool? isHybridMode,
+    }) =>
+        EncryptionTarget.resolve(
+          platform: platform,
+          keyType: keyType,
+          publicKey: publicKey,
+          decryptingPublicKey: decryptingPublicKey,
+          decryptionAlgorithm: decryptionAlgorithm,
+          isHybridMode: isHybridMode,
+          hpkeInfo: info,
+        ) as HpkeXWingScheme;
+
+    HpkeXWingScheme schemeFor(DevicePlatform platform, KeyCreationResult key) =>
+        schemeOf(
+          platform,
+          keyType: key.keyType?.name,
+          publicKey: key.publicKey,
+          decryptingPublicKey: key.decryptingPublicKey,
+          decryptionAlgorithm: key.decryptionAlgorithm?.name,
+          isHybridMode: key.isHybridMode,
+        );
+
+    for (final platform in [
+      DevicePlatform.android,
+      DevicePlatform.ios,
+      DevicePlatform.macos,
+    ]) {
+      test('${platform.label}: a second key beside every signature type',
+          () async {
+        install(platform);
+        expect(await api.supportedDecryptionAlgorithms(),
+            {DecryptionAlgorithm.classical, DecryptionAlgorithm.xWing});
+        for (final type in KeyType.values) {
+          if (!creates(platform, type)) continue;
+          final created = await api.createKeys(
+            keyAlias: 'pq',
+            config: CreateKeysConfig(
+              keyTypes: [type],
+              // X-Wing first, so it is what every type gets, including
+              // the ones that could have decrypted classically.
+              decryptionAlgorithms: [
+                DecryptionAlgorithm.xWing,
+                DecryptionAlgorithm.classical,
+              ],
+            ),
+          );
+          expect(created.code, BiometricError.success, reason: created.error);
+          // The signing key is reported as it always is.
+          expect(created.keyType, type);
+          expect(created.isHybridMode, isTrue);
+          expect(created.decryptionAlgorithm, DecryptionAlgorithm.xWing);
+          expect(ParsedPublicKey.parse(created.decryptingPublicKey!),
+              isA<XWingPublicKeyInfo>());
+
+          final keyInfo = await api.getKeyInfo(keyAlias: 'pq');
+          expect(keyInfo.isHybridMode, isTrue);
+          expect(keyInfo.decryptionAlgorithm, DecryptionAlgorithm.xWing);
+          expect(keyInfo.decryptingPublicKey, created.decryptingPublicKey);
+          expect(
+              schemeOf(
+                platform,
+                keyType: keyInfo.keyType?.name,
+                publicKey: keyInfo.publicKey,
+                decryptingPublicKey: keyInfo.decryptingPublicKey,
+                decryptionAlgorithm: keyInfo.decryptionAlgorithm?.name,
+                isHybridMode: keyInfo.isHybridMode,
+              ).toJson(),
+              schemeFor(platform, created).toJson());
+
+          final scheme = schemeFor(platform, created);
+          final config = DecryptConfig(info: info);
+          final binary = Uint8List.fromList([0x00, 0xff, 0xfe, 0x80, 0x01]);
+          final asBytes = await api.decryptBytes(
+              payload: scheme.encryptBytes(binary),
+              keyAlias: 'pq',
+              config: config);
+          expect(asBytes.code, BiometricError.success, reason: asBytes.error);
+          expect(asBytes.decryptedBytes, binary);
+          final asText = await api.decrypt(
+              payload: scheme.encryptToBase64('secret ✓'),
+              payloadFormat: PayloadFormat.base64,
+              keyAlias: 'pq',
+              config: config);
+          expect(asText.decryptedData, 'secret ✓', reason: asText.error);
+          // The signing key still signs.
+          final signed =
+              await api.createSignature(payload: 'p', keyAlias: 'pq');
+          expect(signed.code, BiometricError.success, reason: signed.error);
+        }
+      });
+    }
+
+    test('what is not a payload for the key is invalid input', () async {
+      install(DevicePlatform.android);
+      final created = await api.createKeys(
+        keyAlias: 'pq',
+        config: CreateKeysConfig(
+          keyTypes: [KeyType.rsa2048],
+          decryptionAlgorithms: [DecryptionAlgorithm.xWing],
+        ),
+      );
+      final scheme = schemeFor(DevicePlatform.android, created);
+      final config = DecryptConfig(info: info);
+      final payload = scheme.encryptBytes(Uint8List.fromList([1, 2, 3]));
+      Future<BiometricError?> code(Uint8List payload,
+              {DecryptConfig? config}) async =>
+          (await api.decryptBytes(
+                  payload: payload, keyAlias: 'pq', config: config))
+              .code;
+
+      expect(await code(payload, config: config), BiometricError.success);
+      // Another info, or none.
+      expect(await code(payload), BiometricError.invalidInput);
+      expect(
+          await code(payload,
+              config: DecryptConfig(info: Uint8List.fromList([1]))),
+          BiometricError.invalidInput);
+      // Too short, and modified in each part.
+      expect(
+          await code(Uint8List.sublistView(payload, 0, 1135), config: config),
+          BiometricError.invalidInput);
+      for (final index in [0, 1100, 1120, payload.length - 1]) {
+        final modified = Uint8List.fromList(payload)..[index] ^= 1;
+        expect(
+            await code(modified, config: config), BiometricError.invalidInput,
+            reason: 'byte $index');
+      }
+      // Bytes that aren't text can't come back from decrypt().
+      final binary = scheme.encryptBytes(Uint8List.fromList([0xff, 0xfe]));
+      final asText = await api.decrypt(
+          payload: base64.encode(binary),
+          payloadFormat: PayloadFormat.base64,
+          keyAlias: 'pq',
+          config: config);
+      expect(asText.code, BiometricError.invalidInput);
+      expect(asText.error, contains('decryptBytes'));
+      // The RSA key beside it doesn't decrypt what a sender encrypts to it:
+      // the alias opens X-Wing payloads only.
+      final oaep = EncryptionTarget.resolve(
+        platform: DevicePlatform.android,
+        keyType: created.keyType?.name,
+        publicKey: created.publicKey,
+      ).encrypt('classical');
+      expect(await code(oaep), BiometricError.invalidInput);
+      // An invalidated key is reported as that.
+      fake.invalidate(alias: 'pq');
+      expect(
+          await code(payload, config: config), BiometricError.keyInvalidated);
+    });
+
+    test('a classical key rejects an HPKE info', () async {
+      install(DevicePlatform.ios);
+      final created = await api.createKeys(
+          keyAlias: 'c',
+          config: CreateKeysConfig(keyTypes: [KeyType.ecdsaP256]));
+      final ct = EncryptionTarget.resolve(
+        platform: DevicePlatform.ios,
+        keyType: created.keyType?.name,
+        publicKey: created.publicKey,
+      ).encryptBytes(Uint8List.fromList([1]));
+      final result = await api.decryptBytes(
+          payload: ct, keyAlias: 'c', config: DecryptConfig(info: info));
+      expect(result.code, BiometricError.invalidInput);
+    });
+
+    test('an unsupported device says so and keeps the existing key', () async {
+      install(DevicePlatform.android).xWingSupported = false;
+      expect(await api.supportedDecryptionAlgorithms(),
+          {DecryptionAlgorithm.classical});
+      expect(
+          await api.supportedDecryptionAlgorithms({DecryptionAlgorithm.xWing}),
+          isEmpty);
+      final first = await api.createKeys(
+          keyAlias: 'k',
+          config: CreateKeysConfig(keyTypes: [KeyType.ecdsaP256]));
+      final refused = await api.createKeys(
+        keyAlias: 'k',
+        config: CreateKeysConfig(
+          keyTypes: [KeyType.ecdsaP256],
+          decryptionAlgorithms: [DecryptionAlgorithm.xWing],
+        ),
+      );
+      expect(refused.code, BiometricError.notSupported);
+      expect((await api.getKeyInfo(keyAlias: 'k')).publicKey, first.publicKey);
+
+      // Windows Hello keys only sign.
+      install(DevicePlatform.windows);
+      expect(await api.supportedDecryptionAlgorithms(), isEmpty);
+      final windows = await api.createKeys(
+        config:
+            CreateKeysConfig(decryptionAlgorithms: [DecryptionAlgorithm.xWing]),
+      );
+      expect(windows.code, BiometricError.notSupported);
+    });
+
+    test('replacing or deleting the key removes the X-Wing key', () async {
+      install(DevicePlatform.ios);
+      await api.createKeys(
+        keyAlias: 'k',
+        config: CreateKeysConfig(
+          keyTypes: [KeyType.ecdsaP256],
+          decryptionAlgorithms: [DecryptionAlgorithm.xWing],
+        ),
+      );
+      expect(fake.keyFor('k')!.xWingKey, isNotNull);
+      await api.createKeys(
+          keyAlias: 'k',
+          config: CreateKeysConfig(keyTypes: [KeyType.ecdsaP256]));
+      final replaced = await api.getKeyInfo(keyAlias: 'k');
+      expect(replaced.isHybridMode, isFalse);
+      // Back to what a Secure Enclave P-256 key does by itself.
+      expect(replaced.decryptionAlgorithm, DecryptionAlgorithm.classical);
+      expect(fake.keyFor('k')!.xWingKey, isNull);
     });
   });
 

@@ -4,6 +4,7 @@ import 'package:examples_shared/server.dart';
 import 'package:examples_shared/ui.dart';
 import 'package:flutter/foundation.dart';
 
+import '../models/key_binding.dart';
 import '../models/sealed_item.dart';
 import '../models/vault_key_record.dart';
 import '../services.dart';
@@ -88,6 +89,20 @@ final class KeyCreationFailed extends ProvisionOutcome {
   const KeyCreationFailed(this.code, this.message);
 
   /// Plugin error code; `keyAlreadyExists` means a key is already there.
+  final BiometricError code;
+
+  /// Plugin message.
+  final String? message;
+}
+
+/// The key exists on the device, but its signing key did not sign the
+/// statement binding the X-Wing key to it (the prompt was cancelled or
+/// failed), so nothing was sent to the server.
+final class KeyBindingFailed extends ProvisionOutcome {
+  /// Creates the outcome.
+  const KeyBindingFailed(this.code, this.message);
+
+  /// Plugin error code of the signature.
   final BiometricError code;
 
   /// Plugin message.
@@ -296,7 +311,10 @@ class VaultController extends ChangeNotifier {
       final material = VaultKeyManager.materialFromInfo(health.info);
       return await _register(
         material,
-        choice: VaultKeyChoice.fromKeyType(material.keyType),
+        choice: VaultKeyChoice.fromKey(
+          keyType: material.keyType,
+          decryptionAlgorithm: material.decryptionAlgorithm,
+        ),
         useDeviceCredentials: useDeviceCredentials,
       );
     } finally {
@@ -319,14 +337,20 @@ class VaultController extends ChangeNotifier {
   /// After invalidation (or loss): deletes the old key, creates a new one
   /// with the same settings, registers it and lets the server re-seal its
   /// secrets. Device notes sealed to the old key stay lost.
-  Future<ProvisionOutcome> reprovision() async {
+  ///
+  /// With another [choice] this is also how a vault moves to a different
+  /// key type, for example from a classical key to X-Wing. There is no way
+  /// to carry items over: nothing but the old key can open them, and
+  /// opening each one to seal it again would put every secret through app
+  /// memory. The server's copies are simply sealed again for the new key.
+  Future<ProvisionOutcome> reprovision({VaultKeyChoice? choice}) async {
     final record = repo.keyRecord;
     _setBusy('Deleting the old vault key…');
     await keys.delete();
     _existingKeyOnDevice = false;
     if (record != null) _keyState = VaultKeyState.missing;
     final outcome = await provision(
-      choice: record?.choice ?? VaultKeyChoice.ec,
+      choice: choice ?? record?.choice ?? VaultKeyChoice.ec,
       useDeviceCredentials: record?.useDeviceCredentials ?? false,
     );
     // If creation or registration failed, report what is on the device
@@ -340,8 +364,33 @@ class VaultController extends ChangeNotifier {
     required VaultKeyChoice choice,
     required bool useDeviceCredentials,
   }) async {
-    _setBusy('Registering with the provisioning server…');
     final scheme = keys.resolveScheme(material);
+    // An X-Wing key is a second key the server has no other reason to
+    // believe belongs to this device: the signing key vouches for it.
+    String? keyBindingSignature;
+    if (scheme is HpkeXWingScheme) {
+      _setBusy('Binding the X-Wing key to the signing key…');
+      final statement = vaultKeyBindingStatementFor(
+        deviceId: repo.deviceId,
+        publicKey: material.publicKey,
+        decryptingPublicKey: material.decryptingPublicKey,
+      );
+      if (statement == null) {
+        return const KeyBindingFailed(BiometricError.unknown,
+            'getKeyInfo returned no usable public keys to bind.');
+      }
+      final signed = await keys.signKeyBinding(
+        statement,
+        allowDeviceCredentials: useDeviceCredentials,
+      );
+      final signature = signed.signature;
+      if (signed.code != BiometricError.success || signature == null) {
+        return KeyBindingFailed(
+            signed.code ?? BiometricError.unknown, signed.error);
+      }
+      keyBindingSignature = signature;
+    }
+    _setBusy('Registering with the provisioning server…');
     final RegisterResponse response;
     try {
       response = await services.client.register(
@@ -349,6 +398,7 @@ class VaultController extends ChangeNotifier {
         platform: platform,
         choice: choice,
         key: material,
+        keyBindingSignature: keyBindingSignature,
       );
     } on TransportException catch (e) {
       return RegistrationFailed(e.message, rejected: false);

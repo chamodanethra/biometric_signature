@@ -28,6 +28,7 @@ class BiometricSignaturePlugin : FlutterPlugin, BiometricSignatureApi, ActivityA
     private lateinit var keyManager: KeyManager
     private lateinit var cryptoOperations: CryptoOperations
     private lateinit var biometricPromptHelper: BiometricPromptHelper
+    private lateinit var xWingKeyStore: XWingKeyStore
 
     override fun onAttachedToEngine(binding: FlutterPlugin.FlutterPluginBinding) {
         appContext = binding.applicationContext
@@ -36,6 +37,7 @@ class BiometricSignaturePlugin : FlutterPlugin, BiometricSignatureApi, ActivityA
         keyManager = KeyManager(appContext, fileIOHelper)
         cryptoOperations = CryptoOperations(fileIOHelper)
         biometricPromptHelper = BiometricPromptHelper(appContext)
+        xWingKeyStore = XWingKeyStore(fileIOHelper)
 
         BiometricSignatureApi.setUp(binding.binaryMessenger, this)
     }
@@ -198,11 +200,13 @@ class BiometricSignaturePlugin : FlutterPlugin, BiometricSignatureApi, ActivityA
                     )
                     return@launch
                 }
+                val xWingSupported by lazy { XWingNative.isAvailable }
                 val selection = withContext(Dispatchers.IO) {
                     selectKey(
                         keyTypes,
                         decryptionAlgorithms,
                         isKeyTypeSupported = keyManager::isKeyTypeSupported,
+                        isXWingSupported = { xWingSupported },
                         decryptsClassically = { keyAlgorithmSpecFor(it).supportsDecryption }
                     )
                 }
@@ -218,10 +222,17 @@ class BiometricSignaturePlugin : FlutterPlugin, BiometricSignatureApi, ActivityA
                     return@launch
                 }
                 val algorithmSpec = keyAlgorithmSpecFor(selection.keyType)
+                // An X-Wing decryption key is a second key next to the signing
+                // key, which is created by the paths below as for any other
+                // request. The X-Wing key follows when they report success,
+                // before the caller hears about either.
+                val xWing = selection.decryptionAlgorithm == DecryptionAlgorithm.X_WING
+                @Suppress("NAME_SHADOWING")
+                val callback = if (xWing) withXWingKey(callback, keyAlias, config, keyFormat) else callback
 
                 val useDeviceCredentials = config?.useDeviceCredentials ?: false
                 // Whether the signing key itself decrypts (RSA), or gets a
-                // software ECIES key beside it (P-256).
+                // software ECIES key beside it (P-256). Never with X-Wing.
                 val enableDecryption = selection.decryptionAlgorithm == DecryptionAlgorithm.CLASSICAL
                 // Defaults to `true` on every platform, matching AndroidKeyStore's
                 // own default for auth-bound keys.
@@ -717,8 +728,29 @@ class BiometricSignaturePlugin : FlutterPlugin, BiometricSignatureApi, ActivityA
         asText: Boolean,
         callback: (Result<DecryptResult>) -> Unit
     ) {
+        val info = config?.info ?: ByteArray(0)
+        if (info.size > MAX_HPKE_INFO_BYTES) {
+            callback(
+                Result.success(
+                    DecryptResult(
+                        code = BiometricError.INVALID_INPUT,
+                        error = "info must be at most $MAX_HPKE_INFO_BYTES bytes"
+                    )
+                )
+            )
+            return
+        }
+
         pluginScope.launch {
             try {
+                // An alias with an X-Wing key decrypts with it and with
+                // nothing else, whatever its signing key could do.
+                val xWingRecord = withContext(Dispatchers.IO) { xWingKeyStore.load(keyAlias) }
+                if (xWingRecord != null) {
+                    decryptWithXWingKey(xWingRecord, encryptedBytes, keyAlias, config, info, promptMessage, asText, callback)
+                    return@launch
+                }
+
                 val mode = keyManager.inferKeyModeFromKeystore(keyAlias) ?: throw KeyNotFoundException("Keys not found")
 
                 if (mode == KeyMode.EC_SIGN_ONLY) {
@@ -730,6 +762,21 @@ class BiometricSignaturePlugin : FlutterPlugin, BiometricSignatureApi, ActivityA
                             DecryptResult(
                                 code = BiometricError.NOT_SUPPORTED,
                                 error = "ML-DSA keys can only sign"
+                            )
+                        )
+                    )
+                    return@launch
+                }
+
+                // `info` is an HPKE input. RSA-OAEP and ECIES, as this plugin
+                // uses them, have nothing to bind it to, and ignoring it would
+                // let a caller believe the ciphertext was tied to it.
+                if (info.isNotEmpty()) {
+                    callback(
+                        Result.success(
+                            DecryptResult(
+                                code = BiometricError.INVALID_INPUT,
+                                error = "info is only supported for X-Wing keys"
                             )
                         )
                     )
@@ -994,7 +1041,8 @@ class BiometricSignaturePlugin : FlutterPlugin, BiometricSignatureApi, ActivityA
                         } else null
                     } else null
                     // What the alias decrypts with: the ECIES key of hybrid
-                    // mode, or an RSA key created to.
+                    // mode, or an RSA key created to. (An X-Wing key is
+                    // added by withXWingKeyInfo.)
                     val decrypts = decryptingInfo != null ||
                         (described.algorithm == "RSA" && keyManager.decrypts(entry.privateKey))
 
@@ -1020,7 +1068,7 @@ class BiometricSignaturePlugin : FlutterPlugin, BiometricSignatureApi, ActivityA
                         allowsDeviceCredentials = description.allowsDeviceCredentials
                     )
                 }
-                callback(Result.success(keyInfo))
+                callback(Result.success(withContext(Dispatchers.IO) { withXWingKeyInfo(keyInfo, keyAlias, checkValidity, keyFormat) }))
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -1189,7 +1237,8 @@ class BiometricSignaturePlugin : FlutterPlugin, BiometricSignatureApi, ActivityA
             code = BiometricError.SUCCESS,
             keyType = keyTypeOf(publicKey),
             decryptingPublicKey = decryptingFormatted?.value,
-            // The ECIES key of hybrid mode, or the RSA key itself.
+            // The ECIES key of hybrid mode, or the RSA key itself. An X-Wing
+            // key is added by withXWingKey.
             decryptionAlgorithm = if (decryptingKey != null || decrypts) DecryptionAlgorithm.CLASSICAL else null,
             isHybridMode = decryptingKey != null,
             authenticationType = authenticationType,
@@ -1253,10 +1302,201 @@ class BiometricSignaturePlugin : FlutterPlugin, BiometricSignatureApi, ActivityA
                     // hybrid mode: every device this plugin runs on can do
                     // both.
                     DecryptionAlgorithm.CLASSICAL -> true
+                    DecryptionAlgorithm.X_WING -> isXWingSupported()
                 }
             }
             callback(Result.success(supported))
         }
+    }
+
+    /**
+     * Whether this build can create and use X-Wing decryption keys: its
+     * native library is in the app, loads, and passes its self-test.
+     */
+    private suspend fun isXWingSupported(): Boolean =
+        withContext(Dispatchers.IO) { XWingNative.isAvailable }
+
+    /**
+     * Wraps `createKeys`' [callback] so that a signing key that was just
+     * created gets its X-Wing decryption key before the caller hears about
+     * it. Anything but a success passes through untouched.
+     *
+     * Creating the X-Wing key needs no prompt (see [XWingKeyStore.create]).
+     * If it fails, the signing key is deleted again: the caller asked for an
+     * alias that decrypts, and a signing-only key in its place would look
+     * like one that merely lost its decryption key.
+     */
+    private fun withXWingKey(
+        callback: (Result<KeyCreationResult>) -> Unit,
+        keyAlias: String?,
+        config: CreateKeysConfig?,
+        keyFormat: KeyFormat
+    ): (Result<KeyCreationResult>) -> Unit = { result ->
+        val created = result.getOrNull()
+        if (created == null || created.code != BiometricError.SUCCESS) {
+            callback(result)
+        } else {
+            pluginScope.launch {
+                // The same defaults createKeys applies to the signing key.
+                val requireAuthentication = config?.requireAuthentication ?: true
+                val response = try {
+                    val record = withContext(Dispatchers.IO) {
+                        xWingKeyStore.create(
+                            keyAlias,
+                            useDeviceCredentials = config?.useDeviceCredentials ?: false,
+                            invalidateOnEnrollment = config?.setInvalidatedByBiometricEnrollment ?: true,
+                            requireAuthentication = requireAuthentication
+                        )
+                    }
+                    created.copy(
+                        decryptingPublicKey = FormatUtils.formatOutput(record.spki, keyFormat).value,
+                        decryptionAlgorithm = DecryptionAlgorithm.X_WING,
+                        isHybridMode = true
+                    )
+                } catch (e: CancellationException) {
+                    withContext(NonCancellable) { keyManager.deleteKeysForAlias(keyAlias) }
+                    throw e
+                } catch (e: Exception) {
+                    withContext(Dispatchers.IO) { keyManager.deleteKeysForAlias(keyAlias) }
+                    KeyCreationResult(
+                        code = if (e is XWingUnavailableException) BiometricError.NOT_SUPPORTED else ErrorMapper.mapToBiometricError(e),
+                        error = if (e is XWingUnavailableException) e.message else ErrorMapper.safeErrorMessage(e)
+                    )
+                }
+                callback(Result.success(response))
+            }
+        }
+    }
+
+    /**
+     * Adds [keyAlias]'s X-Wing decryption key, if it has one, to [info].
+     * Reads only what is stored in the clear, so it never prompts, and never
+     * throws: `getKeyInfo` turns any exception into "no key".
+     */
+    private fun withXWingKeyInfo(info: KeyInfo, keyAlias: String?, checkValidity: Boolean, keyFormat: KeyFormat): KeyInfo =
+        try {
+            val record = if (info.exists == true) xWingKeyStore.load(keyAlias) else null
+            if (record == null) {
+                info
+            } else {
+                info.copy(
+                    isHybridMode = true,
+                    decryptingPublicKey = FormatUtils.formatOutput(record.spki, keyFormat).value,
+                    decryptionAlgorithm = DecryptionAlgorithm.X_WING,
+                    // Valid means both keys are: the alias signs and decrypts.
+                    isValid = if (checkValidity) {
+                        info.isValid != false && xWingKeyStore.isUsable(keyAlias, record)
+                    } else {
+                        info.isValid
+                    }
+                )
+            }
+        } catch (e: Exception) {
+            info
+        }
+
+    /**
+     * Decrypts an HPKE [payload] with the X-Wing key stored for [keyAlias].
+     *
+     * The shape matches the classical paths in [decryptPayload]: malformed
+     * input is rejected before any prompt, a key without an authentication
+     * requirement decrypts with no prompt and no activity, and any other key
+     * shows one prompt, whose CryptoObject is the cipher that unseals the
+     * key's seed. Failures are thrown for the caller to map, except the ones
+     * that have a better answer than the mapping would give.
+     */
+    private suspend fun decryptWithXWingKey(
+        record: XWingRecord,
+        payload: ByteArray,
+        keyAlias: String?,
+        config: DecryptConfig?,
+        info: ByteArray,
+        promptMessage: String?,
+        asText: Boolean,
+        callback: (Result<DecryptResult>) -> Unit
+    ) {
+        requireXWingPayload(payload)
+        // Before any prompt: a key this build can't use (the app dropped the
+        // native library since creating it) shouldn't ask for a fingerprint
+        // first.
+        if (!isXWingSupported()) {
+            callback(Result.success(DecryptResult(code = BiometricError.NOT_SUPPORTED, error = X_WING_UNSUPPORTED_MESSAGE)))
+            return
+        }
+
+        val plaintext: ByteArray
+        val authenticationType: AuthenticationType
+        if (!withContext(Dispatchers.IO) { xWingKeyStore.isUserAuthenticationRequired(keyAlias) }) {
+            plaintext = withContext(Dispatchers.IO) {
+                xWingKeyStore.open(record, xWingKeyStore.prepareUnseal(keyAlias, record), payload, info)
+            }
+            authenticationType = AuthenticationType.UNKNOWN
+        } else {
+            val act = activity
+            if (act == null) {
+                callback(Result.success(DecryptResult(code = BiometricError.UNKNOWN, error = "Foreground activity required")))
+                return
+            }
+            val allowDeviceCredentials = config?.allowDeviceCredentials ?: false
+            val unsealCipher = withContext(Dispatchers.IO) { xWingKeyStore.prepareUnseal(keyAlias, record) }
+
+            biometricPromptHelper.checkBiometricAvailability(act, allowDeviceCredentials)
+
+            val outcome = biometricPromptHelper.authenticate(
+                act, promptMessage ?: "Authenticate", config?.promptSubtitle, config?.promptDescription,
+                config?.cancelButtonText ?: "Cancel", allowDeviceCredentials,
+                BiometricPrompt.CryptoObject(unsealCipher)
+            )
+            plaintext = withContext(Dispatchers.IO) {
+                val authenticatedCipher = outcome.cryptoObject?.cipher
+                    ?: throw SecurityException("Authentication failed - no cipher returned")
+                xWingKeyStore.open(record, authenticatedCipher, payload, info)
+            }
+            authenticationType = outcome.authenticationType
+        }
+
+        if (!asText) {
+            callback(
+                Result.success(
+                    DecryptResult(
+                        decryptedBytes = plaintext,
+                        code = BiometricError.SUCCESS,
+                        authenticationType = authenticationType
+                    )
+                )
+            )
+            return
+        }
+        // `decrypt` returns text. Unlike the classical paths, which have
+        // always replaced what isn't UTF-8, this one says so: the caller
+        // wants decryptBytes.
+        val text = try {
+            Charsets.UTF_8.newDecoder()
+                .onMalformedInput(java.nio.charset.CodingErrorAction.REPORT)
+                .onUnmappableCharacter(java.nio.charset.CodingErrorAction.REPORT)
+                .decode(java.nio.ByteBuffer.wrap(plaintext))
+                .toString()
+        } catch (e: java.nio.charset.CharacterCodingException) {
+            null
+        } finally {
+            plaintext.fill(0)
+        }
+        callback(
+            Result.success(
+                if (text == null) {
+                    DecryptResult(
+                        code = BiometricError.INVALID_INPUT,
+                        error = "The decrypted data is not UTF-8 text: use decryptBytes"
+                    )
+                } else {
+                    DecryptResult(
+                        decryptedData = text,
+                        code = BiometricError.SUCCESS,
+                        authenticationType = authenticationType
+                    )
+                }
+            )
+        )
     }
 
     /**

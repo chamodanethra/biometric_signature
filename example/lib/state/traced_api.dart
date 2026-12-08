@@ -135,6 +135,7 @@ class TracedApi {
           'promptDescription': _str(c.promptDescription),
           'cancelButtonText': _str(c.cancelButtonText),
           'allowDeviceCredentials': _bool(c.allowDeviceCredentials),
+          'info': _bytes(c.info),
         });
 
   static ArgValue? _promptConfigArg(SimplePromptConfig? c) => c == null
@@ -298,6 +299,30 @@ class TracedApi {
         run: () => _api.decrypt(
           payload: payload,
           payloadFormat: payloadFormat,
+          keyAlias: keyAlias,
+          config: config,
+          promptMessage: promptMessage,
+        ),
+      );
+
+  /// See [BiometricSignature.decryptBytes].
+  Future<DecryptResult> decryptBytes({
+    required Uint8List payload,
+    String? keyAlias,
+    DecryptConfig? config,
+    String? promptMessage,
+  }) =>
+      _trace(
+        method: 'decryptBytes',
+        resultType: 'DecryptResult',
+        args: _args({
+          'payload': BytesArg(payload),
+          'keyAlias': _str(keyAlias),
+          'config': _decryptConfigArg(config),
+          'promptMessage': _str(promptMessage),
+        }),
+        run: () => _api.decryptBytes(
+          payload: payload,
           keyAlias: keyAlias,
           config: config,
           promptMessage: promptMessage,

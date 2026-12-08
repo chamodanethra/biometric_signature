@@ -27,7 +27,12 @@ enum SealFormat {
 
   /// The plaintext is AES-256-GCM encrypted under a random data key; only
   /// the data key (as base64 text) is encrypted to the vault key.
-  envelope('Envelope (AES-256-GCM, data key sealed to the vault key)');
+  envelope('Envelope (AES-256-GCM, data key sealed to the vault key)'),
+
+  /// The plaintext is sealed with HPKE to the vault's X-Wing key: one
+  /// payload of any length, opened with `decryptBytes()`. HPKE is itself an
+  /// envelope (a KEM and AES-256-GCM), so the data key never reaches Dart.
+  hpke('HPKE (X-Wing, AES-256-GCM)');
 
   const SealFormat(this.label);
 
@@ -39,9 +44,19 @@ enum SealFormat {
 /// use an envelope.
 ///
 /// RSA-2048 OAEP with SHA-256 carries at most 190 bytes. ECIES has no such
-/// limit, but using the same rule for every scheme keeps the stored format
-/// independent of the key type.
+/// limit, but using the same rule for both classical schemes keeps the
+/// stored format independent of the key type. HPKE needs neither: see
+/// [SealFormat.hpke].
 const int directSealLimit = 190;
+
+/// The HPKE `info` every item for an X-Wing vault key is sealed with, and
+/// the device passes as `DecryptConfig.info` to open one.
+///
+/// It ties a payload to this purpose: a ciphertext made for something else
+/// with the same key (or for a later, incompatible version of this app)
+/// doesn't open as a vault item.
+final Uint8List vaultHpkeInfo =
+    Uint8List.fromList(utf8.encode('secure-vault/item/v1'));
 
 /// SHA-256 (hex) of the SubjectPublicKeyInfo that [scheme] encrypts to, or
 /// `null` for an unsupported scheme.
@@ -50,6 +65,7 @@ const int directSealLimit = 190;
 String? schemeKeyFingerprint(EncryptionScheme scheme) => switch (scheme) {
       EciesScheme(:final publicKeySpki) => sha256Hex(publicKeySpki),
       RsaOaepScheme(:final publicKeySpki) => sha256Hex(publicKeySpki),
+      HpkeXWingScheme(:final publicKeySpki) => sha256Hex(publicKeySpki),
       UnsupportedScheme() => null,
     };
 
@@ -95,12 +111,17 @@ class SealedItem {
     final recipient = schemeKeyFingerprint(scheme);
     if (recipient == null) throw UnsupportedError(scheme.description);
     final bytes = Uint8List.fromList(utf8.encode(plaintext));
-    final direct = bytes.length <= directSealLimit;
+    final hpke = scheme is HpkeXWingScheme;
+    final direct = hpke || bytes.length <= directSealLimit;
     return SealedItem(
       id: id,
       title: title,
       origin: origin,
-      format: direct ? SealFormat.direct : SealFormat.envelope,
+      format: hpke
+          ? SealFormat.hpke
+          : direct
+              ? SealFormat.direct
+              : SealFormat.envelope,
       schemeLabel: scheme.label,
       recipientKey: recipient,
       plaintextBytes: bytes.length,
@@ -128,7 +149,7 @@ class SealedItem {
         createdAt: DateTime.parse(json['createdAt'] as String),
         from: json['from'] as String?,
         ciphertext:
-            format == SealFormat.direct ? json['ciphertext'] as String : null,
+            format != SealFormat.envelope ? json['ciphertext'] as String : null,
         envelope: format == SealFormat.envelope
             ? SealedEnvelope.fromJson(
                 (envelopeJson as Map).cast<String, dynamic>())
@@ -153,7 +174,7 @@ class SealedItem {
   /// Where it came from.
   final ItemOrigin origin;
 
-  /// Direct or envelope.
+  /// Direct, envelope or HPKE.
   final SealFormat format;
 
   /// The scheme that sealed it, e.g. `ECIES (Android hybrid)`.
@@ -168,7 +189,8 @@ class SealedItem {
   /// When it was sealed.
   final DateTime createdAt;
 
-  /// For [SealFormat.direct]: base64 ciphertext for `decrypt()`.
+  /// For [SealFormat.direct]: base64 ciphertext for `decrypt()`. For
+  /// [SealFormat.hpke]: the base64 of the HPKE payload for `decryptBytes()`.
   final String? ciphertext;
 
   /// For [SealFormat.envelope]: the envelope.
@@ -177,9 +199,10 @@ class SealedItem {
   /// Who shared it ([ItemOrigin.shared] only).
   final String? from;
 
-  /// What `decrypt()` receives, as base64: the ciphertext of a direct item,
-  /// or the wrapped data key of an envelope. The envelope's AES-GCM content
-  /// never goes to the plugin; it is opened in Dart afterwards.
+  /// What the plugin receives, as base64: the ciphertext of a direct or
+  /// HPKE item, or the wrapped data key of an envelope. The envelope's
+  /// AES-GCM content never goes to the plugin; it is opened in Dart
+  /// afterwards.
   String get devicePayloadBase64 => ciphertext ?? envelope!.wrappedKeyBase64;
 
   /// A copy with a different origin / sender.

@@ -101,6 +101,7 @@ List<ResultField> resultFields(Object? result) {
       add('code', r.code);
       add('error', r.error);
       add('decryptedData', r.decryptedData, mono: true);
+      add('decryptedBytes', r.decryptedBytes);
       add('authenticationType', r.authenticationType);
     case final KeyInfo r:
       add('exists', r.exists);

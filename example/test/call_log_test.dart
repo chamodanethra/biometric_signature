@@ -172,7 +172,7 @@ Future<KeyCreationResult> reproduce() {
       expect(log.last!.fields.single.value, '{mlDsa65}');
       await api.supportedDecryptionAlgorithms();
       expect(log.last!.arguments, isEmpty);
-      expect(log.last!.fields.single.value, '{classical}');
+      expect(log.last!.fields.single.value, '{classical, xWing}');
       expect(
           log.last!.snippet,
           contains('  return BiometricSignature()'

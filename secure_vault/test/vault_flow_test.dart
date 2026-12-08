@@ -22,9 +22,13 @@ void main() {
     (DevicePlatform.ios, VaultKeyChoice.ec, 'ECIES (Apple Secure Enclave)'),
     (DevicePlatform.ios, VaultKeyChoice.rsa, 'RSA-OAEP (Apple)'),
     (DevicePlatform.macos, VaultKeyChoice.ec, 'ECIES (Apple Secure Enclave)'),
+    (DevicePlatform.android, VaultKeyChoice.xWing, 'HPKE (X-Wing)'),
+    (DevicePlatform.ios, VaultKeyChoice.xWing, 'HPKE (X-Wing)'),
+    (DevicePlatform.macos, VaultKeyChoice.xWing, 'HPKE (X-Wing)'),
   ];
 
   for (final (platform, choice, label) in cases) {
+    final xWing = choice == VaultKeyChoice.xWing;
     group('${platform.label} ${choice.name}', () {
       test('server seals, device stores ciphertext, decrypt reveals', () async {
         final d = await TestDevice.start(platform);
@@ -49,6 +53,10 @@ void main() {
                 platform == DevicePlatform.android
                     ? RsaOaepMgf1.sha1
                     : RsaOaepMgf1.sha256);
+          case HpkeXWingScheme(:final info):
+            expect(choice, VaultKeyChoice.xWing);
+            // Every item is bound to the vault's purpose.
+            expect(info, vaultHpkeInfo);
           case UnsupportedScheme(:final reason):
             fail('Unexpected unsupported scheme: $reason');
         }
@@ -62,15 +70,20 @@ void main() {
         expect(config.keyTypes, [
           choice == VaultKeyChoice.rsa ? KeyType.rsa2048 : KeyType.ecdsaP256,
         ]);
-        expect(config.decryptionAlgorithms, [DecryptionAlgorithm.classical]);
+        expect(config.decryptionAlgorithms, [
+          xWing ? DecryptionAlgorithm.xWing : DecryptionAlgorithm.classical,
+        ]);
+        // Only an X-Wing key is confirmed with a signature, once.
+        expect(d.callCount('createSignature'), xWing ? 1 : 0);
         expect(config.setInvalidatedByBiometricEnrollment, isTrue);
         expect(config.failIfExists, isTrue);
         expect(config.useDeviceCredentials, isFalse);
         expect(config.promptSubtitle, isNotEmpty);
 
         final record = d.controller.record!;
-        final hybrid =
-            platform == DevicePlatform.android && choice == VaultKeyChoice.ec;
+        final hybrid = xWing ||
+            (platform == DevicePlatform.android && choice == VaultKeyChoice.ec);
+        expect(record.choice, choice);
         expect(record.isHybridMode, hybrid);
         expect(record.decryptingPublicKey != null, hybrid);
 
@@ -81,9 +94,14 @@ void main() {
         final secrets = await d.services.server.secrets();
         final items = d.services.repository.items;
         expect(items, hasLength(secrets.length));
-        expect(
-            items.where((i) => i.format == SealFormat.envelope), hasLength(1),
-            reason: 'the recovery codes exceed 190 bytes');
+        if (xWing) {
+          expect(items.map((i) => i.format), everyElement(SealFormat.hpke),
+              reason: 'HPKE takes any length');
+        } else {
+          expect(
+              items.where((i) => i.format == SealFormat.envelope), hasLength(1),
+              reason: 'the recovery codes exceed 190 bytes');
+        }
 
         for (final secret in secrets) {
           final item = d.services.repository.byId('server-${secret.id}')!;
@@ -100,14 +118,19 @@ void main() {
           }
         }
 
-        final decrypt = d.fake.calls.lastWhere((c) => c.method == 'decrypt');
+        // An X-Wing vault opens bytes; the others decrypt text.
+        expect(d.callCount(xWing ? 'decrypt' : 'decryptBytes'), 0);
+        final decrypt = d.fake.calls
+            .lastWhere((c) => c.method == (xWing ? 'decryptBytes' : 'decrypt'));
         expect(decrypt.keyAlias, 'vault');
-        expect(decrypt.arguments['payloadFormat'], PayloadFormat.hex);
+        expect(decrypt.arguments['payloadFormat'],
+            xWing ? isNull : PayloadFormat.hex);
         expect(decrypt.arguments['promptMessage'], contains('Reveal'));
         final decryptConfig = decrypt.arguments['config']! as DecryptConfig;
         expect(decryptConfig.promptSubtitle, isNotEmpty);
         expect(decryptConfig.cancelButtonText, 'Keep hidden');
         expect(decryptConfig.allowDeviceCredentials, isFalse);
+        expect(decryptConfig.info, xWing ? vaultHpkeInfo : isNull);
       });
 
       test('notes are sealed without touching the plugin', () async {
@@ -121,15 +144,21 @@ void main() {
 
         // Write-only: sealing needs only the public key.
         expect(d.fake.calls.length, callsBefore);
-        expect(short.format, SealFormat.direct);
-        expect(long.format, SealFormat.envelope);
-        expect(long.envelope!.toJson()['ciphertext'], isNot(contains('long')));
+        if (xWing) {
+          expect(short.format, SealFormat.hpke);
+          expect(long.format, SealFormat.hpke);
+        } else {
+          expect(short.format, SealFormat.direct);
+          expect(long.format, SealFormat.envelope);
+          expect(
+              long.envelope!.toJson()['ciphertext'], isNot(contains('long')));
+        }
 
         final a = await d.controller.reveal(short) as Revealed;
         final b = await d.controller.reveal(long) as Revealed;
         expect(a.plaintext, '4321');
         expect(b.plaintext, longBody);
-        expect(b.viaEnvelope, isTrue);
+        expect(b.viaEnvelope, !xWing);
       });
     });
   }

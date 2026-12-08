@@ -176,9 +176,12 @@ class KeysScreen extends StatelessWidget {
                         'key that signs. Classical is RSA-OAEP for RSA keys '
                         'and ECIES for P-256 keys (on Android a separate '
                         'software key, hybrid mode); P-384 and ML-DSA keys '
-                        'can\'t do it. A key type that can\'t decrypt as '
-                        'asked is skipped. iOS/macOS RSA and P-256 keys '
-                        'decrypt classically even when not asked to.',
+                        'can\'t do it. X-Wing adds a post-quantum decryption '
+                        'key beside any signing key, opened through HPKE; '
+                        'the alias then decrypts nothing else. A key type '
+                        'that can\'t decrypt as asked is skipped. iOS/macOS '
+                        'RSA and P-256 keys decrypt classically even when '
+                        'not asked to.',
                   ),
                   if (platform == DevicePlatform.android &&
                       c.selectionPreview ==
@@ -271,7 +274,7 @@ class KeysScreen extends StatelessWidget {
 
   static String _keyTypeHelp(DevicePlatform platform, KeyType t) {
     const mlDsa = 'Signs with pure ML-DSA and an empty context string. It '
-        'only signs.';
+        'only decrypts through an X-Wing key beside it.';
     return switch (platform) {
       DevicePlatform.android => switch (t) {
           KeyType.rsa2048 =>

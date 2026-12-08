@@ -43,6 +43,13 @@ if (project.extensions.findByName("kotlin") == null) {
     apply plugin: "kotlin-android"
 }
 
+// X-Wing decryption keys (DecryptionAlgorithm.xWing) run on C code that CMake
+// builds into a small native library: see src/main/cpp. An app that doesn't
+// use them and would rather not build native code can set
+// `biometricSignature.xwing=false` in its gradle.properties. The plugin then
+// reports X-Wing as unsupported; everything else is unaffected.
+def buildXWing = findProperty("biometricSignature.xwing") != "false"
+
 android {
     namespace = "com.visionflutter.biometric_signature"
 
@@ -54,6 +61,14 @@ android {
     // app whose compileSdk is lower than a dependency's), not a ceiling: an app on compileSdk 37
     // builds fine against this. Raising it here would force every consuming app to raise theirs.
     compileSdk = 35
+
+    if (buildXWing) {
+        externalNativeBuild {
+            cmake {
+                path "src/main/cpp/CMakeLists.txt"
+            }
+        }
+    }
 
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_11
@@ -68,6 +83,14 @@ android {
     defaultConfig {
         minSdk = 23
         consumerProguardFiles 'proguard-rules.pro'
+        if (buildXWing) {
+            externalNativeBuild {
+                cmake {
+                    // The library is C only: no C++ runtime to link or package.
+                    arguments "-DANDROID_STL=none"
+                }
+            }
+        }
     }
 
     lint {

@@ -6,6 +6,7 @@ import 'package:pointycastle/api.dart' show SecureRandom;
 import '../platform/device_platform.dart';
 import 'ecies.dart';
 import 'hash.dart';
+import 'hpke.dart';
 import 'oaep.dart';
 import 'public_key.dart';
 
@@ -32,6 +33,12 @@ sealed class EncryptionScheme {
               : RsaOaepMgf1.sha256,
           base64.decode(json['publicKeySpki'] as String),
         );
+      case 'hpkeXWing':
+        final info = json['info'] as String?;
+        return HpkeXWingScheme(
+          base64.decode(json['publicKeySpki'] as String),
+          info: info == null ? null : base64.decode(info),
+        );
       default:
         return UnsupportedScheme(
             json['reason'] as String? ?? 'Unknown scheme "$type"');
@@ -50,14 +57,15 @@ sealed class EncryptionScheme {
   /// Encrypts the UTF-8 bytes of [utf8Plaintext].
   ///
   /// The plugin's `decrypt()` always returns UTF-8 text, so binary data must
-  /// be base64-encoded first (see `sealEnvelope`). Throws
-  /// [UnsupportedError] for an [UnsupportedScheme].
+  /// be base64-encoded first (see `sealEnvelope`) or opened with
+  /// `decryptBytes()`. Throws [UnsupportedError] for an
+  /// [UnsupportedScheme].
   Uint8List encrypt(String utf8Plaintext, {SecureRandom? random}) =>
       encryptBytes(Uint8List.fromList(utf8.encode(utf8Plaintext)),
           random: random);
 
-  /// Encrypts raw bytes. Only useful if the bytes are valid UTF-8, since
-  /// `decrypt()` returns a string.
+  /// Encrypts raw bytes. `decrypt()` returns a string, so open anything
+  /// that isn't UTF-8 text with `decryptBytes()`.
   Uint8List encryptBytes(Uint8List plaintext, {SecureRandom? random});
 
   /// [encrypt] then base64, ready for `decrypt(payloadFormat: base64)`.
@@ -163,6 +171,56 @@ final class RsaOaepScheme extends EncryptionScheme {
       };
 }
 
+/// HPKE (RFC 9180) to an X-Wing key: what a key created with
+/// `DecryptionAlgorithm.xWing` opens, the same on every platform.
+///
+/// X-Wing combines ML-KEM-768 with X25519, so a ciphertext recorded today
+/// stays confidential even if a quantum computer later breaks X25519 (and
+/// with it every classical scheme here).
+///
+/// There is no length limit and the plaintext can be any bytes: open it with
+/// `decryptBytes()`, passing the same [info] in `DecryptConfig.info`.
+/// (`decrypt()` works too when the plaintext is UTF-8 text.)
+final class HpkeXWingScheme extends EncryptionScheme {
+  /// Creates the scheme. [info] ties every ciphertext to its purpose: the
+  /// device must be given the same bytes to open it. Leave it out for none.
+  HpkeXWingScheme(this.publicKeySpki, {Uint8List? info})
+      : info = info ?? Uint8List(0);
+
+  /// Recipient SubjectPublicKeyInfo DER.
+  final Uint8List publicKeySpki;
+
+  /// The HPKE `info` sealed with (empty for none).
+  final Uint8List info;
+
+  @override
+  String get label => 'HPKE (X-Wing)';
+
+  @override
+  String get description =>
+      'HPKE base mode (RFC 9180) with X-Wing (ML-KEM-768 + X25519), '
+      'HKDF-SHA256 and AES-256-GCM. The payload is the 1120-byte '
+      'encapsulated key followed by the ciphertext; any length. '
+      '${info.isEmpty ? 'No info.' : 'Bound to an info of ${info.length} '
+          'bytes, which decryption needs as DecryptConfig.info.'}';
+
+  @override
+  Uint8List encryptBytes(Uint8List plaintext, {SecureRandom? random}) {
+    final key = ParsedPublicKey.fromSpki(publicKeySpki);
+    if (key is! XWingPublicKeyInfo) {
+      throw ArgumentError('HPKE with X-Wing needs an X-Wing public key');
+    }
+    return HpkeXWing.seal(key.rawKey, plaintext, info: info, random: random);
+  }
+
+  @override
+  Map<String, dynamic> toJson() => {
+        'type': 'hpkeXWing',
+        if (info.isNotEmpty) 'info': base64.encode(info),
+        'publicKeySpki': base64.encode(publicKeySpki),
+      };
+}
+
 /// The key cannot decrypt on this platform.
 final class UnsupportedScheme extends EncryptionScheme {
   /// Creates the scheme.
@@ -203,6 +261,11 @@ abstract final class EncryptionTarget {
   ///   signing-only.
   /// - **iOS / macOS**: EC → Apple ECIES to `publicKey`; RSA → OAEP
   ///   SHA-256 / MGF1-SHA-256 to `decryptingPublicKey ?? publicKey`.
+  /// - **Android / iOS / macOS with an X-Wing decryption key**
+  ///   (`decryptionAlgorithm: "xWing"`): HPKE to `decryptingPublicKey`,
+  ///   whatever the signing key is. This is decided first: such a key opens
+  ///   nothing else, and a sender must never fall back to a classical scheme
+  ///   for it. [hpkeInfo] is the HPKE `info` to seal with (only used here).
   static EncryptionScheme resolve({
     required DevicePlatform platform,
     String? keyType,
@@ -210,7 +273,13 @@ abstract final class EncryptionTarget {
     String? decryptingPublicKey,
     String? decryptionAlgorithm,
     bool? isHybridMode,
+    Uint8List? hpkeInfo,
   }) {
+    if (platform != DevicePlatform.windows &&
+        platform != DevicePlatform.other) {
+      final xWing = _xWing(decryptingPublicKey, decryptionAlgorithm, hpkeInfo);
+      if (xWing != null) return xWing;
+    }
     switch (platform) {
       case DevicePlatform.windows:
         return const UnsupportedScheme(
@@ -264,14 +333,49 @@ abstract final class EncryptionTarget {
     }
   }
 
+  /// The scheme for an X-Wing decryption key, or `null` if the key isn't
+  /// one. A key that says it is X-Wing but can't be used as one is
+  /// unsupported, never something else.
+  static EncryptionScheme? _xWing(
+    String? decryptingPublicKey,
+    String? decryptionAlgorithm,
+    Uint8List? info,
+  ) {
+    final named = decryptionAlgorithm == _xWingName;
+    if (decryptingPublicKey == null) {
+      return named
+          ? const UnsupportedScheme(
+              'X-Wing key without a decryptingPublicKey. Read it again with '
+              'getKeyInfo().',
+            )
+          : null;
+    }
+    final ParsedPublicKey key;
+    try {
+      key = ParsedPublicKey.parse(decryptingPublicKey);
+    } on FormatException catch (e) {
+      return named
+          ? UnsupportedScheme('Public key could not be parsed: ${e.message}')
+          : null;
+    }
+    if (key is! XWingPublicKeyInfo) {
+      return named
+          ? UnsupportedScheme(
+              'HPKE with X-Wing needs an X-Wing key, got ${key.description}.')
+          : null;
+    }
+    return HpkeXWingScheme(key.spki, info: info);
+  }
+
   static EncryptionScheme _noKey(String? publicKey) => UnsupportedScheme(
         publicKey == null
             ? 'No public key available for this key.'
             : 'Unrecognised key algorithm.',
       );
 
-  /// `DecryptionAlgorithm.classical.name`.
+  /// `DecryptionAlgorithm.classical.name` and `DecryptionAlgorithm.xWing.name`.
   static const String _classical = 'classical';
+  static const String _xWingName = 'xWing';
 
   /// The family a `KeyType` name belongs to (`rsa2048`, `rsa3072`,
   /// `ecdsaP256`, ...), or what the key itself says when there is no name or
@@ -289,6 +393,8 @@ abstract final class EncryptionTarget {
         EcPublicKeyInfo() => _KeyFamily.ec,
         // A signature-only algorithm: nothing can be encrypted to it.
         MlDsaPublicKeyInfo() => null,
+        // Never a signing key; as a decryption key it was handled first.
+        XWingPublicKeyInfo() => null,
         UnsupportedPublicKey() => null,
       };
     } on FormatException {

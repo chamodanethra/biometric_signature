@@ -83,13 +83,15 @@ enum SignatureAlgorithm {
 
   /// The algorithm the plugin uses for [key]: RSA PKCS#1 v1.5 with SHA-256
   /// (for every RSA key size), ECDSA with SHA-256 for P-256 and SHA-384 for
-  /// P-384, and the key's own parameter set for ML-DSA.
+  /// P-384, and the key's own parameter set for ML-DSA. `null` for a key
+  /// that doesn't sign: an X-Wing key only decrypts.
   static SignatureAlgorithm? defaultFor(ParsedPublicKey key) => switch (key) {
         RsaPublicKeyInfo() => rsaPkcs1Sha256,
         EcPublicKeyInfo(curve: EcCurve.p256) => ecdsaSha256,
         EcPublicKeyInfo(curve: EcCurve.p384) => ecdsaSha384,
         MlDsaPublicKeyInfo(parameterSet: MlDsaParameterSet.mlDsa65) => mlDsa65,
         MlDsaPublicKeyInfo(parameterSet: MlDsaParameterSet.mlDsa87) => mlDsa87,
+        XWingPublicKeyInfo() => null,
         UnsupportedPublicKey() => null,
       };
 }

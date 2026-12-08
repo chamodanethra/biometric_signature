@@ -66,13 +66,14 @@ class VaultAddress {
     } catch (e) {
       throw SharingException('The address is malformed: $e');
     }
-    // The key itself says what it is (P-256 or RSA), so no key type or
-    // algorithm name is needed here.
+    // The key itself says what it is (P-256, RSA or X-Wing), so no key type
+    // or algorithm name is needed here.
     final derived = EncryptionTarget.resolve(
       platform: platform,
       publicKey: hybrid ? null : pem,
       decryptingPublicKey: hybrid ? pem : null,
       isHybridMode: hybrid,
+      hpkeInfo: vaultHpkeInfo,
     );
     if (derived is UnsupportedScheme) {
       throw SharingException(
@@ -98,11 +99,12 @@ class VaultAddress {
   /// How to seal for this vault.
   final EncryptionScheme scheme;
 
-  /// The key items are sealed to, as PEM (for Android hybrid mode this is
-  /// `decryptingPublicKey`, otherwise `publicKey`).
+  /// The key items are sealed to, as PEM (`decryptingPublicKey` when the
+  /// vault has a separate decryption key, otherwise `publicKey`).
   final String publicKeyPem;
 
-  /// Android hybrid mode.
+  /// Whether [publicKeyPem] is a separate decryption key (Android hybrid
+  /// mode, or an X-Wing key).
   final bool isHybridMode;
 
   /// Optional display name.
@@ -158,6 +160,7 @@ Future<VaultAddress> buildVaultAddress({
     decryptingPublicKey: info.decryptingPublicKey,
     decryptionAlgorithm: info.decryptionAlgorithm?.name,
     isHybridMode: info.isHybridMode,
+    hpkeInfo: vaultHpkeInfo,
   );
   if (scheme is UnsupportedScheme) throw SharingException(scheme.reason);
   if (schemeKeyFingerprint(scheme) != record.encryptionKeyFingerprint) {

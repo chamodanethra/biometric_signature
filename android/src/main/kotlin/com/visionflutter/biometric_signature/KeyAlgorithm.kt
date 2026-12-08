@@ -157,17 +157,19 @@ internal data class KeySelection(val keyType: KeyType, val decryptionAlgorithm: 
  *
  * The key type decides first: the result is the first of [keyTypes] the
  * device supports that can decrypt with one of [decryptionAlgorithms], with
- * the first algorithm that works for it. Classical decryption works with the
- * types [decryptsClassically] names. With no algorithm asked for, it is
- * simply the first supported type. Null if nothing in the lists can be
- * created.
+ * the first algorithm that works for it. X-Wing works beside every type,
+ * where the device has it; classical decryption only with the types
+ * [decryptsClassically] names. With no algorithm asked for, it is simply the
+ * first supported type. Null if nothing in the lists can be created.
  *
- * The checks are callbacks, and are only made when the answer matters.
+ * The checks are callbacks because some cost something (the first X-Wing
+ * check loads a native library), and are only made when the answer matters.
  */
 internal fun selectKey(
     keyTypes: List<KeyType>,
     decryptionAlgorithms: List<DecryptionAlgorithm>,
     isKeyTypeSupported: (KeyType) -> Boolean,
+    isXWingSupported: () -> Boolean,
     decryptsClassically: (KeyType) -> Boolean
 ): KeySelection? {
     for (keyType in keyTypes) {
@@ -175,6 +177,7 @@ internal fun selectKey(
         if (decryptionAlgorithms.isEmpty()) return KeySelection(keyType, null)
         for (algorithm in decryptionAlgorithms) {
             val works = when (algorithm) {
+                DecryptionAlgorithm.X_WING -> isXWingSupported()
                 DecryptionAlgorithm.CLASSICAL -> decryptsClassically(keyType)
             }
             if (works) return KeySelection(keyType, algorithm)

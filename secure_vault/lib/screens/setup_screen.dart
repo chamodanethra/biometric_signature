@@ -27,16 +27,34 @@ class _SetupScreenState extends State<SetupScreen> {
   Future<Preflight>? _preflight;
   ProvisionOutcome? _outcome;
 
+  /// Whether `supportedDecryptionAlgorithms()` had X-Wing in the last
+  /// preflight; `null` until it has answered.
+  bool? _xWingSupported;
+
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
-    _preflight ??= AppScope.read(context).preflight();
+    _preflight ??= _runPreflight();
+  }
+
+  Future<Preflight> _runPreflight() async {
+    final preflight = await AppScope.read(context).preflight();
+    if (mounted) {
+      setState(() {
+        _xWingSupported = preflight.xWingSupported;
+        // Never leave a choice selected that the device can't create.
+        if (!preflight.xWingSupported && _choice == VaultKeyChoice.xWing) {
+          _choice = VaultKeyChoice.ec;
+        }
+      });
+    }
+    return preflight;
   }
 
   // A block body: setState asserts that its callback doesn't return the
   // future it assigns.
   void _recheck() => setState(() {
-        _preflight = AppScope.read(context).preflight();
+        _preflight = _runPreflight();
       });
 
   Future<void> _run(
@@ -160,19 +178,36 @@ class _SetupScreenState extends State<SetupScreen> {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            SegmentedButton<VaultKeyChoice>(
-              segments: [
-                for (final c in VaultKeyChoice.values)
-                  ButtonSegment(value: c, label: Text(c.label)),
-              ],
-              selected: {_choice},
-              onSelectionChanged: (s) => setState(() => _choice = s.first),
+            SingleChildScrollView(
+              scrollDirection: Axis.horizontal,
+              child: SegmentedButton<VaultKeyChoice>(
+                key: const ValueKey('setup.keyChoice'),
+                segments: [
+                  for (final c in VaultKeyChoice.values)
+                    ButtonSegment(
+                      value: c,
+                      label: Text(c.label),
+                      // Offered only where the device says it can create
+                      // one: createKeys would return notSupported.
+                      enabled:
+                          c != VaultKeyChoice.xWing || _xWingSupported == true,
+                    ),
+                ],
+                selected: {_choice},
+                onSelectionChanged: (s) => setState(() => _choice = s.first),
+              ),
             ),
             const SizedBox(height: 8),
             Text(
               'On ${platform.label}: '
               '${VaultKeyManager.expectedSchemeSummary(platform, _choice)}',
             ),
+            if (_xWingSupported == false) ...[
+              const SizedBox(height: 4),
+              const Caption('X-Wing is not offered: '
+                  'supportedDecryptionAlgorithms() does not include it on '
+                  'this device.'),
+            ],
             const SizedBox(height: 4),
             SwitchListTile(
               contentPadding: EdgeInsets.zero,
@@ -231,6 +266,21 @@ class _SetupScreenState extends State<SetupScreen> {
           onAction: retry ? _create : _recheck,
           actionLabel: retry ? 'Try again' : 'Check again',
         );
+      case KeyBindingFailed(:final code, :final message):
+        return CapabilityBanner(
+          kind: StatusKind.warning,
+          title: 'The new key was not confirmed',
+          message: 'The vault key exists on this device, but its signing key '
+              'did not sign the statement that binds the X-Wing key to it '
+              '(${guidanceFor(code).title}, ${code.name}'
+              '${message == null ? '' : ': $message'}). Nothing was sent to '
+              'the server. Confirming again reads the keys back with '
+              'getKeyInfo and shows the prompt once more.',
+          action: FilledButton.tonal(
+            onPressed: _registerExisting,
+            child: const Text('Confirm the key'),
+          ),
+        );
       case RegistrationFailed(:final message, :final rejected):
         return CapabilityBanner(
           kind: StatusKind.danger,
@@ -241,8 +291,8 @@ class _SetupScreenState extends State<SetupScreen> {
               ? message
               : '$message. The key was created on this device, but the '
                   'server never received it. Retrying reads the public key '
-                  'back with getKeyInfo and sends it again; no new key, no '
-                  'prompt.',
+                  'back with getKeyInfo and sends it again; no new key, and '
+                  'no prompt unless an X-Wing key has to be confirmed again.',
           action: rejected
               ? null
               : FilledButton.tonal(
