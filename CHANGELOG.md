@@ -1,4 +1,4 @@
-## [14.0.0] - Unreleased
+## [14.0.0] - 2026-12-08
 
 A key's algorithm and size are now one value, `KeyType`, and `createKeys` takes lists in order of preference, so it picks what the device supports instead of the app asking first. The names this replaces are removed, not deprecated. Keys that already exist are not affected. [Migrating from v13 to v14](https://github.com/chamodanethra/biometric_signature#migrating-from-v13-to-v14) has a table of every replacement.
 
