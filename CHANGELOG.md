@@ -1,4 +1,6 @@
-## [14.1.0] - Unreleased
+## [14.1.0-dev.1] - 2026-12-08
+
+A pre-release of 14.1.0. `flutter pub add` and a `^14.0.0` constraint keep resolving to 14.0.0; to try this version, name it: `biometric_signature: ^14.1.0-dev.1`.
 
 ### Added
 * **Post-quantum decryption keys.** RSA-OAEP and ECIES ciphertexts can be recorded today and decrypted once a large quantum computer exists. `DecryptionAlgorithm` gains `xWing`: listed in `CreateKeysConfig.decryptionAlgorithms`, it creates a decryption key for X-Wing (ML-KEM-768 + X25519, draft-connolly-cfrg-xwing-kem-11), whose ciphertexts stay confidential as long as either of the two algorithms holds. Nothing changes for an app that doesn't list it.
