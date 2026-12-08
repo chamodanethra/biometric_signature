@@ -1,4 +1,4 @@
-## [13.4.0] - 2026-12-03
+## [13.4.0] - 2026-12-08
 
 ### Added
 * **Post-quantum and stronger signing keys.** `SignatureType` gains four values. `rsa` (RSA-2048) and `ecdsa` (P-256) are unchanged, and `rsa` is still the default.

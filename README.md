@@ -1583,3 +1583,58 @@ In v11.x and earlier, callers had to opt into the legacy v2.x → Secure Enclave
 v12 removes the flag. The iOS plugin now checks the keychain itself: a migration is performed only when *(a)* `keyAlias == nil`, *(b)* no modern EC key exists, and *(c)* a legacy unwrapped RSA private key is actually present. If any of those is false, the call routes straight to the EC path (or, if a wrapped RSA already exists, the hybrid RSA path). Apps no longer need to know or care.
 
 If you were already passing `shouldMigrate: false`, deleting the line is a no-op. If you were passing `shouldMigrate: true`, deleting the line is also safe — the auto-detection will run the migration in exactly the same scenarios where it would have succeeded under v11.x, and skip it cleanly in the scenarios where v11.x would have errored.
+
+### Migrating from v12 to v13
+
+**v13.0.0** has two breaking changes. Everything added since (13.1 to 13.4) is opt-in, but some
+of it needs a line or two in code that switches over enums or implements the platform interface.
+
+#### Breaking in 13.0.0
+
+- **`setInvalidatedByBiometricEnrollment` now defaults to `true` on every platform.** Android
+  already behaved that way. On iOS and macOS, a `createKeys` call that leaves the flag unset now
+  creates a `.biometryCurrentSet` key, which is permanently invalidated when a face or
+  fingerprint is enrolled or removed. Keys that already exist are not affected. To keep the old
+  behaviour for new keys, pass it explicitly:
+
+  ```dart
+  CreateKeysConfig(setInvalidatedByBiometricEnrollment: false)
+  ```
+
+  Otherwise, handle `BiometricError.keyInvalidated` by creating a new key and registering its
+  public key again; `getKeyInfo(checkValidity: true)` detects it ahead of time.
+- **`BiometricError` has two new values**, `authenticationFailed` and `notInteractive`, and
+  several failures that used to be `unknown` are now reported as these, as `systemCanceled` or
+  as `notAvailable`. Add the cases to exhaustive `switch`es, and check code that treated
+  `unknown` as "try again": a failed biometric attempt is now `authenticationFailed`.
+
+#### Behaviour that changed in 13.1 to 13.4
+
+- **iOS/macOS RSA keys** report `isHybridMode: false` and return their key in `publicKey` from
+  `getKeyInfo` (13.1.0). Encrypt RSA-OAEP payloads against `publicKey`, not
+  `decryptingPublicKey`. Keys created with 11.1.0 or later decrypt RSA-OAEP only.
+- **`decrypt` and `createSignature` validate their input before any prompt** (13.1.0): an
+  empty, malformed or impossible payload is `invalidInput`, and base64 is decoded strictly.
+- **A missing key is `keyNotFound` on Android too** (13.1.0), and an invalidated key is
+  `keyInvalidated` on iOS/macOS without a prompt.
+- **An invalid `attestationChallenge` is `invalidInput` on every platform** (13.2.0).
+- **A key type the device can't create is `notSupported`** (13.4.0), before any prompt and
+  before the key under the alias is deleted. Only `ecdsa` on Windows still creates an RSA key.
+
+#### Source changes you may need
+
+- **Exhaustive switches:** `SignatureType` gained `rsa3072`, `ecdsaP384`, `mlDsa65` and `mlDsa87`
+  (13.4.0), and `KeySecurityLevel` and `AttestationMode` are new enums that may gain values in
+  minor releases. Give such switches a default.
+- **Classes that `implements BiometricSignaturePlatform`** (usually mocks) need the methods added
+  since v12: `biometricAuthAvailableWithStrength` and `listKeyAliases` (13.3.0), and
+  `isSignatureTypeSupported` (13.4.0). Classes that `extends` it keep compiling.
+
+#### New in v13, all opt-in
+
+- Android [hardware key attestation](#hardware-key-attestation) with `attestationChallenge` and
+  `attestationMode` (13.1.0, 13.2.0).
+- `securityLevel` and the key's effective policy in `getKeyInfo`, `listKeyAliases()`,
+  `cancelButtonText` on iOS/macOS and `biometricAuthAvailable(biometricStrength:)` (13.3.0).
+- RSA-3072, ECDSA P-384 and ML-DSA [signature types](#signature-types) with
+  `isSignatureTypeSupported()` (13.4.0).
