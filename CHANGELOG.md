@@ -30,7 +30,7 @@
 * `examples_shared` has pure-Dart reference implementations (not constant-time) of ML-KEM-768, X25519, X-Wing and this HPKE suite, checked against the HPKE test vectors Go ships and against payloads from Go, CryptoKit and Bouncy Castle. `EncryptionTarget.resolve` picks HPKE for an X-Wing key before anything platform-specific, and `SoftwareBiometricPlatform` creates and uses X-Wing keys.
 * Device tests: `integration_test/xwing_decryption_test.dart` in the example app (`flutter test integration_test/xwing_decryption_test.dart -d <device>`), and an Android instrumented test in `BackgroundSigningTest` where Bouncy Castle seals to the key the plugin reported and a background engine opens the payload.
 
-## [14.0.0] - Unreleased
+## [14.0.0] - 2026-12-08
 
 A key's algorithm and size are now one value, `KeyType`, and `createKeys` takes lists in order of preference, so it picks what the device supports instead of the app asking first. The names this replaces are removed, not deprecated. Keys that already exist are not affected. [Migrating from v13 to v14](https://github.com/chamodanethra/biometric_signature#migrating-from-v13-to-v14) has a table of every replacement.
 
