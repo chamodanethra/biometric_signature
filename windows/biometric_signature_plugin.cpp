@@ -789,6 +789,20 @@ void BiometricSignaturePlugin::Decrypt(
   result(response);
 }
 
+void BiometricSignaturePlugin::DecryptBytes(
+    const std::vector<uint8_t> &payload, const std::string *key_alias,
+    const DecryptConfig *config, const std::string *prompt_message,
+    std::function<void(ErrorOr<DecryptResult> reply)> result) {
+
+  // As Decrypt: Windows Hello keys only sign.
+  DecryptResult response;
+  response.set_error(
+      "Decryption is not supported on Windows. "
+      "Windows Hello is designed for authentication and signing only.");
+  response.set_code(BiometricError::kNotAvailable);
+  result(response);
+}
+
 void BiometricSignaturePlugin::SupportedDecryptionAlgorithms(
     const flutter::EncodableList *algorithms_to_check,
     std::function<void(ErrorOr<flutter::EncodableList> reply)> result) {

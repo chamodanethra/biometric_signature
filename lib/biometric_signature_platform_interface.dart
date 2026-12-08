@@ -92,6 +92,16 @@ abstract class BiometricSignaturePlatform extends PlatformInterface {
     throw UnimplementedError('decrypt() has not been implemented.');
   }
 
+  /// Decrypts data and returns the plaintext as bytes.
+  Future<DecryptResult> decryptBytes(
+    Uint8List payload,
+    String? keyAlias,
+    DecryptConfig? config,
+    String? promptMessage,
+  ) {
+    throw UnimplementedError('decryptBytes() has not been implemented.');
+  }
+
   /// The decryption algorithms `createKeys` can create a key for on this
   /// device, limited to [algorithmsToCheck] when given.
   Future<Set<DecryptionAlgorithm>> supportedDecryptionAlgorithms(
@@ -224,6 +234,16 @@ class _PigeonBiometricSignature extends BiometricSignaturePlatform {
       config,
       promptMessage,
     );
+  }
+
+  @override
+  Future<DecryptResult> decryptBytes(
+    Uint8List payload,
+    String? keyAlias,
+    DecryptConfig? config,
+    String? promptMessage,
+  ) {
+    return _api.decryptBytes(payload, keyAlias, config, promptMessage);
   }
 
   @override

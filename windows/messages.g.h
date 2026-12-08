@@ -582,8 +582,10 @@ class DecryptResult {
     const std::string* decrypted_data,
     const std::string* error,
     const BiometricError* code,
-    const AuthenticationType* authentication_type);
+    const AuthenticationType* authentication_type,
+    const std::vector<uint8_t>* decrypted_bytes);
 
+  // The plaintext as text. Set by `decrypt`, null from `decryptBytes`.
   const std::string* decrypted_data() const;
   void set_decrypted_data(const std::string_view* value_arg);
   void set_decrypted_data(std::string_view value_arg);
@@ -605,6 +607,11 @@ class DecryptResult {
   void set_authentication_type(const AuthenticationType* value_arg);
   void set_authentication_type(const AuthenticationType& value_arg);
 
+  // The plaintext as bytes. Set by `decryptBytes`, null from `decrypt`.
+  const std::vector<uint8_t>* decrypted_bytes() const;
+  void set_decrypted_bytes(const std::vector<uint8_t>* value_arg);
+  void set_decrypted_bytes(const std::vector<uint8_t>& value_arg);
+
  private:
   static DecryptResult FromEncodableList(const flutter::EncodableList& list);
   flutter::EncodableList ToEncodableList() const;
@@ -614,6 +621,7 @@ class DecryptResult {
   std::optional<std::string> error_;
   std::optional<BiometricError> code_;
   std::optional<AuthenticationType> authentication_type_;
+  std::optional<std::vector<uint8_t>> decrypted_bytes_;
 };
 
 
@@ -1315,6 +1323,25 @@ class BiometricSignatureApi {
     const std::string& payload,
     const std::string* key_alias,
     const PayloadFormat& payload_format,
+    const DecryptConfig* config,
+    const std::string* prompt_message,
+    std::function<void(ErrorOr<DecryptResult> reply)> result) = 0;
+  // Decrypts data and returns the plaintext as bytes.
+  //
+  // The same operation as [decrypt], with the same keys and prompts, but
+  // binary on both sides: [payload] is the ciphertext itself and the
+  // plaintext comes back in [DecryptResult.decryptedBytes], whatever it
+  // contains. [decrypt] can only return plaintext that is UTF-8 text.
+  //
+  // Note: Not supported on Windows.
+  // [payload] is the encrypted data. An empty payload returns
+  // [BiometricError.invalidInput] without showing a prompt.
+  // [keyAlias] specifies which key to decrypt with. Defaults to the default alias.
+  // [config] contains platform-specific options. See [DecryptConfig].
+  // [promptMessage] is the message shown to the user during authentication.
+  virtual void DecryptBytes(
+    const std::vector<uint8_t>& payload,
+    const std::string* key_alias,
     const DecryptConfig* config,
     const std::string* prompt_message,
     std::function<void(ErrorOr<DecryptResult> reply)> result) = 0;

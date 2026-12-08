@@ -770,6 +770,50 @@ class SoftwareBiometricPlatform extends BiometricSignaturePlatform {
       'config': config,
       'promptMessage': promptMessage,
     }));
+    return _decrypt(keyAlias, asText: true, decodePayload: () {
+      if (payload.trim().isEmpty) return (null, 'Payload is required');
+      // Like the plugin, decode before touching the key, so malformed input,
+      // or input that decodes to nothing, is invalidInput before any prompt.
+      try {
+        final data = payloadFormat == PayloadFormat.hex
+            ? fromHex(payload)
+            : _decodeBase64(payload);
+        return data.isEmpty ? (null, 'Invalid payload') : (data, null);
+      } on FormatException {
+        return (null, 'Invalid payload');
+      }
+    });
+  }
+
+  @override
+  Future<DecryptResult> decryptBytes(
+    Uint8List payload,
+    String? keyAlias,
+    DecryptConfig? config,
+    String? promptMessage,
+  ) async {
+    calls.add(FakeCall('decryptBytes', keyAlias: keyAlias, arguments: {
+      'payload': payload,
+      'config': config,
+      'promptMessage': promptMessage,
+    }));
+    return _decrypt(
+      keyAlias,
+      asText: false,
+      decodePayload: () => payload.isEmpty
+          ? (null, 'Payload is required')
+          : (Uint8List.fromList(payload), null),
+    );
+  }
+
+  /// What `decrypt` and `decryptBytes` share. [decodePayload] returns the
+  /// ciphertext, or why the payload is invalid; [asText] says whether the
+  /// plaintext is returned as text (and must then be UTF-8) or as bytes.
+  Future<DecryptResult> _decrypt(
+    String? keyAlias, {
+    required bool asText,
+    required (Uint8List?, String?) Function() decodePayload,
+  }) async {
     await _delay();
     DecryptResult error(BiometricError code, String message) =>
         DecryptResult(code: code, error: message);
@@ -783,21 +827,9 @@ class SoftwareBiometricPlatform extends BiometricSignaturePlatform {
     if (scripted != null) {
       return error(scripted.$1, scripted.$2 ?? 'Scripted ${scripted.$1.name}');
     }
-    if (payload.trim().isEmpty) {
-      return error(BiometricError.invalidInput, 'Payload is required');
-    }
-    // Like the plugin, decode before touching the key, so malformed input, or
-    // input that decodes to nothing, is invalidInput before any prompt.
-    final Uint8List data;
-    try {
-      data = payloadFormat == PayloadFormat.hex
-          ? fromHex(payload)
-          : _decodeBase64(payload);
-    } on FormatException {
-      return error(BiometricError.invalidInput, 'Invalid payload');
-    }
-    if (data.isEmpty) {
-      return error(BiometricError.invalidInput, 'Invalid payload');
+    final (data, problem) = decodePayload();
+    if (data == null) {
+      return error(BiometricError.invalidInput, problem ?? 'Invalid payload');
     }
     final key = _keys[_k(keyAlias)];
     if (key == null) {
@@ -848,6 +880,13 @@ class SoftwareBiometricPlatform extends BiometricSignaturePlatform {
       }
     } catch (e) {
       return error(BiometricError.unknown, 'Decryption Error: $e');
+    }
+    if (!asText) {
+      return DecryptResult(
+        decryptedBytes: plain,
+        code: BiometricError.success,
+        authenticationType: _authTypeFor(key),
+      );
     }
     final String text;
     try {

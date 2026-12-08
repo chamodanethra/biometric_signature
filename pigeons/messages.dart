@@ -278,6 +278,7 @@ class SignatureResult {
 }
 
 class DecryptResult {
+  /// The plaintext as text. Set by `decrypt`, null from `decryptBytes`.
   String? decryptedData;
   String? error;
   BiometricError? code;
@@ -288,6 +289,9 @@ class DecryptResult {
   /// See [AuthenticationType] for how inference is performed when the
   /// platform does not report the method directly.
   AuthenticationType? authenticationType;
+
+  /// The plaintext as bytes. Set by `decryptBytes`, null from `decrypt`.
+  Uint8List? decryptedBytes;
 }
 
 /// Detailed information about existing biometric keys.
@@ -815,6 +819,27 @@ abstract class BiometricSignatureApi {
     String payload,
     String? keyAlias,
     PayloadFormat payloadFormat,
+    DecryptConfig? config,
+    String? promptMessage,
+  );
+
+  /// Decrypts data and returns the plaintext as bytes.
+  ///
+  /// The same operation as [decrypt], with the same keys and prompts, but
+  /// binary on both sides: [payload] is the ciphertext itself and the
+  /// plaintext comes back in [DecryptResult.decryptedBytes], whatever it
+  /// contains. [decrypt] can only return plaintext that is UTF-8 text.
+  ///
+  /// Note: Not supported on Windows.
+  /// [payload] is the encrypted data. An empty payload returns
+  /// [BiometricError.invalidInput] without showing a prompt.
+  /// [keyAlias] specifies which key to decrypt with. Defaults to the default alias.
+  /// [config] contains platform-specific options. See [DecryptConfig].
+  /// [promptMessage] is the message shown to the user during authentication.
+  @async
+  DecryptResult decryptBytes(
+    Uint8List payload,
+    String? keyAlias,
     DecryptConfig? config,
     String? promptMessage,
   );

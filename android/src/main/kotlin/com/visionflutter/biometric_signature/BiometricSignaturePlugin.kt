@@ -700,6 +700,23 @@ class BiometricSignaturePlugin : FlutterPlugin, BiometricSignatureApi, ActivityA
             return
         }
 
+        decryptPayload(encryptedBytes, keyAlias, config, promptMessage, asText = true, callback)
+    }
+
+    /**
+     * Decrypts [encryptedBytes] with the key stored for [keyAlias]: what
+     * `decrypt` and `decryptBytes` share once the payload is decoded.
+     * [asText] says which of the two results the caller gets (see
+     * [decryptedResult]).
+     */
+    private fun decryptPayload(
+        encryptedBytes: ByteArray,
+        keyAlias: String?,
+        config: DecryptConfig?,
+        promptMessage: String?,
+        asText: Boolean,
+        callback: (Result<DecryptResult>) -> Unit
+    ) {
         pluginScope.launch {
             try {
                 val mode = keyManager.inferKeyModeFromKeystore(keyAlias) ?: throw KeyNotFoundException("Keys not found")
@@ -730,7 +747,7 @@ class BiometricSignaturePlugin : FlutterPlugin, BiometricSignatureApi, ActivityA
                                     ?: throw KeyNotFoundException("RSA key not found")
                                 // Same parameters as the prompted path (decryptRsa).
                                 val cipher = openRsaDecryptCipher(entry.privateKey)
-                                String(cipher.doFinal(encryptedBytes), Charsets.UTF_8)
+                                cipher.doFinal(encryptedBytes)
                             }
 
                             KeyMode.HYBRID_EC -> {
@@ -742,15 +759,7 @@ class BiometricSignaturePlugin : FlutterPlugin, BiometricSignatureApi, ActivityA
                             else -> throw SecurityException("Unsupported decryption mode")
                         }
                     }
-                    callback(
-                        Result.success(
-                            DecryptResult(
-                                decryptedData = data,
-                                code = BiometricError.SUCCESS,
-                                authenticationType = AuthenticationType.UNKNOWN
-                            )
-                        )
-                    )
+                    deliverDecrypted(data, asText, AuthenticationType.UNKNOWN, callback)
                     return@launch
                 }
 
@@ -802,15 +811,7 @@ class BiometricSignaturePlugin : FlutterPlugin, BiometricSignatureApi, ActivityA
                     else -> throw SecurityException("Unsupported decryption mode")
                 }
 
-                callback(
-                    Result.success(
-                        DecryptResult(
-                            decryptedData = success.data,
-                            code = BiometricError.SUCCESS,
-                            authenticationType = success.authenticationType
-                        )
-                    )
-                )
+                deliverDecrypted(success.data, asText, success.authenticationType, callback)
 
             } catch (e: CancellationException) {
                 throw e
@@ -827,7 +828,7 @@ class BiometricSignaturePlugin : FlutterPlugin, BiometricSignatureApi, ActivityA
         }
     }
 
-    private data class DecryptSuccess(val data: String, val authenticationType: AuthenticationType)
+    private class DecryptSuccess(val data: ByteArray, val authenticationType: AuthenticationType)
 
     private suspend fun decryptRsa(
         activity: FlutterFragmentActivity,
@@ -860,7 +861,7 @@ class BiometricSignaturePlugin : FlutterPlugin, BiometricSignatureApi, ActivityA
             authenticatedCipher.doFinal(encryptedBytes)
         }
 
-        return DecryptSuccess(String(decrypted, Charsets.UTF_8), successOutcome.authenticationType)
+        return DecryptSuccess(decrypted, successOutcome.authenticationType)
     }
 
     /**
@@ -1227,6 +1228,20 @@ class BiometricSignaturePlugin : FlutterPlugin, BiometricSignatureApi, ActivityA
         )
     }
 
+    override fun decryptBytes(
+        payload: ByteArray,
+        keyAlias: String?,
+        config: DecryptConfig?,
+        promptMessage: String?,
+        callback: (Result<DecryptResult>) -> Unit
+    ) {
+        if (payload.isEmpty()) {
+            callback(Result.success(DecryptResult(code = BiometricError.INVALID_INPUT, error = "Payload is required")))
+            return
+        }
+        decryptPayload(payload, keyAlias, config, promptMessage, asText = false, callback)
+    }
+
     override fun supportedDecryptionAlgorithms(
         algorithmsToCheck: List<DecryptionAlgorithm>?,
         callback: (Result<List<DecryptionAlgorithm>>) -> Unit
@@ -1242,5 +1257,40 @@ class BiometricSignaturePlugin : FlutterPlugin, BiometricSignatureApi, ActivityA
             }
             callback(Result.success(supported))
         }
+    }
+
+    /**
+     * Hands a decrypted [plaintext] to the caller: as a string for `decrypt`,
+     * which has always decoded it as UTF-8, or as the bytes themselves for
+     * `decryptBytes`.
+     *
+     * For `decrypt` the array was only ever a step on the way to the string,
+     * so it is cleared here. For `decryptBytes` it is the result, and the
+     * caller's to clear.
+     */
+    private fun deliverDecrypted(
+        plaintext: ByteArray,
+        asText: Boolean,
+        authenticationType: AuthenticationType,
+        callback: (Result<DecryptResult>) -> Unit
+    ) {
+        val result = if (asText) {
+            try {
+                DecryptResult(
+                    decryptedData = String(plaintext, Charsets.UTF_8),
+                    code = BiometricError.SUCCESS,
+                    authenticationType = authenticationType
+                )
+            } finally {
+                plaintext.fill(0)
+            }
+        } else {
+            DecryptResult(
+                decryptedBytes = plaintext,
+                code = BiometricError.SUCCESS,
+                authenticationType = authenticationType
+            )
+        }
+        callback(Result.success(result))
     }
 }

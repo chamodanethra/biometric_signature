@@ -628,8 +628,10 @@ class DecryptResult {
     this.error,
     this.code,
     this.authenticationType,
+    this.decryptedBytes,
   });
 
+  /// The plaintext as text. Set by `decrypt`, null from `decryptBytes`.
   String? decryptedData;
 
   String? error;
@@ -643,12 +645,16 @@ class DecryptResult {
   /// platform does not report the method directly.
   AuthenticationType? authenticationType;
 
+  /// The plaintext as bytes. Set by `decryptBytes`, null from `decrypt`.
+  Uint8List? decryptedBytes;
+
   List<Object?> _toList() {
     return <Object?>[
       decryptedData,
       error,
       code,
       authenticationType,
+      decryptedBytes,
     ];
   }
 
@@ -663,6 +669,7 @@ class DecryptResult {
       error: result[1] as String?,
       code: result[2] as BiometricError?,
       authenticationType: result[3] as AuthenticationType?,
+      decryptedBytes: result[4] as Uint8List?,
     );
   }
 
@@ -1721,6 +1728,51 @@ class BiometricSignatureApi {
     );
     final Future<Object?> pigeonVar_sendFuture = pigeonVar_channel.send(
         <Object?>[payload, keyAlias, payloadFormat, config, promptMessage]);
+    final List<Object?>? pigeonVar_replyList =
+        await pigeonVar_sendFuture as List<Object?>?;
+    if (pigeonVar_replyList == null) {
+      throw _createConnectionError(pigeonVar_channelName);
+    } else if (pigeonVar_replyList.length > 1) {
+      throw PlatformException(
+        code: pigeonVar_replyList[0]! as String,
+        message: pigeonVar_replyList[1] as String?,
+        details: pigeonVar_replyList[2],
+      );
+    } else if (pigeonVar_replyList[0] == null) {
+      throw PlatformException(
+        code: 'null-error',
+        message: 'Host platform returned null value for non-null return value.',
+      );
+    } else {
+      return (pigeonVar_replyList[0] as DecryptResult?)!;
+    }
+  }
+
+  /// Decrypts data and returns the plaintext as bytes.
+  ///
+  /// The same operation as [decrypt], with the same keys and prompts, but
+  /// binary on both sides: [payload] is the ciphertext itself and the
+  /// plaintext comes back in [DecryptResult.decryptedBytes], whatever it
+  /// contains. [decrypt] can only return plaintext that is UTF-8 text.
+  ///
+  /// Note: Not supported on Windows.
+  /// [payload] is the encrypted data. An empty payload returns
+  /// [BiometricError.invalidInput] without showing a prompt.
+  /// [keyAlias] specifies which key to decrypt with. Defaults to the default alias.
+  /// [config] contains platform-specific options. See [DecryptConfig].
+  /// [promptMessage] is the message shown to the user during authentication.
+  Future<DecryptResult> decryptBytes(Uint8List payload, String? keyAlias,
+      DecryptConfig? config, String? promptMessage) async {
+    final String pigeonVar_channelName =
+        'dev.flutter.pigeon.biometric_signature.BiometricSignatureApi.decryptBytes$pigeonVar_messageChannelSuffix';
+    final BasicMessageChannel<Object?> pigeonVar_channel =
+        BasicMessageChannel<Object?>(
+      pigeonVar_channelName,
+      pigeonChannelCodec,
+      binaryMessenger: pigeonVar_binaryMessenger,
+    );
+    final Future<Object?> pigeonVar_sendFuture = pigeonVar_channel
+        .send(<Object?>[payload, keyAlias, config, promptMessage]);
     final List<Object?>? pigeonVar_replyList =
         await pigeonVar_sendFuture as List<Object?>?;
     if (pigeonVar_replyList == null) {

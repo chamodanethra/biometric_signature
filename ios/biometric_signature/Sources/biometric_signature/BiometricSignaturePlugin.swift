@@ -869,6 +869,20 @@ public class BiometricSignaturePlugin: NSObject, FlutterPlugin, BiometricSignatu
             return
         }
 
+        decryptCiphertext(ciphertext, keyAlias: keyAlias, config: config, promptMessage: promptMessage, asText: true, completion: completion)
+    }
+
+    /// Decrypts `ciphertext` with the key stored for `keyAlias`: what `decrypt`
+    /// and `decryptBytes` share once the payload is decoded. `asText` says
+    /// which of the two results the caller gets (see `decryptedResult`).
+    private func decryptCiphertext(
+        _ ciphertext: Data,
+        keyAlias: String?,
+        config: DecryptConfig?,
+        promptMessage: String?,
+        asText: Bool,
+        completion: @escaping (Result<DecryptResult, Error>) -> Void
+    ) {
         // ML-DSA is a signature algorithm: there is nothing to decrypt with.
         if MLDSAKeyStore.exists(keyAlias) {
             completion(.success(DecryptResult(decryptedData: nil, error: "ML-DSA keys can only sign", code: .notSupported)))
@@ -886,14 +900,14 @@ public class BiometricSignaturePlugin: NSObject, FlutterPlugin, BiometricSignatu
 
 #if os(macOS)
         if hasRsaKey(keyAlias) {
-             performRsaDecryption(keyAlias: keyAlias, ciphertext: ciphertext, prompt: prompt, cancelTitle: cancelTitle, authenticationType: authType, completion: completion)
+             performRsaDecryption(keyAlias: keyAlias, ciphertext: ciphertext, prompt: prompt, cancelTitle: cancelTitle, authenticationType: authType, asText: asText, completion: completion)
         } else {
-             performEcDecryption(keyAlias: keyAlias, ciphertext: ciphertext, prompt: prompt, cancelTitle: cancelTitle, authenticationType: authType, completion: completion)
+             performEcDecryption(keyAlias: keyAlias, ciphertext: ciphertext, prompt: prompt, cancelTitle: cancelTitle, authenticationType: authType, asText: asText, completion: completion)
         }
 #else
         if hasRsaKey(keyAlias) {
             // Already on the v10+ hybrid path: a wrapped RSA blob exists.
-            performRsaDecryption(keyAlias: keyAlias, ciphertext: ciphertext, prompt: prompt, cancelTitle: cancelTitle, authenticationType: authType, completion: completion)
+            performRsaDecryption(keyAlias: keyAlias, ciphertext: ciphertext, prompt: prompt, cancelTitle: cancelTitle, authenticationType: authType, asText: asText, completion: completion)
         } else if keyAlias == nil
                     && !hasEcKey(nil)
                     && hasLegacyUnwrappedRsaKeyForMigration() {
@@ -903,7 +917,7 @@ public class BiometricSignaturePlugin: NSObject, FlutterPlugin, BiometricSignatu
             migrateToSecureEnclave(prompt: prompt) { result in
                 switch result {
                 case .success:
-                    self.performRsaDecryption(keyAlias: keyAlias, ciphertext: ciphertext, prompt: prompt, cancelTitle: cancelTitle, authenticationType: authType, completion: completion)
+                    self.performRsaDecryption(keyAlias: keyAlias, ciphertext: ciphertext, prompt: prompt, cancelTitle: cancelTitle, authenticationType: authType, asText: asText, completion: completion)
                 case .failure(let error):
                     let msg = (error as? PigeonError)?.message ?? (error as NSError).localizedDescription
                     completion(.success(DecryptResult(decryptedData: nil, error: "Migration Error: \(msg)", code: .unknown)))
@@ -911,7 +925,7 @@ public class BiometricSignaturePlugin: NSObject, FlutterPlugin, BiometricSignatu
             }
         } else {
             // Default: EC key (created via v10+ createKeys as an ECDSA P-256 key).
-            performEcDecryption(keyAlias: keyAlias, ciphertext: ciphertext, prompt: prompt, cancelTitle: cancelTitle, authenticationType: authType, completion: completion)
+            performEcDecryption(keyAlias: keyAlias, ciphertext: ciphertext, prompt: prompt, cancelTitle: cancelTitle, authenticationType: authType, asText: asText, completion: completion)
         }
 #endif
     }
@@ -1807,7 +1821,7 @@ public class BiometricSignaturePlugin: NSObject, FlutterPlugin, BiometricSignatu
         )))
     }
 
-    private func performRsaDecryption(keyAlias: String?, ciphertext: Data, prompt: String, cancelTitle: String?, authenticationType: AuthenticationType, completion: @escaping (Result<DecryptResult, Error>) -> Void) {
+    private func performRsaDecryption(keyAlias: String?, ciphertext: Data, prompt: String, cancelTitle: String?, authenticationType: AuthenticationType, asText: Bool, completion: @escaping (Result<DecryptResult, Error>) -> Void) {
         let keyResult = unwrapRsaKey(keyAlias: keyAlias, prompt: prompt, cancelTitle: cancelTitle)
         guard let rsaPrivateKey = keyResult.key else {
                let failure = refineFailure(keyResult.error, "Failed to access/unwrap RSA key", keyAlias: keyAlias)
@@ -1829,15 +1843,15 @@ public class BiometricSignaturePlugin: NSObject, FlutterPlugin, BiometricSignatu
             decryptedData = pkcs1Result
         }
 
-        guard let str = String(data: decryptedData, encoding: .utf8) else {
+        guard let result = Self.decryptedResult(decryptedData, asText: asText, authenticationType: authenticationType) else {
             completion(.success(DecryptResult(decryptedData: nil, error: "Decryption Error: Invalid UTF-8", code: .unknown)))
             return
         }
 
-        completion(.success(DecryptResult(decryptedData: str, error: nil, code: .success, authenticationType: authenticationType)))
+        completion(.success(result))
     }
 
-    private func performEcDecryption(keyAlias: String?, ciphertext: Data, prompt: String, cancelTitle: String?, authenticationType: AuthenticationType, completion: @escaping (Result<DecryptResult, Error>) -> Void) {
+    private func performEcDecryption(keyAlias: String?, ciphertext: Data, prompt: String, cancelTitle: String?, authenticationType: AuthenticationType, asText: Bool, completion: @escaping (Result<DecryptResult, Error>) -> Void) {
          let keyResult = getEcPrivateKey(keyAlias: keyAlias, prompt: prompt, cancelTitle: cancelTitle)
          guard let ecKey = keyResult.key else {
                let failure = refineFailure(keyResult.error, "EC Key not found or auth failed", keyAlias: keyAlias)
@@ -1855,13 +1869,13 @@ public class BiometricSignaturePlugin: NSObject, FlutterPlugin, BiometricSignatu
 
         var error: Unmanaged<CFError>?
         guard let decrypted = SecKeyCreateDecryptedData(ecKey, .eciesEncryptionStandardX963SHA256AESGCM, ciphertext as CFData, &error) as Data?,
-              let str = String(data: decrypted, encoding: .utf8) else {
+              let result = Self.decryptedResult(decrypted, asText: asText, authenticationType: authenticationType) else {
              let msg = error?.takeRetainedValue().localizedDescription ?? "Unknown"
              let failure = refineFailure(.unknown, "Decryption Error: \(msg)", keyAlias: keyAlias)
              completion(.success(DecryptResult(decryptedData: nil, error: failure.message, code: failure.code)))
              return
         }
-        completion(.success(DecryptResult(decryptedData: str, error: nil, code: .success, authenticationType: authenticationType)))
+        completion(.success(result))
     }
 
     // MARK: - Helpers
@@ -2322,6 +2336,44 @@ public class BiometricSignaturePlugin: NSObject, FlutterPlugin, BiometricSignatu
              data.append(byte)
          }
          return data
+    }
+}
+
+// MARK: - Decrypting to bytes
+
+extension BiometricSignaturePlugin {
+    func decryptBytes(
+        payload: FlutterStandardTypedData,
+        keyAlias: String?,
+        config: DecryptConfig?,
+        promptMessage: String?,
+        completion: @escaping (Result<DecryptResult, Error>) -> Void
+    ) {
+        let ciphertext = payload.data
+        guard !ciphertext.isEmpty else {
+            completion(.success(DecryptResult(error: "Payload is required", code: .invalidInput)))
+            return
+        }
+        decryptCiphertext(ciphertext, keyAlias: keyAlias, config: config, promptMessage: promptMessage, asText: false, completion: completion)
+    }
+
+    /// The result of a successful decryption: the plaintext as text for
+    /// `decrypt`, or as the bytes themselves for `decryptBytes`. Nil when text
+    /// was asked for and the plaintext isn't UTF-8.
+    fileprivate static func decryptedResult(
+        _ plaintext: Data,
+        asText: Bool,
+        authenticationType: AuthenticationType
+    ) -> DecryptResult? {
+        guard asText else {
+            return DecryptResult(
+                code: .success,
+                authenticationType: authenticationType,
+                decryptedBytes: FlutterStandardTypedData(bytes: plaintext)
+            )
+        }
+        guard let text = String(data: plaintext, encoding: .utf8) else { return nil }
+        return DecryptResult(decryptedData: text, code: .success, authenticationType: authenticationType)
     }
 }
 

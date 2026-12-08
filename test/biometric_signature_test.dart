@@ -6,8 +6,9 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:plugin_platform_interface/plugin_platform_interface.dart';
 
 /// A platform written before `biometricAuthAvailableWithStrength`,
-/// `listKeyAliases`, `supportedKeyTypes` and `supportedDecryptionAlgorithms`
-/// existed: it only overrides `biometricAuthAvailable()`.
+/// `listKeyAliases`, `supportedKeyTypes`, `decryptBytes` and
+/// `supportedDecryptionAlgorithms` existed: it only overrides
+/// `biometricAuthAvailable()`.
 class LegacyBiometricSignaturePlatform extends BiometricSignaturePlatform {
   @override
   Future<BiometricAvailability> biometricAuthAvailable() async =>
@@ -214,6 +215,30 @@ class MockBiometricSignaturePlatform
     );
   }
 
+  /// What the last `decryptBytes` call was asked to decrypt, and with which
+  /// key.
+  Uint8List? lastDecryptBytesPayload;
+  String? lastDecryptBytesAlias;
+
+  /// "Decrypts" by reversing the payload, so a test can tell that the bytes
+  /// went through unchanged in both directions.
+  @override
+  Future<DecryptResult> decryptBytes(
+    Uint8List payload,
+    String? keyAlias,
+    DecryptConfig? config,
+    String? promptMessage,
+  ) async {
+    if (_shouldThrowError) throw Exception('Decryption failed');
+
+    lastDecryptBytesPayload = payload;
+    lastDecryptBytesAlias = keyAlias;
+    return DecryptResult(
+      decryptedBytes: Uint8List.fromList(payload.reversed.toList()),
+      code: BiometricError.success,
+    );
+  }
+
   @override
   Future<SimplePromptResult> simplePrompt(
     String promptMessage,
@@ -326,6 +351,10 @@ void main() {
       );
       await expectLater(
         BiometricSignature().supportedKeyTypes(),
+        throwsUnimplementedError,
+      );
+      await expectLater(
+        BiometricSignature().decryptBytes(payload: Uint8List.fromList([1])),
         throwsUnimplementedError,
       );
       await expectLater(
@@ -665,6 +694,52 @@ void main() {
           payload: 'encrypted_payload',
           payloadFormat: PayloadFormat.base64,
         ),
+        throwsException,
+      );
+    });
+  });
+
+  group('decryptBytes', () {
+    late BiometricSignature biometricSignature;
+    late MockBiometricSignaturePlatform fakePlatform;
+
+    // Not valid UTF-8 in either direction: `decrypt` could not return it.
+    final payload = Uint8List.fromList([0x00, 0xff, 0xfe, 0x80, 0x01]);
+
+    setUp(() {
+      biometricSignature = BiometricSignature();
+      fakePlatform = MockBiometricSignaturePlatform();
+      BiometricSignaturePlatform.instance = fakePlatform;
+    });
+
+    test('passes the payload as bytes and returns the plaintext as bytes',
+        () async {
+      final result = await biometricSignature.decryptBytes(payload: payload);
+
+      expect(fakePlatform.lastDecryptBytesPayload, payload);
+      expect(fakePlatform.lastDecryptBytesAlias, isNull);
+      expect(result.code, BiometricError.success);
+      expect(result.decryptedBytes, [0x01, 0x80, 0xfe, 0xff, 0x00]);
+      expect(result.decryptedData, isNull);
+    });
+
+    test('passes the alias and the config', () async {
+      final result = await biometricSignature.decryptBytes(
+        payload: payload,
+        keyAlias: 'vault',
+        config: DecryptConfig(allowDeviceCredentials: true),
+        promptMessage: 'Open the vault',
+      );
+
+      expect(fakePlatform.lastDecryptBytesAlias, 'vault');
+      expect(result.code, BiometricError.success);
+    });
+
+    test('Error handling', () async {
+      fakePlatform.setShouldThrowError(true);
+
+      expect(
+        () => biometricSignature.decryptBytes(payload: payload),
         throwsException,
       );
     });
@@ -1044,6 +1119,8 @@ void main() {
         'biometricAuthAvailable',
         'listKeyAliases',
         'supportedKeyTypes',
+        'decrypt',
+        'decryptBytes',
         'supportedDecryptionAlgorithms',
       ]) {
         messenger().setMockMessageHandler('$channelPrefix.$method', null);
@@ -1320,6 +1397,43 @@ void main() {
       );
     });
 
+    test('decryptBytes sends the payload as bytes and decodes the plaintext',
+        () async {
+      // Bytes a string could not carry.
+      final ciphertext = Uint8List.fromList([0xff, 0x00, 0xc3, 0x28]);
+      final plaintext = Uint8List.fromList([0x80, 0x00, 0xff]);
+      List<Object?>? sent;
+      messenger().setMockMessageHandler('$channelPrefix.decryptBytes', (
+        ByteData? message,
+      ) async {
+        sent = codec.decodeMessage(message)! as List<Object?>;
+        return codec.encodeMessage(<Object?>[
+          DecryptResult(
+            decryptedBytes: plaintext,
+            code: BiometricError.success,
+            authenticationType: AuthenticationType.biometric,
+          ),
+        ]);
+      });
+
+      final result = await BiometricSignature().decryptBytes(
+        payload: ciphertext,
+        keyAlias: 'vault',
+        config: DecryptConfig(cancelButtonText: 'Not now'),
+        promptMessage: 'Open',
+      );
+
+      expect(sent, hasLength(4));
+      expect(sent![0], ciphertext);
+      expect(sent![1], 'vault');
+      expect((sent![2] as DecryptConfig?)?.cancelButtonText, 'Not now');
+      expect(sent![3], 'Open');
+      expect(result.code, BiometricError.success);
+      expect(result.decryptedBytes, plaintext);
+      expect(result.decryptedData, isNull);
+      expect(result.authenticationType, AuthenticationType.biometric);
+    });
+
     test('DecryptionAlgorithm keeps its wire indices', () {
       // Pigeon sends an enum as its index: values may only be appended.
       expect(DecryptionAlgorithm.values, [DecryptionAlgorithm.classical]);
@@ -1385,6 +1499,24 @@ void main() {
       ]);
       expect(all, {DecryptionAlgorithm.classical});
       expect(one, {DecryptionAlgorithm.classical});
+    });
+
+    test('decrypt still decodes a text result', () async {
+      messenger().setMockMessageHandler('$channelPrefix.decrypt', (
+        ByteData? message,
+      ) async {
+        return codec.encodeMessage(<Object?>[
+          DecryptResult(decryptedData: 'hello', code: BiometricError.success),
+        ]);
+      });
+
+      final result = await BiometricSignature().decrypt(
+        payload: 'AA==',
+        payloadFormat: PayloadFormat.base64,
+      );
+
+      expect(result.decryptedData, 'hello');
+      expect(result.decryptedBytes, isNull);
     });
   });
 }

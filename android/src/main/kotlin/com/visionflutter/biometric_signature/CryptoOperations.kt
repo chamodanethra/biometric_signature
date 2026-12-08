@@ -93,11 +93,12 @@ class CryptoOperations(
         }
     }
 
+    /** Decrypts an ECIES payload. The caller owns the returned plaintext. */
     fun performEciesDecryption(
         keyAlias: String?,
         unwrapCipher: Cipher,
         data: ByteArray
-    ): String {
+    ): ByteArray {
         requireEciesPayload(data)
         val wrappedFilename = Constants.ecWrappedFilename(keyAlias)
         val wrapped = fileIO.readFileIfExists(wrappedFilename)
@@ -138,11 +139,10 @@ class CryptoOperations(
 
             try {
                 val aesKey = SecretKeySpec(aesKeyBytes, "AES")
-                val decrypted = Cipher.getInstance("AES/GCM/NoPadding").run {
+                return Cipher.getInstance("AES/GCM/NoPadding").run {
                     init(Cipher.DECRYPT_MODE, aesKey, GCMParameterSpec(Constants.GCM_TAG_BITS, gcmIv))
                     doFinal(ciphertextWithTag)
                 }
-                return String(decrypted, Charsets.UTF_8)
             } finally {
                 aesKeyBytes.fill(0)
                 gcmIv.fill(0)

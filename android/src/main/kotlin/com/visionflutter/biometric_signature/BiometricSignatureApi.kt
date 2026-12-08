@@ -682,6 +682,7 @@ data class SignatureResult (
 
 /** Generated class from Pigeon that represents data sent in messages. */
 data class DecryptResult (
+  /** The plaintext as text. Set by `decrypt`, null from `decryptBytes`. */
   val decryptedData: String? = null,
   val error: String? = null,
   val code: BiometricError? = null,
@@ -692,7 +693,9 @@ data class DecryptResult (
    * See [AuthenticationType] for how inference is performed when the
    * platform does not report the method directly.
    */
-  val authenticationType: AuthenticationType? = null
+  val authenticationType: AuthenticationType? = null,
+  /** The plaintext as bytes. Set by `decryptBytes`, null from `decrypt`. */
+  val decryptedBytes: ByteArray? = null
 )
  {
   companion object {
@@ -701,7 +704,8 @@ data class DecryptResult (
       val error = pigeonVar_list[1] as String?
       val code = pigeonVar_list[2] as BiometricError?
       val authenticationType = pigeonVar_list[3] as AuthenticationType?
-      return DecryptResult(decryptedData, error, code, authenticationType)
+      val decryptedBytes = pigeonVar_list[4] as ByteArray?
+      return DecryptResult(decryptedData, error, code, authenticationType, decryptedBytes)
     }
   }
   fun toList(): List<Any?> {
@@ -710,6 +714,7 @@ data class DecryptResult (
       error,
       code,
       authenticationType,
+      decryptedBytes,
     )
   }
   override fun equals(other: Any?): Boolean {
@@ -1581,6 +1586,22 @@ interface BiometricSignatureApi {
    */
   fun decrypt(payload: String, keyAlias: String?, payloadFormat: PayloadFormat, config: DecryptConfig?, promptMessage: String?, callback: (Result<DecryptResult>) -> Unit)
   /**
+   * Decrypts data and returns the plaintext as bytes.
+   *
+   * The same operation as [decrypt], with the same keys and prompts, but
+   * binary on both sides: [payload] is the ciphertext itself and the
+   * plaintext comes back in [DecryptResult.decryptedBytes], whatever it
+   * contains. [decrypt] can only return plaintext that is UTF-8 text.
+   *
+   * Note: Not supported on Windows.
+   * [payload] is the encrypted data. An empty payload returns
+   * [BiometricError.invalidInput] without showing a prompt.
+   * [keyAlias] specifies which key to decrypt with. Defaults to the default alias.
+   * [config] contains platform-specific options. See [DecryptConfig].
+   * [promptMessage] is the message shown to the user during authentication.
+   */
+  fun decryptBytes(payload: ByteArray, keyAlias: String?, config: DecryptConfig?, promptMessage: String?, callback: (Result<DecryptResult>) -> Unit)
+  /**
    * The decryption algorithms `createKeys` can create a key for on this
    * device, without prompting or creating anything.
    *
@@ -1800,6 +1821,29 @@ interface BiometricSignatureApi {
             val configArg = args[3] as DecryptConfig?
             val promptMessageArg = args[4] as String?
             api.decrypt(payloadArg, keyAliasArg, payloadFormatArg, configArg, promptMessageArg) { result: Result<DecryptResult> ->
+              val error = result.exceptionOrNull()
+              if (error != null) {
+                reply.reply(BiometricSignatureApiPigeonUtils.wrapError(error))
+              } else {
+                val data = result.getOrNull()
+                reply.reply(BiometricSignatureApiPigeonUtils.wrapResult(data))
+              }
+            }
+          }
+        } else {
+          channel.setMessageHandler(null)
+        }
+      }
+      run {
+        val channel = BasicMessageChannel<Any?>(binaryMessenger, "dev.flutter.pigeon.biometric_signature.BiometricSignatureApi.decryptBytes$separatedMessageChannelSuffix", codec)
+        if (api != null) {
+          channel.setMessageHandler { message, reply ->
+            val args = message as List<Any?>
+            val payloadArg = args[0] as ByteArray
+            val keyAliasArg = args[1] as String?
+            val configArg = args[2] as DecryptConfig?
+            val promptMessageArg = args[3] as String?
+            api.decryptBytes(payloadArg, keyAliasArg, configArg, promptMessageArg) { result: Result<DecryptResult> ->
               val error = result.exceptionOrNull()
               if (error != null) {
                 reply.reply(BiometricSignatureApiPigeonUtils.wrapError(error))

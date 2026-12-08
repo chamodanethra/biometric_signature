@@ -345,6 +345,23 @@ void main() {
       final unwrapped = await api.decrypt(
           payload: wrapped, payloadFormat: PayloadFormat.base64, keyAlias: 'v');
       expect(unwrapped.decryptedData, 'wrapped', reason: unwrapped.error);
+      // decryptBytes returns the plaintext itself, including bytes that are
+      // not UTF-8, which decrypt() cannot return.
+      final binary = Uint8List.fromList([0x00, 0xff, 0xfe, 0x80, 0x01]);
+      final binaryCt = scheme.encryptBytes(binary);
+      final asBytes = await api.decryptBytes(payload: binaryCt, keyAlias: 'v');
+      expect(asBytes.code, BiometricError.success, reason: asBytes.error);
+      expect(asBytes.decryptedBytes, binary);
+      expect(asBytes.decryptedData, isNull);
+      final asText = await api.decrypt(
+          payload: base64.encode(binaryCt),
+          payloadFormat: PayloadFormat.base64,
+          keyAlias: 'v');
+      expect(asText.code, BiometricError.unknown);
+      expect(asText.decryptedData, isNull);
+      final empty =
+          await api.decryptBytes(payload: Uint8List(0), keyAlias: 'v');
+      expect(empty.code, BiometricError.invalidInput);
       // getKeyInfo resolves to the same scheme.
       final info = await api.getKeyInfo(keyAlias: 'v');
       final again = EncryptionTarget.resolve(

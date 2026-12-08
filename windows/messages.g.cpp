@@ -567,11 +567,13 @@ DecryptResult::DecryptResult(
   const std::string* decrypted_data,
   const std::string* error,
   const BiometricError* code,
-  const AuthenticationType* authentication_type)
+  const AuthenticationType* authentication_type,
+  const std::vector<uint8_t>* decrypted_bytes)
  : decrypted_data_(decrypted_data ? std::optional<std::string>(*decrypted_data) : std::nullopt),
     error_(error ? std::optional<std::string>(*error) : std::nullopt),
     code_(code ? std::optional<BiometricError>(*code) : std::nullopt),
-    authentication_type_(authentication_type ? std::optional<AuthenticationType>(*authentication_type) : std::nullopt) {}
+    authentication_type_(authentication_type ? std::optional<AuthenticationType>(*authentication_type) : std::nullopt),
+    decrypted_bytes_(decrypted_bytes ? std::optional<std::vector<uint8_t>>(*decrypted_bytes) : std::nullopt) {}
 
 const std::string* DecryptResult::decrypted_data() const {
   return decrypted_data_ ? &(*decrypted_data_) : nullptr;
@@ -625,13 +627,27 @@ void DecryptResult::set_authentication_type(const AuthenticationType& value_arg)
 }
 
 
+const std::vector<uint8_t>* DecryptResult::decrypted_bytes() const {
+  return decrypted_bytes_ ? &(*decrypted_bytes_) : nullptr;
+}
+
+void DecryptResult::set_decrypted_bytes(const std::vector<uint8_t>* value_arg) {
+  decrypted_bytes_ = value_arg ? std::optional<std::vector<uint8_t>>(*value_arg) : std::nullopt;
+}
+
+void DecryptResult::set_decrypted_bytes(const std::vector<uint8_t>& value_arg) {
+  decrypted_bytes_ = value_arg;
+}
+
+
 EncodableList DecryptResult::ToEncodableList() const {
   EncodableList list;
-  list.reserve(4);
+  list.reserve(5);
   list.push_back(decrypted_data_ ? EncodableValue(*decrypted_data_) : EncodableValue());
   list.push_back(error_ ? EncodableValue(*error_) : EncodableValue());
   list.push_back(code_ ? CustomEncodableValue(*code_) : EncodableValue());
   list.push_back(authentication_type_ ? CustomEncodableValue(*authentication_type_) : EncodableValue());
+  list.push_back(decrypted_bytes_ ? EncodableValue(*decrypted_bytes_) : EncodableValue());
   return list;
 }
 
@@ -652,6 +668,10 @@ DecryptResult DecryptResult::FromEncodableList(const EncodableList& list) {
   auto& encodable_authentication_type = list[3];
   if (!encodable_authentication_type.IsNull()) {
     decoded.set_authentication_type(std::any_cast<const AuthenticationType&>(std::get<CustomEncodableValue>(encodable_authentication_type)));
+  }
+  auto& encodable_decrypted_bytes = list[4];
+  if (!encodable_decrypted_bytes.IsNull()) {
+    decoded.set_decrypted_bytes(std::get<std::vector<uint8_t>>(encodable_decrypted_bytes));
   }
   return decoded;
 }
@@ -1989,6 +2009,41 @@ void BiometricSignatureApi::SetUp(
           const auto& encodable_prompt_message_arg = args.at(4);
           const auto* prompt_message_arg = std::get_if<std::string>(&encodable_prompt_message_arg);
           api->Decrypt(payload_arg, key_alias_arg, payload_format_arg, config_arg, prompt_message_arg, [reply](ErrorOr<DecryptResult>&& output) {
+            if (output.has_error()) {
+              reply(WrapError(output.error()));
+              return;
+            }
+            EncodableList wrapped;
+            wrapped.push_back(CustomEncodableValue(std::move(output).TakeValue()));
+            reply(EncodableValue(std::move(wrapped)));
+          });
+        } catch (const std::exception& exception) {
+          reply(WrapError(exception.what()));
+        }
+      });
+    } else {
+      channel.SetMessageHandler(nullptr);
+    }
+  }
+  {
+    BasicMessageChannel<> channel(binary_messenger, "dev.flutter.pigeon.biometric_signature.BiometricSignatureApi.decryptBytes" + prepended_suffix, &GetCodec());
+    if (api != nullptr) {
+      channel.SetMessageHandler([api](const EncodableValue& message, const flutter::MessageReply<EncodableValue>& reply) {
+        try {
+          const auto& args = std::get<EncodableList>(message);
+          const auto& encodable_payload_arg = args.at(0);
+          if (encodable_payload_arg.IsNull()) {
+            reply(WrapError("payload_arg unexpectedly null."));
+            return;
+          }
+          const auto& payload_arg = std::get<std::vector<uint8_t>>(encodable_payload_arg);
+          const auto& encodable_key_alias_arg = args.at(1);
+          const auto* key_alias_arg = std::get_if<std::string>(&encodable_key_alias_arg);
+          const auto& encodable_config_arg = args.at(2);
+          const auto* config_arg = encodable_config_arg.IsNull() ? nullptr : &(std::any_cast<const DecryptConfig&>(std::get<CustomEncodableValue>(encodable_config_arg)));
+          const auto& encodable_prompt_message_arg = args.at(3);
+          const auto* prompt_message_arg = std::get_if<std::string>(&encodable_prompt_message_arg);
+          api->DecryptBytes(payload_arg, key_alias_arg, config_arg, prompt_message_arg, [reply](ErrorOr<DecryptResult>&& output) {
             if (output.has_error()) {
               reply(WrapError(output.error()));
               return;
