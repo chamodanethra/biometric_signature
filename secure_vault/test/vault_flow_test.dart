@@ -194,6 +194,29 @@ void main() {
     expect(d.controller.keyState, VaultKeyState.healthy);
   });
 
+  test('Android: the server refuses an RSA key that only signs', () async {
+    final d = await TestDevice.start(DevicePlatform.android);
+    // An RSA key the vault did not create: without decryptionAlgorithms it
+    // only signs, and its public key doesn't show that. The server goes by
+    // what the device reports, and seals nothing to a key that can't open
+    // it.
+    final created = await d.services.api.createKeys(
+      keyAlias: 'vault',
+      config: CreateKeysConfig(keyTypes: [KeyType.rsa2048]),
+    );
+    expect(created.code, BiometricError.success, reason: created.error);
+    expect(created.decryptionAlgorithm, isNull);
+    final response = await d.services.client.register(
+      deviceId: d.services.repository.deviceId,
+      platform: DevicePlatform.android,
+      choice: VaultKeyChoice.rsa,
+      key: VaultKeyManager.materialFromCreation(created),
+    );
+    expect(response, isA<RegistrationRejected>());
+    expect((response as RegistrationRejected).reason, contains('signing-only'));
+    expect(await d.services.server.devices(), isEmpty);
+  });
+
   test(
       'Windows: no vault key is created, the server refuses a Windows key, '
       'and decrypt is notAvailable', () async {

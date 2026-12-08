@@ -30,13 +30,40 @@ void main() {
       expect(s.description, contains('empty shared info'));
     });
 
-    test('RSA → OAEP SHA-256 / MGF1-SHA-1, needs a key created to decrypt', () {
+    test('RSA created to decrypt → OAEP SHA-256 / MGF1-SHA-1', () {
       final s = EncryptionTarget.resolve(
-          platform: DevicePlatform.android, keyType: 'rsa2048', publicKey: rsa);
+        platform: DevicePlatform.android,
+        keyType: 'rsa2048',
+        publicKey: rsa,
+        decryptionAlgorithm: 'classical',
+      );
       expect(s, isA<RsaOaepScheme>());
       expect((s as RsaOaepScheme).mgf1, RsaOaepMgf1.sha1);
       expect(s.description, contains('decryptionAlgorithms'));
       expect(s.description, contains('MGF1 with SHA-1'));
+    });
+
+    test('RSA key that was not created to decrypt is unsupported', () {
+      // Its public key looks the same as one that decrypts: only what the
+      // plugin reports as decryptionAlgorithm tells them apart, and nothing
+      // may be sealed to a key that can't open it.
+      for (final keyType in ['rsa2048', 'rsa3072', null]) {
+        final s = EncryptionTarget.resolve(
+            platform: DevicePlatform.android, keyType: keyType, publicKey: rsa);
+        expect(s, isA<UnsupportedScheme>(), reason: '$keyType');
+        expect(s.description, contains('signing-only'));
+        expect(s.description, contains('decryptionAlgorithms'));
+        expect(() => s.encrypt('x'), throwsUnsupportedError);
+      }
+      // And an algorithm an RSA key can't have is not a reason to seal.
+      expect(
+          EncryptionTarget.resolve(
+            platform: DevicePlatform.android,
+            keyType: 'rsa2048',
+            publicKey: rsa,
+            decryptionAlgorithm: 'other',
+          ),
+          isA<UnsupportedScheme>());
     });
 
     test('EC signing-only key is unsupported', () {

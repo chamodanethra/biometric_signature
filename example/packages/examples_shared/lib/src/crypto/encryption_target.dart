@@ -250,15 +250,19 @@ abstract final class EncryptionTarget {
   /// [keyType] and [decryptionAlgorithm] are the names of the plugin's
   /// `KeyType` and `DecryptionAlgorithm` values (`result.keyType?.name`,
   /// `result.decryptionAlgorithm?.name`): strings, as a server receives
-  /// them, so that this file needs nothing from the plugin. Both are
-  /// optional, since the keys themselves say what they are; a
-  /// [decryptionAlgorithm] the keys contradict is unsupported.
+  /// them, so that this file needs nothing from the plugin. [keyType] is
+  /// optional, since the keys themselves say what they are. So is
+  /// [decryptionAlgorithm], with one exception: the public key of an Android
+  /// RSA key can't say whether the key was created to decrypt, so without
+  /// `classical` it counts as signing-only. A [decryptionAlgorithm] the keys
+  /// contradict is unsupported.
   ///
   /// - **Windows**: unsupported (`decrypt()` returns `notAvailable`).
   /// - **Android**: hybrid mode (`isHybridMode` or a `decryptingPublicKey`)
-  ///   → Android ECIES to `decryptingPublicKey`; RSA → OAEP SHA-256 /
-  ///   MGF1-SHA-1 to `publicKey`; an EC key without a decrypting key is
-  ///   signing-only.
+  ///   → Android ECIES to `decryptingPublicKey`; an RSA key created to
+  ///   decrypt (`decryptionAlgorithm: "classical"`) → OAEP SHA-256 /
+  ///   MGF1-SHA-1 to `publicKey`; an RSA key that wasn't, and an EC key
+  ///   without a decrypting key, are signing-only.
   /// - **iOS / macOS**: EC → Apple ECIES to `publicKey`; RSA → OAEP
   ///   SHA-256 / MGF1-SHA-256 to `decryptingPublicKey ?? publicKey`.
   /// - **Android / iOS / macOS with an X-Wing decryption key**
@@ -307,6 +311,20 @@ abstract final class EncryptionTarget {
         }
         final family = _family(keyType, publicKey);
         if (family == _KeyFamily.rsa) {
+          // The one case the key itself can't settle: an Android RSA key
+          // decrypts only if it was created to, and what the plugin reports
+          // as its decryptionAlgorithm is the only place that says so.
+          if (decryptionAlgorithm == null) {
+            return const UnsupportedScheme(
+              'RSA signing-only key: it was not created to decrypt. Recreate '
+              'it with decryptionAlgorithms: [DecryptionAlgorithm.classical] '
+              'to decrypt RSA-OAEP.',
+            );
+          }
+          if (decryptionAlgorithm != _classical) {
+            return UnsupportedScheme(
+                'Unexpected decryption algorithm "$decryptionAlgorithm".');
+          }
           return _oaep(publicKey!, RsaOaepMgf1.sha1);
         }
         if (family == _KeyFamily.ec) {

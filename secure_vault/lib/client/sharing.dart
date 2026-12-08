@@ -67,11 +67,15 @@ class VaultAddress {
       throw SharingException('The address is malformed: $e');
     }
     // The key itself says what it is (P-256, RSA or X-Wing), so no key type
-    // or algorithm name is needed here.
+    // is needed here. An address is only issued for a vault key, which is
+    // created to decrypt. That is the one thing an Android RSA key can't
+    // show, so the algorithm of the address's scheme is stated; the key
+    // still decides, and a scheme it contradicts is refused below.
     final derived = EncryptionTarget.resolve(
       platform: platform,
       publicKey: hybrid ? null : pem,
       decryptingPublicKey: hybrid ? pem : null,
+      decryptionAlgorithm: declared is HpkeXWingScheme ? 'xWing' : 'classical',
       isHybridMode: hybrid,
       hpkeInfo: vaultHpkeInfo,
     );

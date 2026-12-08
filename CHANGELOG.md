@@ -52,7 +52,7 @@ A key's algorithm and size are now one value, `KeyType`, and `createKeys` takes 
 * **API Explorer:** the Keys screen takes `keyTypes` and `decryptionAlgorithms` as ordered lists and shows which combination this device will create, or that it supports none, before the call. A *Best available* preset lists the key types strongest first. The Device screen shows `supportedKeyTypes()` and `supportedDecryptionAlgorithms()`.
 * **Passwordless Login** and **Step-up Banking** create their keys with `[KeyType.ecdsaP256, KeyType.rsa2048]`, which gives each platform the key it had before. **Secure Vault** lists exactly the key type the user chose, created to decrypt.
 * **Secure Vault:** *Check again*, on the setup and key status screens, no longer trips a Flutter assertion in debug builds. Its `setState` callback returned the future it assigned.
-* `examples_shared`: `EncryptionTarget.resolve` takes the names of a key's `keyType` and `decryptionAlgorithm`, and `SoftwareBiometricPlatform` picks from the preference lists as the plugin does.
+* `examples_shared`: `EncryptionTarget.resolve` takes the names of a key's `keyType` and `decryptionAlgorithm`, and `SoftwareBiometricPlatform` picks from the preference lists as the plugin does. With `decryptionAlgorithm`, the resolver no longer offers RSA-OAEP for an Android RSA key that was not created to decrypt: its public key looks the same as one that was.
 * Device tests: `integration_test/signature_types_test.dart` is now `key_types_test.dart`, and the Android instrumented `SignatureTypesTest` is `KeyTypesTest`. Both cover the preference lists. The Dart test also creates RSA-2048, P-256 and RSA-3072 keys that decrypt classically and has the plugin open what `examples_shared` seals to them.
 
 ## [13.4.0] - 2026-12-08
