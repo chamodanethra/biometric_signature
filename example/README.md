@@ -13,9 +13,9 @@ secrets), see the [scenario apps](#scenario-apps).
 | Screen | Plugin API | What to look at |
 |--------|------------|-----------------|
 | **Device** | `biometricAuthAvailable`, `isDeviceLockSet`, `supportedKeyTypes`, `supportedDecryptionAlgorithms` | `biometricStrength` (strong or weak, Android), every availability field, what `isDeviceLockSet` means on each platform, which key types and decryption algorithms this device can create keys for, and a capability matrix (key types, decryption, attestation, silent keys, invalidation, `authenticationType`). |
-| **Keys** | `createKeys` | Alias, `keyTypes` and `decryptionAlgorithms` as lists in order of preference (tap the key types in the order you want them; each one says what it is on this platform), with a preview of the combination this device would create or a warning that it supports none. All four `KeyFormat`s (including how `publicKeyBytes` differs per platform) and every other `CreateKeysConfig` field: `requireAuthentication`, `enforceBiometric`, `useDeviceCredentials`, `setInvalidatedByBiometricEnrollment`, `failIfExists`, the prompt texts and `attestationChallenge` (none / 32 / 128 / 129 bytes — 129 shows `invalidInput`). On Android an attestation chain is inspected locally and can be copied as PEM. |
+| **Keys** | `createKeys` | Alias, `keyTypes` and `decryptionAlgorithms` as lists in order of preference (tap the six key types and the two algorithms in the order you want them; each key type says what it is on this platform), with a preview of the combination this device would create or a warning that it supports none. All four `KeyFormat`s (including how `publicKeyBytes` differs per platform) and every other `CreateKeysConfig` field: `requireAuthentication`, `enforceBiometric`, `useDeviceCredentials`, `setInvalidatedByBiometricEnrollment`, `failIfExists`, the prompt texts and `attestationChallenge` (none / 32 / 128 / 129 bytes — 129 shows `invalidInput`). On Android an attestation chain is inspected locally and can be copied as PEM. |
 | **Sign** | `createSignature`, `createSignatureFromBytes` | Text or byte payloads (random 32-byte nonce or hex), every `SignatureFormat` and `KeyFormat`, `CreateSignatureConfig`, `authenticationType`, and **Verify locally** against the returned key and the key recorded at creation (plus a tampered message that must fail). |
-| **Decrypt** | `decrypt` | The encryption scheme is derived from the real key (`getKeyInfo`) and platform — Android hybrid ECIES, Apple ECIES, or RSA-OAEP with the platform's MGF1 digest. Encrypt locally or paste ciphertext, pick `PayloadFormat` (`raw` is base64-decoded natively), set `DecryptConfig`, and check the round trip. |
+| **Decrypt** | `decrypt`, `decryptBytes` | The encryption scheme is derived from the real key (`getKeyInfo`) and platform — Android hybrid ECIES, Apple ECIES, RSA-OAEP with the platform's MGF1 digest, or HPKE for an X-Wing key. Encrypt locally or paste ciphertext, pick the method and `PayloadFormat` (`raw` is base64-decoded natively), set `DecryptConfig` (including the HPKE `info`), and check the round trip. |
 | **Inventory** | `listKeyAliases`, `getKeyInfo`, `biometricKeyExists`, `deleteKeys`, `deleteAllKeys` | Which aliases have a key on the device, then the known aliases (`default`, `explorer_a`, `explorer_b`, `explorer_silent`) plus one custom alias. `checkValidity`, key format, where each key lives (`securityLevel`) and its effective policy, attestation chains, and `deleteAllKeys` behind a confirmation. |
 | **Prompt** | `simplePrompt` | Every `SimplePromptConfig` field, including `biometricStrength.weak` and device-credential fallback. |
 | **Errors** | all 18 `BiometricError` codes | Meaning, recovery, platforms that emit each code and how to trigger it. One-tap triggers for `keyAlreadyExists`, `invalidInput`, `notSupported`, `keyNotFound` and `userCanceled`; walkthroughs for `keyInvalidated` and `lockedOut`. |
@@ -100,8 +100,10 @@ cd example/android
 
 `BackgroundSigningTest` creates `requireAuthentication: false` keys with an activity attached,
 then uses them from a second `FlutterEngine` that never had one, as a background engine
-handling a notification action would: it signs with an EC key and verifies the signature, and
-decrypts an RSA-OAEP payload with an RSA key.
+handling a notification action would: it signs with an EC key and verifies the signature,
+decrypts an RSA-OAEP payload with an RSA key, and opens an HPKE payload that Bouncy Castle (a
+test-only dependency) sealed to an X-Wing key, from nothing but the public key the plugin
+reported.
 
 `KeyTypesTest` runs every `KeyType` against the device's keystore. A type the device supports
 has to create a key of exactly that algorithm that signs and verifies; any other type has to
@@ -124,6 +126,13 @@ Add `--dart-define=BIOMETRIC=true` on a device with a screen lock and an enrolle
 or face to also create keys that require authentication. Approve each prompt: one per key
 type, then those of a P-256 key that decrypts (one to decrypt and, on Android, one to create
 it).
+
+`integration_test/xwing_decryption_test.dart` does the same for X-Wing decryption keys: it
+creates one beside every key type the device supports, seals HPKE payloads to it in
+Dart and has the plugin open them, and checks what must be refused (another `info`, a
+modified or short payload, a classical ciphertext). It takes the same `BIOMETRIC` option,
+and `--dart-define=DEVICE_CREDENTIAL=true` to create those keys so that the device PIN or
+passcode unlocks them.
 
 ## Code layout
 

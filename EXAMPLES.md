@@ -11,7 +11,7 @@ and what the server has to check for it to hold.
 | [`example/`](example/) — API Explorer | Every method, option, format and error code, one screen per area | All of the plugin's API; local signature verification; attestation-chain inspection; a call log with "Copy as Dart" | Android, iOS, macOS, Windows |
 | [`passwordless_login/`](passwordless_login/) | Sign in without a password: each account gets its own device-bound key | Android key attestation verified by the server, per-account aliases, single-use challenge-response with `createSignatureFromBytes`, re-binding after `keyInvalidated`, a server algorithm policy and upgrading a key to a stronger type | Android (attested); iOS, macOS, Windows with attestation turned off |
 | [`banking_app/`](banking_app/) | Step-up transaction signing | A silent key (`requireAuthentication: false`) signs every API request; a biometric key approves transfers by signing the exact bytes the bank issued; risk tiers, where the largest transfers need a key *attested* as biometric-only | Android (all tiers); iOS, macOS, Windows capped below the top tier |
-| [`secure_vault/`](secure_vault/) | Secrets only the enrolled user can reveal | `decrypt` with the right scheme per platform (Android hybrid ECIES, Android RSA-OAEP, Apple Secure Enclave ECIES, Apple RSA-OAEP), envelopes for large items, sharing between devices, what an enrollment change does to sealed data | Android, iOS, macOS (Windows can't decrypt) |
+| [`secure_vault/`](secure_vault/) | Secrets only the enrolled user can reveal | `decrypt` with the right scheme per platform (Android hybrid ECIES, Android RSA-OAEP, Apple Secure Enclave ECIES, Apple RSA-OAEP), `decryptBytes` with a post-quantum X-Wing key (HPKE), envelopes for large items, sharing between devices, moving a vault to a post-quantum key, what an enrollment change does to sealed data | Android, iOS, macOS (Windows can't decrypt) |
 
 ## Running them
 
@@ -74,12 +74,15 @@ Try this:
    the key types this device can create (`supportedKeyTypes`); pick only ones it can't to
    get `notSupported`, or the *Post-quantum* preset where it can. `keyTypes` and
    `decryptionAlgorithms` are lists in order of preference: the *Best available* preset
-   lists the key types strongest first, and the screen says which one this device will
-   create before you tap.
+   fills in both, and the screen says which combination this device will create before
+   you tap. The *Post-quantum decryption (X-Wing)* preset adds an X-Wing decryption key
+   beside the signing key.
 2. **Sign**: sign a random nonce with `createSignatureFromBytes`, then *Verify locally*. The
    same check rejects a message with one flipped bit.
 3. **Decrypt**: the Explorer picks the encryption scheme from the key it finds, encrypts
-   locally, and asks the plugin to decrypt. Switch between base64, hex and raw payloads.
+   locally, and asks the plugin to decrypt. Switch between base64, hex and raw payloads, and
+   between `decrypt` and `decryptBytes`. With an X-Wing key, set an HPKE *info*, encrypt,
+   change the info and decrypt again to get `invalidInput`.
 4. **Errors**: trigger `keyNotFound`, `notSupported` and `invalidInput`, and follow the steps
    for `keyInvalidated`.
 
@@ -137,8 +140,8 @@ the console; enroll a new fingerprint and re-verify. [More](banking_app/README.m
 ## `secure_vault/` — biometric decryption
 
 A provisioning server seals secrets to the device's vault key using the scheme that key
-decrypts. The device stores only ciphertext; each item is revealed by `decrypt`, which only
-succeeds after the user authenticates.
+decrypts. The device stores only ciphertext; each item is revealed by `decrypt` (or
+`decryptBytes` for an X-Wing key), which only succeeds after the user authenticates.
 
 | Platform and key | Scheme the server encrypts with |
 |------------------|---------------------------------|
@@ -146,12 +149,14 @@ succeeds after the user authenticates.
 | Android `rsa2048`, `classical` | RSA-OAEP, SHA-256, MGF1-SHA-1 |
 | iOS/macOS `ecdsaP256`, `classical` | Apple `eciesEncryptionStandardX963SHA256AESGCM` |
 | iOS/macOS `rsa2048`, `classical` | RSA-OAEP, SHA-256, MGF1-SHA-256 |
+| Android/iOS/macOS, `xWing` beside a P-256 signing key | HPKE base mode with X-Wing (ML-KEM-768 + X25519), HKDF-SHA256 and AES-256-GCM, against `decryptingPublicKey`, bound to an `info` |
 | Windows | Not supported (`createKeys` returns `notSupported` for a key that decrypts) |
 
 Try this: reveal a server secret in base64 and in hex; add a note (sealing needs no prompt,
 revealing does); compare `simplePrompt` (a UI gate) with `decrypt` (a cryptographic gate);
 share an item with another vault address; enroll a new fingerprint and see which items survive
-re-provisioning. [More](secure_vault/README.md)
+re-provisioning; create the vault with an X-Wing key, or move a classical vault to one from
+the key status screen, and see what the server then refuses. [More](secure_vault/README.md)
 
 ## What the demos claim, and what they don't
 
@@ -176,7 +181,8 @@ re-provisioning. [More](secure_vault/README.md)
 | `createSignature` (text) | ✓ | | ✓ | |
 | `createSignatureFromBytes` | ✓ | ✓ | ✓ | |
 | `decrypt` with `PayloadFormat` base64 / hex | ✓ | | | ✓ |
-| `supportedDecryptionAlgorithms` | ✓ | | | |
+| `decryptBytes`, `DecryptConfig.info` | ✓ | | | ✓ |
+| `decryptionAlgorithms: [xWing]`, `supportedDecryptionAlgorithms` | ✓ | | | ✓ |
 | `getKeyInfo(checkValidity: true)` | ✓ | ✓ | ✓ | ✓ |
 | `getKeyInfo(keyFormat: KeyFormat.pem)` | ✓ | | | ✓ |
 | `biometricKeyExists` | ✓ | | | ✓ |

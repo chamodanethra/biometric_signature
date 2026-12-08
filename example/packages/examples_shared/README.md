@@ -12,11 +12,11 @@ exists to show what a real server has to verify.
 
 | Library | Flutter? | What it contains |
 |---|---|---|
-| `package:examples_shared/crypto.dart` | no | Public-key normalization (base64 / PEM / hex → SPKI DER), DER reader/encoder, canonical JSON, signature verification (RSA PKCS#1 v1.5, ECDSA, ML-DSA; never throws), a pure-Dart ML-DSA-65 / ML-DSA-87 (FIPS 204: key generation, signing, verification), RSA-OAEP with separate MGF1 digest, Android and Apple ECIES, `EncryptionTarget` (which scheme a device key needs), envelope encryption. |
+| `package:examples_shared/crypto.dart` | no | Public-key normalization (base64 / PEM / hex → SPKI DER), DER reader/encoder, canonical JSON, signature verification (RSA PKCS#1 v1.5, ECDSA, ML-DSA; never throws), a pure-Dart ML-DSA-65 / ML-DSA-87 (FIPS 204: key generation, signing, verification), RSA-OAEP with separate MGF1 digest, Android and Apple ECIES, pure-Dart ML-KEM-768, X25519, X-Wing and HPKE with that KEM (what an X-Wing decryption key opens; reference code, not constant-time), `EncryptionTarget` (which scheme a device key needs), envelope encryption. |
 | `package:examples_shared/attestation.dart` | no | X.509 parsing, Android key attestation `KeyDescription`, chain validation up to Google's roots (trusted by public-key hash), `AttestationVerifier` → `AttestationReport`. |
 | `package:examples_shared/server.dart` | none | `MockTransport` (JSON round trip, latency, wire log, fault injection), `ChallengeStore`, `ReplayCache`, `KeyValueStore` (in-memory; the scenario apps add a `SharedPreferences` one, so the published `example/` doesn't pull in that plugin), `AuditLog`, `Clock`. |
 | `package:examples_shared/ui.dart` | yes | Theme and `StatusColors`, widgets (`AttestationReportView`, `WireLogView`, `ErrorBanner`, `DevConsoleScaffold`, …), `currentDevicePlatform()` and `PlatformCapabilities`, `guidanceFor(BiometricError)`, `probeKey`. |
-| `package:examples_shared/testing.dart` | yes | `SoftwareBiometricPlatform` (a fake plugin platform with real crypto for every `KeyType`, mirroring which types each platform can create and how `createKeys` picks from its preference lists), synthetic attestation chains, a certificate builder. |
+| `package:examples_shared/testing.dart` | yes | `SoftwareBiometricPlatform` (a fake plugin platform with real crypto for every `KeyType` and for X-Wing decryption keys, mirroring which types each platform can create and how `createKeys` picks from its preference lists), synthetic attestation chains, a certificate builder. |
 
 ## Ground rules the code follows
 
@@ -39,8 +39,11 @@ exists to show what a real server has to verify.
 `test/` (not shipped) checks everything against third-party data: Google's
 `android/keyattestation` test chains, OpenSSL signatures and OAEP ciphertexts,
 ECIES / OAEP vectors produced by the Apple Security framework and by a JCA
-port of the plugin's Android code, and ML-DSA vectors from OpenSSL, CryptoKit,
-NIST ACVP and a Secure Enclave. `tool/` (not shipped) holds the generators:
+port of the plugin's Android code, ML-DSA vectors from OpenSSL, CryptoKit,
+NIST ACVP and a Secure Enclave, and X-Wing / HPKE vectors from Go, CryptoKit
+and Bouncy Castle. `test/native_xwing_test.dart` also compiles the plugin's C
+X-Wing code with the host's `cc` and checks it against the same vectors and
+the Dart implementation. `tool/` (not shipped) holds the generators:
 
 - `tool/gen_vectors.py` — OpenSSL signature and OAEP vectors; `ml-dsa` and
   `ml-dsa-acvp` modes for the ML-DSA ones.
@@ -48,6 +51,12 @@ NIST ACVP and a Secure Enclave. `tool/` (not shipped) holds the generators:
   `ml-dsa` mode, CryptoKit ML-DSA vectors (macOS).
 - `tool/cross_check_ml_dsa.dart` — signs with the Dart ML-DSA code and has
   OpenSSL and CryptoKit verify it (and the other way round).
+- `tool/gen_xwing_vectors.go`, `tool/gen_apple_xwing_vectors.swift`,
+  `tool/XWingVectors.java` — X-Wing HPKE vectors from Go 1.26 (`crypto/hpke`),
+  CryptoKit (macOS 26) and Bouncy Castle 1.86+. Each also opens a payload
+  given on the command line.
+- `tool/cross_check_xwing.dart` — has those three open payloads sealed by the
+  Dart code and by each other.
 - `tool/AndroidVectors.java` — Android ECIES / OAEP vectors (JDK 11+).
 - `tool/cross_check_payloads.dart` — encrypts with the Dart code so the Swift
   and Java tools can decrypt it.

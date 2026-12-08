@@ -134,10 +134,16 @@ The server must encrypt with the scheme of the platform and key it registered:
 | Android `rsa2048`, `classical` | `publicKey` | RSA-OAEP, SHA-256, **MGF1-SHA-1** |
 | iOS/macOS `ecdsaP256`, `classical` | `publicKey` | Apple ECIES (`eciesEncryptionStandardX963SHA256AESGCM`) |
 | iOS/macOS `rsa2048`, `classical` | `publicKey` | RSA-OAEP, SHA-256, **MGF1-SHA-256** |
+| Android/iOS/macOS, any key type, `xWing` | `decryptingPublicKey` | HPKE (RFC 9180) with X-Wing, HKDF-SHA256 and AES-256-GCM: post-quantum |
 | Windows | — | not supported: `createKeys` returns `notSupported` for a key that decrypts |
 
 RSA-2048 fits at most 190 bytes of plaintext; encrypt a random AES key instead of large data,
-and base64-encode binary data because `decrypt` returns a string.
+and base64-encode binary data because `decrypt` returns a string (`decryptBytes` returns the
+bytes themselves).
+
+`decryptionAlgorithms: [DecryptionAlgorithm.xWing, DecryptionAlgorithm.classical]` creates an
+X-Wing key where the device can and a classical one elsewhere; the plugin README explains how
+to seal to each.
 
 ## 6. Hardware key attestation (Android)
 
@@ -222,7 +228,7 @@ They live in the GitHub repository, not in this package:
 - [Step-up Banking](https://github.com/chamodanethra/biometric_signature/tree/main/banking_app) —
   a silent device key for request signing and a biometric key for approving transfers.
 - [Secure Vault](https://github.com/chamodanethra/biometric_signature/tree/main/secure_vault) —
-  secrets sealed with ECIES or RSA-OAEP and revealed by biometric decryption.
+  secrets sealed with ECIES, RSA-OAEP or post-quantum HPKE and revealed by biometric decryption.
 
 See [EXAMPLES.md](https://github.com/chamodanethra/biometric_signature/blob/main/EXAMPLES.md)
 for walkthroughs.

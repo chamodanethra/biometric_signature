@@ -17,6 +17,7 @@ Even if an attacker bypasses or hooks biometric APIs, your backend will still re
 - **Decryption Support:** 
   - **RSA**: RSA-OAEP with a SHA-256 main digest (Android native, iOS/macOS via wrapped software key). The MGF1 digest differs by platform — see [Encrypting a payload](#encrypting-a-payload).
   - **EC**: ECIES over P-256 with AES-GCM (Apple's `eciesEncryptionStandardX963SHA256AESGCM` on iOS/macOS). The key derivation differs on Android — see [Encrypting a payload](#encrypting-a-payload).
+- **Post-Quantum Decryption:** An X-Wing (ML-KEM-768 + X25519) decryption key beside any signing key, used through standard HPKE (RFC 9180), so ciphertexts recorded today stay confidential even if a quantum computer later breaks RSA and elliptic curves. Ask for it with a classical fallback behind it, and `createKeys` reports which one the device got. `decryptBytes()` returns binary plaintext. See [Post-Quantum Decryption (X-Wing)](#post-quantum-decryption-x-wing).
 - **Hardware Security:** Uses Secure Enclave (iOS/macOS) and Keystore/StrongBox (Android).
 - **Key Attestation (Android):** Pass a server challenge when creating keys and get the keystore's X.509 attestation chain, so your backend can verify the key was generated in the TEE or StrongBox. See [Hardware Key Attestation](#hardware-key-attestation).
 - **Hybrid Architectures:**
@@ -42,7 +43,7 @@ walkthrough of each.
 | [API Explorer](https://github.com/chamodanethra/biometric_signature/tree/main/example) | Every method, option, output format and error code, with local signature verification and attestation-chain inspection |
 | [Passwordless Login](https://github.com/chamodanethra/biometric_signature/tree/main/passwordless_login) | Per-account keys, Android key attestation verified by the server, replay-resistant challenge-response sign-in, re-binding after a biometric enrollment change, and a server algorithm policy with in-app upgrades to a stronger key type |
 | [Step-up Banking](https://github.com/chamodanethra/biometric_signature/tree/main/banking_app) | A silent device key that signs every API request, a biometric key that approves transfers, and risk tiers that require an attested biometric-only key for large amounts |
-| [Secure Vault](https://github.com/chamodanethra/biometric_signature/tree/main/secure_vault) | Secrets sealed to the device key and revealed only by biometric decryption (ECIES or RSA-OAEP), sharing between devices, and what an enrollment change does to sealed data |
+| [Secure Vault](https://github.com/chamodanethra/biometric_signature/tree/main/secure_vault) | Secrets sealed to the device key and revealed only by biometric decryption (ECIES, RSA-OAEP or post-quantum HPKE with X-Wing), sharing between devices, moving a vault to a post-quantum key, and what an enrollment change does to sealed data |
 
 ## Security Architecture
 
@@ -80,7 +81,7 @@ What to weigh when choosing:
 - **StrongBox only implements RSA-2048 and P-256.** `rsa3072`, `ecdsaP384` and ML-DSA keys always live in the TEE, even on devices that have StrongBox, so on those devices you choose between the stronger algorithm and the separate secure element. `securityLevel` reports where a key ended up.
 - **The Secure Enclave only holds P-256 and ML-DSA keys.** RSA keys of either size are software keys that a Secure Enclave key wraps (`securityLevel: software`), and there is no P-384 option on iOS/macOS.
 - **Windows Hello only creates RSA-2048 keys.** Keep `rsa2048` in the list if your app runs on Windows: nothing else is created in its place.
-- **P-384 and ML-DSA keys only sign.** They can't decrypt with RSA-OAEP or ECIES, so `createKeys` passes over them when a key that decrypts is asked for (see [Creating a key that decrypts](#creating-a-key-that-decrypts)), and `decrypt()` returns `notSupported` for an ML-DSA key.
+- **P-384 and ML-DSA keys only sign.** They can't decrypt with RSA-OAEP or ECIES, so `createKeys` passes over them when a key that decrypts that way is asked for (see [Creating a key that decrypts](#creating-a-key-that-decrypts)), and `decrypt()` returns `notSupported` for an ML-DSA key. They can have an [X-Wing decryption key](#post-quantum-decryption-x-wing) beside them.
 - **ML-DSA is big.** An ML-DSA-65 public key is 1952 bytes and a signature 3309 bytes; ML-DSA-87 needs 2592 and 4627. Check size limits wherever you carry them (HTTP headers, QR codes, database columns).
 - **ML-DSA on iOS/macOS needs Xcode 26 or newer to build.** With an older Xcode the plugin still builds and reports these types as unsupported.
 
@@ -113,6 +114,11 @@ Android supports four key modes:
    - Signing only
    - Supports [key attestation](#hardware-key-attestation) like the other keystore keys
 
+Any of these can have an **X-Wing decryption key** beside it (created with `DecryptionAlgorithm.xWing`):
+   - A software X-Wing (ML-KEM-768 + X25519) key that opens HPKE payloads; the signing key then only signs
+   - Its 32-byte seed is encrypted with AES-256-GCM under a decrypt-only Keystore key with the signing key's authentication policy
+   - See [Post-Quantum Decryption (X-Wing)](#post-quantum-decryption-x-wing)
+
 #### iOS / macOS
 
 Apple platforms support three key modes (the Secure Enclave holds P-256 keys and, from iOS 26 / macOS 26, ML-DSA keys):
@@ -134,6 +140,12 @@ Apple platforms support three key modes (the Secure Enclave holds P-256 keys and
    - ML-DSA key generated in the Secure Enclave (CryptoKit `SecureEnclave.MLDSA65` / `MLDSA87`), with the same access control as the EC key
    - Signing only; no P-256 key is involved
    - The Secure Enclave returns the key as an opaque blob only it can use, which the plugin stores in the Keychain
+
+Any of these can have an **X-Wing decryption key** beside it (created with `DecryptionAlgorithm.xWing`):
+   - A software X-Wing (ML-KEM-768 + X25519) key that opens HPKE payloads, and the only key of the alias that decrypts
+   - Its 32-byte seed is a Keychain item behind the access control the signing key has
+   - CryptoKit does the arithmetic on iOS 26 / macOS 26 and later, C code shipped with the plugin below that
+   - See [Post-Quantum Decryption (X-Wing)](#post-quantum-decryption-x-wing)
 
 
 
@@ -371,7 +383,7 @@ To get started with Biometric Signature, follow these steps:
 
 ```yaml
 dependencies:
-  biometric_signature: ^14.0.0
+  biometric_signature: ^14.1.0
 ```
 
 |             | Android | iOS   | macOS  | Windows |
@@ -380,7 +392,7 @@ dependencies:
 
 Minimum Flutter SDK: `3.24.5` (Dart `3.5.0`).
 
-ML-DSA keys need Android 17, iOS 26 or macOS 26 (see [Key Types](#key-types)). The minimum versions above are unchanged: on older systems those key types are simply reported as unsupported.
+ML-DSA keys need Android 17, iOS 26 or macOS 26 (see [Key Types](#key-types)). The minimum versions above are unchanged: on older systems those key types are simply reported as unsupported. X-Wing decryption keys work on all of the Android, iOS and macOS versions above.
 
 Upgrading from 13.x? See [Migrating from v13 to v14](#migrating-from-v13-to-v14).
 
@@ -422,6 +434,26 @@ log — the build succeeds normally on default Flutter 3.24.5 tooling.
 
 `compileSdk = 35` is a *floor* for consumers, not a ceiling — your app can
 compile and target SDK 36 or 37 against this plugin without changes.
+
+#### Android native library (X-Wing)
+
+Android has no API for X-Wing or ML-KEM, so the plugin builds a small C library,
+`libbiometric_signature_xwing.so`, from sources it ships:
+[mlkem-native](https://github.com/pq-code-package/mlkem-native) v2.1.0 (portable C, no assembly)
+and an X25519 derived from TweetNaCl. It adds about 50 to 75 KB per ABI, is aligned for 16 KB
+pages, and is loaded only when an X-Wing key is first asked about or used.
+
+The build uses the Android NDK and CMake through the Android Gradle Plugin, which downloads them
+if they are missing. If you would rather have no native build step, add this to your app's
+`android/gradle.properties`:
+
+```properties
+biometricSignature.xwing=false
+```
+
+`supportedDecryptionAlgorithms()` then leaves out `DecryptionAlgorithm.xWing`, and `createKeys`
+passes over it: it creates a key for the next algorithm you listed, or returns `notSupported` if
+X-Wing was the only one. Nothing else changes. iOS and macOS need no configuration.
 
 #### Android Gradle Plugin 9 (built-in Kotlin)
 
@@ -560,24 +592,26 @@ The plugin also supports secure decryption, ensuring that sensitive data transmi
 
 ![Biometric Decryption Lifecycle](https://raw.githubusercontent.com/chamodanethra/biometric_signature/main/assets/usecase-2.jpeg)
 
-1.  **Key Creation**: The device generates a key pair (EC or RSA) in secure hardware, created to decrypt (see [Creating a key that decrypts](#creating-a-key-that-decrypts)). Only `rsa2048`, `rsa3072` and `ecdsaP256` keys can decrypt; P-384 and ML-DSA keys only sign.
+1.  **Key Creation**: The device generates a key pair (EC or RSA) in secure hardware, created to decrypt (see [Creating a key that decrypts](#creating-a-key-that-decrypts)). Only `rsa2048`, `rsa3072` and `ecdsaP256` keys can decrypt themselves; P-384 and ML-DSA keys only sign. Any type can have a post-quantum [X-Wing decryption key](#post-quantum-decryption-x-wing) beside it instead.
 2.  **Registration**: The public key is sent to the backend server.
 3.  **Encryption**: The server encrypts the sensitive payload using the public key.
 4.  **Authentication**: The encrypted payload is sent to the device. The user must authenticate biometrically to proceed.
-5.  **Decryption**: Once authenticated, the secure hardware uses the private key to decrypt the payload, revealing the plaintext data to the app.
+5.  **Decryption**: Once authenticated, the payload is decrypted and the plaintext returned to the app. A Secure Enclave P-256 key and an Android keystore RSA key decrypt inside the secure hardware. The software keys (iOS/macOS RSA, Android hybrid EC, X-Wing) are released by the secure hardware for the operation and decrypt in the app's process.
 
 #### Creating a key that decrypts
 
 `CreateKeysConfig.decryptionAlgorithms` lists what the key should decrypt with, in order of
-preference. Leave it out for a key that only needs to sign. There is one algorithm so far,
-`DecryptionAlgorithm.classical`:
+preference. Leave it out for a key that only needs to sign.
 
 ```dart
 final created = await biometricSignature.createKeys(
   keyAlias: 'vault',
   config: CreateKeysConfig(
     keyTypes: [KeyType.ecdsaP256, KeyType.rsa2048],
-    decryptionAlgorithms: [DecryptionAlgorithm.classical],
+    decryptionAlgorithms: [
+      DecryptionAlgorithm.xWing, // post-quantum, where the device can
+      DecryptionAlgorithm.classical, // ECIES or RSA-OAEP everywhere else
+    ],
   ),
 );
 // created.keyType and created.decryptionAlgorithm say what was created.
@@ -588,27 +622,28 @@ final created = await biometricSignature.createKeys(
 |-----------------------|------------|--------------------|------|
 | `classical` | `rsa2048`, `rsa3072` | `publicKey` | RSA-OAEP, see [Encrypting a payload](#encrypting-a-payload) |
 | `classical` | `ecdsaP256` | `decryptingPublicKey` on Android, `publicKey` on iOS/macOS | ECIES, see [Encrypting a payload](#encrypting-a-payload) |
+| `xWing` | every key type | `decryptingPublicKey` | HPKE, see [Post-Quantum Decryption (X-Wing)](#post-quantum-decryption-x-wing) |
 
-`createKeys` goes through `keyTypes` in order and creates the first type the device supports
-that can decrypt with a listed algorithm:
+`createKeys` goes through `keyTypes` in order and, for each type the device supports, takes the
+first entry of `decryptionAlgorithms` that works with it. The key type therefore decides first:
 
-| Request, with `decryptionAlgorithms: [classical]` | Created |
-|---------------------------------------------------|---------|
-| `keyTypes: [mlDsa65, ecdsaP256]` | P-256 with ECIES, also on a device that has ML-DSA: an ML-DSA key can't decrypt, so it is passed over |
-| `keyTypes: [rsa3072, ecdsaP256]` | RSA-3072 with RSA-OAEP |
-| `keyTypes: [ecdsaP384]` | Nothing: `notSupported` |
+| Request | Device | Created |
+|---------|--------|---------|
+| `keyTypes: [mlDsa65, ecdsaP256]`, `decryptionAlgorithms: [xWing, classical]` | has ML-DSA and X-Wing | ML-DSA-65 with an X-Wing key |
+| | has X-Wing, no ML-DSA | P-256 with an X-Wing key |
+| | has ML-DSA, no X-Wing | P-256 with ECIES: ML-DSA-65 can't decrypt classically, so it is passed over |
+| `keyTypes: [ecdsaP384]`, `decryptionAlgorithms: [classical]` | any | Nothing: `notSupported` |
 
-- When no listed type can decrypt, `createKeys` returns `notSupported` before any prompt and
+- When nothing in the two lists fits, `createKeys` returns `notSupported` before any prompt and
   leaves the key already under the alias alone. It never hands back a key that only signs when
   you asked for one that decrypts. That is always the outcome on Windows, whose keys can't
   decrypt.
 - `decryptionAlgorithm` in the result, and in `getKeyInfo()`, is what the alias decrypts with;
-  `null` means it can't decrypt.
+  `null` means it can't decrypt. One alias decrypts with one algorithm.
 - On Android a key decrypts only if it was created to. On iOS and macOS an RSA or P-256 key can
-  always decrypt, so it reports `classical` whether you asked or not.
+  always decrypt, so it reports `classical` whether you asked or not, unless it has an X-Wing key
+  beside it.
 - `supportedDecryptionAlgorithms()` returns what a device can do, without creating anything.
-- `decryptionAlgorithms` is a list, and `DecryptionAlgorithm` an enum, so that an algorithm can
-  be added later without another breaking change.
 
 #### Encrypting a payload
 
@@ -671,13 +706,210 @@ The iOS/macOS form is Apple's `eciesEncryptionStandardX963SHA256AESGCM`. A Dart 
 implementation of both, used by the example apps, is in
 [`ecies.dart`](https://github.com/chamodanethra/biometric_signature/blob/main/example/packages/examples_shared/lib/src/crypto/ecies.dart).
 
-`decrypt` returns the plaintext as a UTF-8 string, so encrypt text; base64-encode binary data
-(e.g. an AES key that wraps a larger payload) before encrypting it.
+`decrypt` returns the plaintext as a UTF-8 string, so encrypt text, or call `decryptBytes`, which
+takes the ciphertext as bytes and returns the plaintext bytes themselves (e.g. an AES key that
+wraps a larger payload) with every key that can decrypt.
 
 > Keys created before v11.0.0 authorise PKCS#1 v1.5 instead of OAEP. The plugin still decrypts
 > PKCS#1 v1.5 ciphertext for those keys, so existing ciphertext keeps working. Newer keys decrypt
 > OAEP only: on Android they don't allow PKCS#1 v1.5, and on iOS/macOS the fallback is limited to
 > keys created before v11.1.0 (keys from 11.0.x can't be told apart from older ones).
+
+### Post-Quantum Decryption (X-Wing)
+
+RSA-OAEP and ECIES ciphertexts can be recorded today and decrypted once a large quantum computer
+exists ("harvest now, decrypt later"). Signatures aren't exposed that way: a forged signature only
+helps while the key is still trusted. So for data that has to stay secret for years, the
+decryption key is the one to move first.
+
+Listing `DecryptionAlgorithm.xWing` in `decryptionAlgorithms` creates a decryption key for
+[X-Wing](https://datatracker.ietf.org/doc/draft-connolly-cfrg-xwing-kem/), a KEM that combines
+ML-KEM-768 (FIPS 203) with X25519: a ciphertext stays confidential as long as *either* of the two
+holds. Senders use it through standard [HPKE (RFC 9180)](https://www.rfc-editor.org/rfc/rfc9180),
+which Go, CryptoKit and Bouncy Castle implement, so your server needs no code from this plugin.
+
+```dart
+final biometricSignature = BiometricSignature();
+
+final created = await biometricSignature.createKeys(
+  keyAlias: 'vault',
+  config: CreateKeysConfig(
+    keyTypes: [KeyType.ecdsaP256], // any types the device may have
+    decryptionAlgorithms: [DecryptionAlgorithm.xWing],
+  ),
+);
+if (created.code == BiometricError.success) {
+  // created.publicKey            the signing key, as always
+  // created.decryptingPublicKey  the X-Wing key: register it with your server
+  // created.decryptionAlgorithm  DecryptionAlgorithm.xWing
+} else if (created.code == BiometricError.notSupported) {
+  // No X-Wing keys on this device, and nothing was created or replaced.
+  // List DecryptionAlgorithm.classical behind xWing to get a classical key
+  // on such a device instead.
+}
+
+// Later, with a payload your server sealed to decryptingPublicKey:
+final opened = await biometricSignature.decryptBytes(
+  payload: payload, // Uint8List
+  keyAlias: 'vault',
+  config: DecryptConfig(info: utf8.encode('my-app/v1/session-key')),
+  promptMessage: 'Authenticate to open',
+);
+if (opened.code == BiometricError.success) {
+  final plaintext = opened.decryptedBytes!;
+}
+```
+
+How it behaves:
+
+- The X-Wing key is a **second key beside the signing key**, whatever the signing key's type
+  (`isHybridMode: true`). Paired with `mlDsa65` or `mlDsa87`, both keys of the alias are
+  post-quantum.
+- An alias with an X-Wing key decrypts X-Wing payloads only. The signing key beside it only
+  signs, on iOS and macOS too, and on Android it gets no decryption purpose at all.
+- Creating the key never prompts (unless you ask for `enforceBiometric`). Opening a payload
+  prompts like any other decryption, with the policy the key pair was created with
+  (`requireAuthentication`, `useDeviceCredentials`, `setInvalidatedByBiometricEnrollment`).
+- Where it isn't supported, `createKeys` moves on to the next algorithm you listed. With `xWing`
+  as the only one it returns `notSupported`, before any prompt and before the key already under
+  the alias is deleted: it never creates a classical key you didn't list.
+- It works on Android, iOS and macOS, on every OS version the plugin supports. Windows Hello keys
+  only sign, so Windows reports it as unsupported.
+
+#### Sealing a payload (HPKE)
+
+| | |
+|---|---|
+| Mode | Base, one message per encapsulation ("single-shot") |
+| KEM | X-Wing, `0x647a` |
+| KDF | HKDF-SHA256, `0x0001` |
+| AEAD | AES-256-GCM, `0x0002` |
+| Payload | the 1120-byte encapsulated key, then the ciphertext, which ends with its 16-byte tag |
+| `info` | optional; the device has to be given the same bytes as `DecryptConfig.info` |
+| Associated data | none |
+
+`decryptingPublicKey` is a SubjectPublicKeyInfo with the OID `1.3.6.1.4.1.62253.25722`, which is
+the one the X-Wing draft assigns and the encoding Bouncy Castle uses for X-Wing keys. It is always
+1240 bytes of DER: a fixed 24-byte header, then the raw 1216-byte key that most HPKE libraries
+take.
+
+```go
+// Go 1.26+ (crypto/hpke)
+func sealForDevice(decryptingPublicKey string, info, plaintext []byte) ([]byte, error) {
+	spki, err := base64.StdEncoding.DecodeString(decryptingPublicKey)
+	if err != nil {
+		return nil, err
+	}
+	if len(spki) != 1240 {
+		return nil, errors.New("not an X-Wing SubjectPublicKeyInfo")
+	}
+	// The raw key is the last 1216 bytes of the SubjectPublicKeyInfo.
+	publicKey, err := hpke.MLKEM768X25519().NewPublicKey(spki[24:])
+	if err != nil {
+		return nil, err
+	}
+	// Returns the encapsulated key followed by the ciphertext: the payload.
+	return hpke.Seal(publicKey, hpke.HKDFSHA256(), hpke.AES256GCM(), info, plaintext)
+}
+```
+
+```swift
+// Swift, CryptoKit (iOS 26+, macOS 26+)
+func sealForDevice(decryptingPublicKey: String, info: Data, plaintext: Data) throws -> Data {
+    guard let spki = Data(base64Encoded: decryptingPublicKey), spki.count == 1240 else {
+        throw CocoaError(.coderInvalidValue)
+    }
+    // The raw key is the last 1216 bytes of the SubjectPublicKeyInfo.
+    let publicKey = try XWingMLKEM768X25519.PublicKey(rawRepresentation: spki.dropFirst(24))
+    var sender = try HPKE.Sender(
+        recipientKey: publicKey,
+        ciphersuite: .XWingMLKEM768X25519_SHA256_AES_GCM_256,
+        info: info)
+    let ciphertext = try sender.seal(plaintext)
+    return sender.encapsulatedKey + ciphertext
+}
+```
+
+```java
+// Java, Bouncy Castle 1.86+ (org.bouncycastle:bcprov-jdk18on)
+static byte[] sealForDevice(String decryptingPublicKey, byte[] info, byte[] plaintext)
+        throws Exception {
+    // org.bouncycastle.crypto.util.PublicKeyFactory reads the SubjectPublicKeyInfo.
+    AsymmetricKeyParameter publicKey =
+        PublicKeyFactory.createKey(Base64.getDecoder().decode(decryptingPublicKey));
+    HPKE hpke = new HPKE(
+        HPKE.mode_base, HPKE.kem_X_WING, HPKE.kdf_HKDF_SHA256, HPKE.aead_AES_GCM256);
+    HPKEContextWithEncapsulation sender = hpke.setupBaseS(publicKey, info);
+    byte[] ciphertext = sender.seal(new byte[0], plaintext);
+    return Arrays.concatenate(sender.getEncapsulation(), ciphertext);
+}
+```
+
+Use `info` to tie a payload to its purpose, for example `my-app/v1/session-key`: a ciphertext made
+for one purpose then doesn't open as another, even for the same key. The plaintext can be any
+bytes of any length, so there is no envelope to build as with RSA. `decrypt()` works with an
+X-Wing key too, when the plaintext is UTF-8 text.
+
+X-Wing is still an Internet-Draft (draft-connolly-cfrg-xwing-kem-11 when this was written). The
+three libraries above open each other's payloads and the plugin's at that version; the examples'
+[test fixtures](https://github.com/chamodanethra/biometric_signature/tree/main/example/packages/examples_shared/test/fixtures/xwing)
+hold vectors from each. If the construction ever changes, that will be a new
+`DecryptionAlgorithm` value and new keys, not a change to what `xWing` means.
+
+A pure-Dart reference of the whole scheme, used by the example apps and not constant-time, is in
+[`hpke.dart`](https://github.com/chamodanethra/biometric_signature/blob/main/example/packages/examples_shared/lib/src/crypto/hpke.dart).
+
+#### What protects an X-Wing key
+
+No secure hardware holds X-Wing keys today, so this is a **software key guarded by hardware**,
+like the iOS/macOS RSA key and the Android hybrid EC key:
+
+- At rest the key is a 32-byte seed. On Android it is encrypted with AES-256-GCM under a keystore
+  key that can only decrypt, and only after the authentication the key pair was created with; the
+  record is stored in the app's no-backup directory. On iOS and macOS it is a Keychain item behind
+  the access control a Secure Enclave key would get. Neither platform puts public-key cryptography
+  in front of the seed, which would bring back the algorithms X-Wing is there to outlast.
+- To open a payload, the seed is released after authentication, used in the app's process and
+  cleared. For that moment it is in app memory, where a Secure Enclave, TEE or StrongBox key never
+  is: an attacker who controls the process while the user decrypts can take it.
+- `securityLevel` keeps describing the signing key, and
+  [key attestation](#hardware-key-attestation) covers the signing key only.
+- A biometric enrollment change invalidates it together with the signing key, when the key pair
+  was created that way.
+
+On iOS 26 / macOS 26 and later the arithmetic is CryptoKit's. Below that, and on Android, it is
+[mlkem-native](https://github.com/pq-code-package/mlkem-native) (portable C) with an X25519
+derived from TweetNaCl, both shipped in the package; see
+[Android native library](#android-native-library-x-wing). Either way the plugin checks known
+answers before it reports X-Wing as supported.
+
+#### Moving existing data to X-Wing
+
+A new key protects what is sealed from now on. It does nothing for what was already sent.
+
+1. **Rotate what was already sent.** Anything encrypted to an RSA or EC key and kept by someone
+   who saw it is exposed once that key can be broken. Sealing the same secret again to an X-Wing
+   key doesn't change that: replace long-lived secrets at their source (tokens, recovery codes,
+   data keys).
+2. **Create the X-Wing key as a new key.** There is no conversion. `createKeys` replaces what is
+   under the alias, or use a new alias and retire the old one as in
+   [Algorithm Agility And Key Rotation](#algorithm-agility-and-key-rotation). Data that exists
+   only as ciphertext for the old key has to be decrypted and sealed again while the old key
+   still exists.
+3. **Bind the key at registration.** The X-Wing public key is separate from the signing key, so
+   have the signing key sign a statement that names it (with your server's challenge), and verify
+   that before sealing anything to it. Otherwise whoever can alter a registration can substitute
+   a decryption key of their own. A classical signature is enough against an attacker who only
+   records traffic; one who can forge signatures as they happen calls for an ML-DSA signing key
+   too.
+4. **Don't go back.** Once a device has registered an X-Wing key, the server should refuse a
+   classical decryption key for it.
+5. **Mind the other copies.** Backups, logs and caches that hold ciphertext for the old key, or
+   the plaintext, can be harvested like the network. The transport is your app's and server's
+   choice; with X-Wing, the payload's confidentiality no longer depends on it.
+
+The [Secure Vault](https://github.com/chamodanethra/biometric_signature/tree/main/secure_vault)
+example implements steps 2 to 4 against its simulated server.
 
 ## Hardware Key Attestation
 
@@ -728,8 +960,8 @@ relax this):
   fails, pass `failIfExists: true` (checked first) or use a fresh `keyAlias`.
 - If StrongBox key generation fails, the plugin retries once in the TEE. The chain's
   `attestationSecurityLevel` tells your server which one produced the key.
-- In hybrid mode (a P-256 key created to decrypt) only the keystore EC signing key is attested;
-  the software decryption key cannot be.
+- With a separate decryption key (the hybrid mode of a P-256 key that decrypts, or an X-Wing key)
+  only the keystore signing key is attested; the software decryption key cannot be.
 - `getKeyInfo` returns the same chain for a key created with a challenge, e.g. to retry a failed
   upload. The chain still embeds the original challenge, so your server decides whether to accept
   it.
@@ -837,8 +1069,8 @@ Generates a new key pair (RSA, ECDSA or ML-DSA; see [Key Types](#key-types)) for
   - `code`: `BiometricError` code (e.g., `success`, `userCanceled`, `keyAlreadyExists`, `notSupported`).
   - `error`: Descriptive error message.
   - `keyType`: the `KeyType` that was created: the first entry of `keyTypes` the device could create.
-  - `decryptionAlgorithm`: what the new key decrypts with (`classical`), `null` if it only signs; see [Creating a key that decrypts](#creating-a-key-that-decrypts).
-  - `decryptingPublicKey` / `isHybridMode`: the separate decryption key of Android's hybrid EC mode, when there is one.
+  - `decryptionAlgorithm`: what the new key decrypts with (`classical` or `xWing`), `null` if it only signs; see [Creating a key that decrypts](#creating-a-key-that-decrypts).
+  - `decryptingPublicKey` / `isHybridMode`: the separate decryption key, when there is one: the Android hybrid EC key, or an X-Wing key on any platform.
   - `attestationCertificateChain`: DER X.509 attestation chain of the new key, leaf first. Android only, and only when `attestationChallenge` was set; see [Hardware Key Attestation](#hardware-key-attestation).
   - `attestationErrorCode` / `attestationError`: why the key was created without attestation although `attestationChallenge` was set. Only when `attestationMode` fell back; see [Falling back to an unattested key](#falling-back-to-an-unattested-key).
   - `securityLevel`: where the new key lives; see [Key security level and policy](#key-security-level-and-policy).
@@ -852,7 +1084,7 @@ Generates a new key pair (RSA, ECDSA or ML-DSA; see [Key Types](#key-types)) for
 | `setInvalidatedByBiometricEnrollment` | Android/iOS/macOS | `true` | Invalidate key on biometric changes |
 | `useDeviceCredentials` | Android/iOS/macOS | `false` | Allow PIN/passcode fallback |
 | `requireAuthentication` | Android/iOS/macOS | `true` | Require authentication at signing/decryption time. With `false`, the key signs and decrypts without a prompt, which on Android also works without a foreground activity |
-| `decryptionAlgorithms` | Android/iOS/macOS | none | What the key should decrypt with, in order of preference. `classical` is RSA-OAEP for RSA keys and ECIES for P-256 keys. None asks for a key that signs. Returns `notSupported` when no listed key type can decrypt with a listed algorithm, which is every such request on Windows; see [Creating a key that decrypts](#creating-a-key-that-decrypts) |
+| `decryptionAlgorithms` | Android/iOS/macOS | none | What the key should decrypt with, in order of preference: `classical` (RSA-OAEP or P-256 ECIES) and `xWing` (a post-quantum [X-Wing](#post-quantum-decryption-x-wing) key beside the signing key). None asks for a key that signs. Returns `notSupported` when no listed key type can be created with a listed algorithm, which is every such request on Windows; see [Creating a key that decrypts](#creating-a-key-that-decrypts) |
 | `failIfExists` | All | `false` | Fail with `keyAlreadyExists` if key already exists |
 | `promptSubtitle` | Android | none | Subtitle for biometric prompt |
 | `promptDescription` | Android | none | Description for biometric prompt |
@@ -1002,6 +1234,7 @@ Decrypts the given payload using the private key and biometrics.
 | `promptSubtitle` | Android | Subtitle for biometric prompt |
 | `promptDescription` | Android | Description for biometric prompt |
 | `cancelButtonText` | Android/iOS/macOS | Cancel button text (`"Cancel"` on Android, the system default on iOS/macOS when unset) |
+| `info` | Android/iOS/macOS | HPKE `info` (up to 65535 bytes) the payload was sealed with, for X-Wing keys. A non-empty value with a classical key returns `invalidInput` |
 
 > **Note**: Decryption is not supported on Windows. On iOS, if a legacy
 > v2.x-era unwrapped RSA private key exists in the keychain (default alias,
@@ -1013,6 +1246,12 @@ Decrypts the given payload using the private key and biometrics.
   - `decryptedData`: The plaintext string.
   - `code`: `BiometricError` code.
 
+With an X-Wing key the payload is an HPKE payload (see
+[Sealing a payload](#sealing-a-payload-hpke)), and the alias decrypts nothing else. A payload
+shorter than 1136 bytes returns `invalidInput` before any prompt; one that wasn't sealed to this
+key with this `info`, or was modified, returns `invalidInput` after it. A plaintext that isn't
+UTF-8 text also returns `invalidInput`: use `decryptBytes` for it.
+
 ```dart
 final result = await biometricSignature.decrypt(
   payload: encryptedBase64,
@@ -1023,6 +1262,33 @@ final result = await biometricSignature.decrypt(
     allowDeviceCredentials: false,
   ),
 );
+```
+
+### `decryptBytes({ payload, keyAlias, config, promptMessage })`
+
+`decrypt` for binary data: takes the ciphertext as bytes and returns the plaintext bytes
+themselves. It works with every key that can decrypt, and is the natural call for X-Wing keys,
+whose HPKE plaintexts can be any bytes.
+
+- **Parameters**:
+  - `payload`: The ciphertext (`Uint8List`), in the scheme the key decrypts: see [Encrypting a payload](#encrypting-a-payload) and [Sealing a payload](#sealing-a-payload-hpke). An empty payload returns `invalidInput` without a prompt.
+  - `keyAlias`, `config`, `promptMessage`: as for `decrypt`.
+- **Returns**: `Future<DecryptResult>`.
+  - `decryptedBytes`: The plaintext. `decryptedData` stays `null`.
+  - `code`: `BiometricError` code.
+
+```dart
+final result = await biometricSignature.decryptBytes(
+  payload: sealedBytes,
+  keyAlias: 'vault',
+  promptMessage: 'Authenticate to open',
+  config: DecryptConfig(
+    info: utf8.encode('my-app/v1/session-key'), // X-Wing keys only
+  ),
+);
+if (result.code == BiometricError.success) {
+  final plaintext = result.decryptedBytes!;
+}
 ```
 
 ### `deleteKeys({ keyAlias })`
@@ -1133,17 +1399,17 @@ The decryption algorithms `createKeys` can create a key for on this device. It n
 
 - **Parameters**:
   - `algorithmsToCheck`: Optional `Set<DecryptionAlgorithm>` that limits the answer to those algorithms. Without it every algorithm is checked.
-- **Returns**: `Future<Set<DecryptionAlgorithm>>`. `classical` is RSA-OAEP or P-256 ECIES with the signing key, or with the key beside it in Android hybrid mode.
-  - **Android**: `classical` is always supported.
-  - **iOS/macOS**: `classical` needs a Secure Enclave.
+- **Returns**: `Future<Set<DecryptionAlgorithm>>`: `classical` (RSA-OAEP or P-256 ECIES with the signing key, or the key beside it in Android hybrid mode) and `xWing`, where supported.
+  - **Android**: `classical` is always supported. `xWing` needs the plugin's native library, which is there unless the app was built with `biometricSignature.xwing=false`.
+  - **iOS/macOS**: both need a Secure Enclave. `xWing` also needs the data protection keychain, which a macOS app without the keychain entitlement doesn't have.
   - **Windows**: none. Windows Hello keys only sign.
 
-Which key types can decrypt that way is a separate matter; see [Creating a key that decrypts](#creating-a-key-that-decrypts). Like `KeyType`, `DecryptionAlgorithm` may gain values in minor releases.
+`xWing` is reported only after the plugin's X-Wing code has reproduced known answers on the device. Which algorithm a particular key gets also depends on its type; see [Creating a key that decrypts](#creating-a-key-that-decrypts). Like `KeyType`, `DecryptionAlgorithm` may gain values in minor releases.
 
 ```dart
 final algorithms = await biometricSignature.supportedDecryptionAlgorithms();
-if (algorithms.isEmpty) {
-  // This device's keys only sign, as on Windows.
+if (!algorithms.contains(DecryptionAlgorithm.xWing)) {
+  // Tell the user this device can't create a post-quantum decryption key.
 }
 ```
 
@@ -1159,8 +1425,8 @@ Retrieves detailed information about existing biometric keys without prompting f
   - `exists`: Whether any biometric key exists.
   - `isValid`: Key validity status (only populated when `checkValidity: true`).
   - `keyType`: The signing key's `KeyType`, e.g. `KeyType.ecdsaP256`; see [Key Types](#key-types).
-  - `decryptionAlgorithm`: What the alias decrypts with. `classical` is RSA-OAEP to `publicKey` for an RSA key and, for a P-256 key, ECIES to `decryptingPublicKey` on Android and to `publicKey` on iOS/macOS. `null` if it can't decrypt. On Android only a key created to decrypt reports it; on iOS/macOS every RSA and P-256 key does. Always `null` on Windows.
-  - `isHybridMode`: Whether a separate key decrypts (Android hybrid EC mode).
+  - `decryptionAlgorithm`: What the alias decrypts with: `classical` (RSA-OAEP to `publicKey` for an RSA key; for a P-256 key, ECIES to `decryptingPublicKey` on Android and to `publicKey` on iOS/macOS) or `xWing` (HPKE to `decryptingPublicKey`). `null` if it can't decrypt. On Android only a key created to decrypt reports one; on iOS/macOS every RSA and P-256 key without an X-Wing key reports `classical`. Always `null` on Windows.
+  - `isHybridMode`: Whether a separate key decrypts: Android hybrid EC mode, or an X-Wing key on any platform.
   - `publicKey`: The signing public key.
   - `decryptingPublicKey`: The separate decryption key, when there is one.
   - `attestationCertificateChain`: Attestation chain of a key created with `attestationChallenge` (Android only; `null` for unattested keys).
@@ -1193,7 +1459,7 @@ if (info.exists && (info.isValid ?? true)) {
 | `secureEnclave` | iOS/macOS | The Secure Enclave (P-256 and ML-DSA keys). |
 | `software` | Android, iOS/macOS | Outside secure hardware. On iOS/macOS this is every RSA key: the Secure Enclave can't hold RSA keys, so the RSA private key is stored encrypted by a Secure Enclave key but signs and decrypts in app memory. |
 
-It is `null` on Windows (Windows Hello doesn't say whether the TPM holds the key). In Android hybrid mode it describes the signing key; the decryption key is a software key wrapped by a keystore AES key. New values may be added in minor releases, so avoid exhaustive switches over `KeySecurityLevel`.
+It is `null` on Windows (Windows Hello doesn't say whether the TPM holds the key). In Android hybrid mode it describes the signing key; the decryption key is a software key wrapped by a keystore AES key. With an X-Wing key it describes the signing key too; the X-Wing key is always a software key whose seed secure hardware guards (see [What protects an X-Wing key](#what-protects-an-x-wing-key)). New values may be added in minor releases, so avoid exhaustive switches over `KeySecurityLevel`.
 
 The other three fields report the key's **effective** policy, which can differ from what `CreateKeysConfig` asked for:
 
@@ -1817,3 +2083,14 @@ key itself, as in [Backend Verification](#backend-verification).
   `supportedDecryptionAlgorithms`. Both take an optional `Set` and return a `Set`.
 - **`KeyType` and `DecryptionAlgorithm` may gain values in minor releases.** Give switches over
   them a default.
+
+#### Added in 14.1, opt-in
+
+- [Post-quantum decryption](#post-quantum-decryption-x-wing): `DecryptionAlgorithm.xWing` in
+  `decryptionAlgorithms`, `decryptBytes()` and `DecryptConfig.info`.
+- **Source changes it may need:** an exhaustive `switch` over `DecryptionAlgorithm` needs the
+  new case or a default, and classes that `implements BiometricSignaturePlatform` need
+  `decryptBytes`.
+- **Android builds** now include a small native library for X-Wing decryption keys. Set
+  `biometricSignature.xwing=false` in `android/gradle.properties` to build without it; see
+  [Android native library](#android-native-library-x-wing).

@@ -4,7 +4,7 @@
 #
 Pod::Spec.new do |s|
   s.name             = 'biometric_signature'
-  s.version          = '14.0.0'
+  s.version          = '14.1.0'
   s.summary          = 'Hardware-backed biometric signatures for Flutter.'
   s.description      = <<-DESC
 Create cryptographic signatures using Secure Enclave, StrongBox, and Windows Hello.
