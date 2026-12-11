@@ -83,6 +83,20 @@ void main() {
         throwsFormatException);
   });
 
+  test('post-quantum public keys require byte-aligned BIT STRINGs', () {
+    for (final (oid, length) in [
+      (KeyOids.mlDsa65, 1952),
+      (KeyOids.mlDsa87, 2592),
+      (KeyOids.xWing, 1216),
+    ]) {
+      final spki = DerEncoder.sequence([
+        DerEncoder.sequence([DerEncoder.oid(oid)]),
+        DerEncoder.bitString(Uint8List(length), unusedBits: 1),
+      ]);
+      expect(() => ParsedPublicKey.fromSpki(spki), throwsFormatException);
+    }
+  });
+
   group('ML-DSA keys', () {
     final seed = Uint8List.fromList(List<int>.generate(32, (i) => i));
 

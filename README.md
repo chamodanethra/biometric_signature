@@ -784,8 +784,8 @@ How it behaves:
 
 `decryptingPublicKey` is a SubjectPublicKeyInfo with the OID `1.3.6.1.4.1.62253.25722`, which is
 the one the X-Wing draft assigns and the encoding Bouncy Castle uses for X-Wing keys. It is always
-1240 bytes of DER: a fixed 24-byte header, then the raw 1216-byte key that most HPKE libraries
-take.
+1240 bytes of DER. Check the full 24-byte header before importing the last 1216 bytes.
+The header includes the algorithm identifier, lengths and BIT STRING padding count.
 
 ```go
 // Go 1.26+ (crypto/hpke)
@@ -794,11 +794,11 @@ func sealForDevice(decryptingPublicKey string, info, plaintext []byte) ([]byte, 
 	if err != nil {
 		return nil, err
 	}
-	if len(spki) != 1240 {
+	header, err := base64.StdEncoding.DecodeString("MIIE1DANBgsrBgEEAYPmLYHIegOCBMEA")
+	if err != nil || len(spki) != 1240 || !bytes.HasPrefix(spki, header) {
 		return nil, errors.New("not an X-Wing SubjectPublicKeyInfo")
 	}
-	// The raw key is the last 1216 bytes of the SubjectPublicKeyInfo.
-	publicKey, err := hpke.MLKEM768X25519().NewPublicKey(spki[24:])
+	publicKey, err := hpke.MLKEM768X25519().NewPublicKey(spki[len(header):])
 	if err != nil {
 		return nil, err
 	}
@@ -810,11 +810,12 @@ func sealForDevice(decryptingPublicKey string, info, plaintext []byte) ([]byte, 
 ```swift
 // Swift, CryptoKit (iOS 26+, macOS 26+)
 func sealForDevice(decryptingPublicKey: String, info: Data, plaintext: Data) throws -> Data {
-    guard let spki = Data(base64Encoded: decryptingPublicKey), spki.count == 1240 else {
+    guard let header = Data(base64Encoded: "MIIE1DANBgsrBgEEAYPmLYHIegOCBMEA"),
+          let spki = Data(base64Encoded: decryptingPublicKey),
+          spki.count == 1240, spki.starts(with: header) else {
         throw CocoaError(.coderInvalidValue)
     }
-    // The raw key is the last 1216 bytes of the SubjectPublicKeyInfo.
-    let publicKey = try XWingMLKEM768X25519.PublicKey(rawRepresentation: spki.dropFirst(24))
+    let publicKey = try XWingMLKEM768X25519.PublicKey(rawRepresentation: spki.dropFirst(header.count))
     var sender = try HPKE.Sender(
         recipientKey: publicKey,
         ciphersuite: .XWingMLKEM768X25519_SHA256_AES_GCM_256,
@@ -828,21 +829,30 @@ func sealForDevice(decryptingPublicKey: String, info: Data, plaintext: Data) thr
 // Java, Bouncy Castle 1.86+ (org.bouncycastle:bcprov-jdk18on)
 static byte[] sealForDevice(String decryptingPublicKey, byte[] info, byte[] plaintext)
         throws Exception {
-    // org.bouncycastle.crypto.util.PublicKeyFactory reads the SubjectPublicKeyInfo.
-    AsymmetricKeyParameter publicKey =
-        PublicKeyFactory.createKey(Base64.getDecoder().decode(decryptingPublicKey));
+    byte[] spki = Base64.getDecoder().decode(decryptingPublicKey);
+    byte[] header = Base64.getDecoder().decode("MIIE1DANBgsrBgEEAYPmLYHIegOCBMEA");
+    if (spki.length != 1240 || !Arrays.areEqual(header, Arrays.copyOfRange(spki, 0, header.length))) {
+        throw new IllegalArgumentException("Expected an X-Wing SubjectPublicKeyInfo");
+    }
     HPKE hpke = new HPKE(
         HPKE.mode_base, HPKE.kem_X_WING, HPKE.kdf_HKDF_SHA256, HPKE.aead_AES_GCM256);
+    // PublicKeyFactory only recognizes this OID from 1.87. Use org.bouncycastle.util.Arrays.
+    AsymmetricKeyParameter publicKey =
+        hpke.deserializePublicKey(Arrays.copyOfRange(spki, header.length, spki.length));
     HPKEContextWithEncapsulation sender = hpke.setupBaseS(publicKey, info);
     byte[] ciphertext = sender.seal(new byte[0], plaintext);
     return Arrays.concatenate(sender.getEncapsulation(), ciphertext);
 }
 ```
 
-Use `info` to tie a payload to its purpose, for example `my-app/v1/session-key`: a ciphertext made
-for one purpose then doesn't open as another, even for the same key. The plaintext can be any
-bytes of any length, so there is no envelope to build as with RSA. `decrypt()` works with an
-X-Wing key too, when the plaintext is UTF-8 text.
+Use `info` to bind a payload to its purpose, such as `my-app/v1/session-key`. Include any
+account, record identifier and version the recipient should check, using an unambiguous
+encoding agreed by both ends. `decryptBytes()` accepts binary data and `decrypt()` accepts
+UTF-8 text. Set application size limits before buffering a message.
+
+Anyone with the public key can seal a message. Authenticate the sender separately and
+reject replays in the application. Compromise of the recipient seed can expose past
+messages too. See [RFC 9180, sections 9.1 and 9.7](https://www.rfc-editor.org/rfc/rfc9180.html#section-9).
 
 X-Wing is still an Internet-Draft (draft-connolly-cfrg-xwing-kem-11 when this was written). The
 three libraries above open each other's payloads and the plugin's at that version; the examples'
