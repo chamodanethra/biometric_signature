@@ -103,63 +103,35 @@ enum MLDSAKeyStore {
     @discardableResult
     static func save(_ record: MLDSAKeyRecord, keyAlias: String?, accessible: CFString) -> Bool {
         guard let data = try? PropertyListEncoder().encode(record) else { return false }
-        delete(keyAlias)
         var add = query(keyAlias)
         add[kSecValueData as String] = data
         add[kSecAttrAccessible as String] = accessible
         return SecItemAdd(add as CFDictionary, nil) == errSecSuccess
     }
 
+    static func record(_ keyAlias: String?) throws -> MLDSAKeyRecord? {
+        guard let data = try AppleKeychain.data(query(keyAlias)) else { return nil }
+        let record = try PropertyListDecoder().decode(MLDSAKeyRecord.self, from: data)
+        guard record.publicKey.count == record.parameterSet.publicKeyLength, !record.keyBlob.isEmpty else {
+            throw AppleKeychain.Failure(status: errSecDecode)
+        }
+        return record
+    }
+
     static func load(_ keyAlias: String?) -> MLDSAKeyRecord? {
-        var q = query(keyAlias)
-        q[kSecReturnData as String] = true
-        q[kSecMatchLimit as String] = kSecMatchLimitOne
-        var out: CFTypeRef?
-        guard SecItemCopyMatching(q as CFDictionary, &out) == errSecSuccess,
-              let data = out as? Data else { return nil }
-        return try? PropertyListDecoder().decode(MLDSAKeyRecord.self, from: data)
+        try? record(keyAlias)
     }
 
     static func exists(_ keyAlias: String?) -> Bool {
-        var q = query(keyAlias)
-        q[kSecMatchLimit as String] = kSecMatchLimitOne
-        return SecItemCopyMatching(q as CFDictionary, nil) == errSecSuccess
+        (try? AppleKeychain.contains(query(keyAlias))) ?? true
     }
 
-    @discardableResult
     static func delete(_ keyAlias: String?) -> Bool {
-        let status = SecItemDelete(query(keyAlias) as CFDictionary)
-        return status == errSecSuccess || status == errSecItemNotFound
+        AppleKeychain.remove(query(keyAlias))
     }
 
-    /// Deletes the records of every alias.
-    @discardableResult
-    static func deleteAll() -> Bool {
-        let q: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: service
-        ]
-        let status = SecItemDelete(q as CFDictionary)
-        return status == errSecSuccess || status == errSecItemNotFound
-    }
-
-    /// The aliases that have a record: `nil` for the default alias.
-    static func aliases() -> [String?] {
-        let q: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: service,
-            kSecReturnAttributes as String: true,
-            kSecMatchLimit as String: kSecMatchLimitAll
-        ]
-        var out: CFTypeRef?
-        guard SecItemCopyMatching(q as CFDictionary, &out) == errSecSuccess,
-              let items = out as? [[String: Any]] else { return [] }
-        return items.compactMap { item -> String?? in
-            guard let account = item[kSecAttrAccount as String] as? String else { return nil }
-            if account == defaultAccount { return .some(nil) }
-            guard account.hasPrefix(namedAccountPrefix) else { return nil }
-            return .some(String(account.dropFirst(namedAccountPrefix.count)))
-        }
+    static func aliases() throws -> [String?] {
+        try AppleKeychain.aliases(AppleKeychain.password(service: service))
     }
 }
 

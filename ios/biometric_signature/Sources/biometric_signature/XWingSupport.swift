@@ -49,11 +49,10 @@ enum XWingSeedStore {
         return query
     }
 
-    /// Stores `seed` for `keyAlias`, replacing any seed already there. Never
+    /// Stores a seed for a previously cleared alias. Never
     /// prompts: adding an item doesn't need the authentication reading it
     /// does.
     static func save(_ seed: Data, keyAlias: String?, protection: Protection) -> OSStatus {
-        delete(keyAlias)
         var add = query(account: account(keyAlias))
         add[kSecValueData as String] = seed
         // One or the other: an access control carries its own accessibility.
@@ -66,78 +65,57 @@ enum XWingSeedStore {
         return SecItemAdd(add as CFDictionary, nil)
     }
 
-    /// Reads the seed for `keyAlias`. If the item has an access control, this
-    /// is where the user is asked to authenticate, with `context`'s
-    /// `localizedReason` as the prompt, and the call blocks until they have:
-    /// keep it off the main thread. The caller clears the seed.
-    static func load(_ keyAlias: String?, context: LAContext) -> (seed: Data?, status: OSStatus) {
+    /// A successful Keychain read performs the access-control check. Keep
+    /// the returned Data scoped to the operation and clear it on every exit.
+    /// This is best effort: the framework can also hold internal copies.
+    static func withSeed<Value>(
+        _ keyAlias: String?, context: LAContext, operation: (Data) throws -> Value
+    ) throws -> Value {
         var read = query(account: account(keyAlias))
-        read[kSecReturnData as String] = true
-        read[kSecMatchLimit as String] = kSecMatchLimitOne
         read[kSecUseAuthenticationContext as String] = context
-        var out: CFTypeRef?
-        let status = SecItemCopyMatching(read as CFDictionary, &out)
-        guard status == errSecSuccess, let seed = out as? Data,
-              seed.count == XWingFormat.seedLength else {
-            return (nil, status == errSecSuccess ? errSecDecode : status)
+        guard var seed = try AppleKeychain.data(read) else {
+            throw AppleKeychain.Failure(status: errSecItemNotFound)
         }
-        return (seed, status)
+        defer { seed.resetBytes(in: 0..<seed.count) }
+        guard seed.count == XWingFormat.seedLength else { throw XWingError.keyMismatch }
+        return try operation(seed)
     }
 
     /// Whether a seed is stored for `keyAlias`. Reads the item's attributes
     /// only, never the seed, and never prompts: an item that would need the
     /// user counts as present.
-    static func exists(_ keyAlias: String?) -> Bool {
-        let context = LAContext()
-        context.interactionNotAllowed = true
-        var probe = query(account: account(keyAlias))
-        probe[kSecReturnAttributes as String] = true
-        probe[kSecMatchLimit as String] = kSecMatchLimitOne
-        probe[kSecUseAuthenticationContext as String] = context
-        var out: CFTypeRef?
-        let status = SecItemCopyMatching(probe as CFDictionary, &out)
-        return status == errSecSuccess || status == errSecInteractionNotAllowed
+    static func exists(_ keyAlias: String?) throws -> Bool {
+        try AppleKeychain.contains(query(account: account(keyAlias)))
     }
 
-    @discardableResult
     static func delete(_ keyAlias: String?) -> Bool {
-        let status = SecItemDelete(query(account: account(keyAlias)) as CFDictionary)
-        return status == errSecSuccess || status == errSecItemNotFound
+        AppleKeychain.remove(query(account: account(keyAlias)))
     }
 
-    /// Deletes the seeds of every alias.
-    @discardableResult
-    static func deleteAll() -> Bool {
-        let status = SecItemDelete(query(account: nil) as CFDictionary)
-        return status == errSecSuccess || status == errSecItemNotFound
+    static func aliases() throws -> [String?] {
+        try AppleKeychain.aliases(query(account: nil))
     }
 
-    private static let usableLock = NSLock()
-    private static var usable: Bool?
+    /// A Mac without the entitlement cannot have created seeds here. Do
+    /// not conflate a temporary Keychain error with a missing entitlement.
+    static var hasEntitlement: Bool {
+        #if os(macOS)
+        let probe = query(account: "availability-probe")
+        return SecItemCopyMatching(probe as CFDictionary, nil) != errSecMissingEntitlement
+        #else
+        return true
+        #endif
+    }
 
-    /// Whether this app can use the data protection keychain at all. Always
-    /// true on iOS. A macOS app without the keychain entitlement can't, and
-    /// then a seed couldn't be stored, so an X-Wing key mustn't be offered.
-    ///
-    /// Looks for an item that doesn't exist: "not found" means the keychain
-    /// answered. Nothing is created, and the answer is cached per process.
     static var isUsable: Bool {
-        usableLock.lock()
-        defer { usableLock.unlock() }
-        if let usable { return usable }
-        var probe = query(account: "availability-probe")
-        probe[kSecMatchLimit as String] = kSecMatchLimitOne
+        let probe = query(account: "availability-probe")
         let status = SecItemCopyMatching(probe as CFDictionary, nil)
-        let answer = status == errSecItemNotFound || status == errSecSuccess
-        usable = answer
-        return answer
+        return status == errSecItemNotFound || status == errSecSuccess
     }
 }
 
-/// Keychain storage for the public halves of X-Wing keys: one generic
-/// password per alias, readable without authentication, so describing a key
-/// never prompts. Whether an alias has an X-Wing key is whether it has a
-/// record here.
+/// Public halves remain in the original keychain so existing installations
+/// and a Mac that temporarily lacks the DP entitlement can identify them.
 enum XWingKeyStore {
 #if os(macOS)
     // The macOS keychain isn't partitioned per app the way the iOS one is.
@@ -163,45 +141,45 @@ enum XWingKeyStore {
         ]
     }
 
-    /// Stores the raw public key for `keyAlias`, replacing any already there.
-    @discardableResult
-    static func save(_ rawPublicKey: Data, keyAlias: String?, accessible: CFString) -> Bool {
-        delete(keyAlias)
+    struct Record {
+        let publicKey: Data
+        let binding: Data?
+    }
+
+    /// Retain the dev builds' raw public key format. A separate attribute
+    /// distinguishes new records from the unbound legacy ones even when
+    /// their independent binding has been lost.
+    static func save(_ rawPublicKey: Data, binding: Data, keyAlias: String?) throws {
         var add = query(keyAlias)
         add[kSecValueData as String] = rawPublicKey
-        add[kSecAttrAccessible as String] = accessible
-        return SecItemAdd(add as CFDictionary, nil) == errSecSuccess
+        add[kSecAttrGeneric as String] = binding
+        add[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+        let status = SecItemAdd(add as CFDictionary, nil)
+        guard status == errSecSuccess else { throw AppleKeychain.Failure(status: status) }
     }
 
-    /// The raw public key of `keyAlias`'s X-Wing key, or nil if it has none.
-    static func load(_ keyAlias: String?) -> Data? {
-        var q = query(keyAlias)
-        q[kSecReturnData as String] = true
-        q[kSecMatchLimit as String] = kSecMatchLimitOne
+    static func load(_ keyAlias: String?) throws -> Record? {
+        var read = query(keyAlias)
+        read[kSecReturnData as String] = true
+        read[kSecReturnAttributes as String] = true
+        read[kSecMatchLimit as String] = kSecMatchLimitOne
         var out: CFTypeRef?
-        guard SecItemCopyMatching(q as CFDictionary, &out) == errSecSuccess,
-              let data = out as? Data, data.count == XWingFormat.publicKeyLength else { return nil }
-        return data
+        let status = SecItemCopyMatching(read as CFDictionary, &out)
+        if status == errSecItemNotFound { return nil }
+        guard status == errSecSuccess else { throw AppleKeychain.Failure(status: status) }
+        guard let record = out as? [String: Any],
+              let key = record[kSecValueData as String] as? Data,
+              key.count == XWingFormat.publicKeyLength else {
+            throw AppleKeychain.Failure(status: errSecDecode)
+        }
+        return Record(publicKey: key, binding: record[kSecAttrGeneric as String] as? Data)
     }
 
-    static func exists(_ keyAlias: String?) -> Bool {
-        load(keyAlias) != nil
-    }
-
-    @discardableResult
     static func delete(_ keyAlias: String?) -> Bool {
-        let status = SecItemDelete(query(keyAlias) as CFDictionary)
-        return status == errSecSuccess || status == errSecItemNotFound
+        AppleKeychain.remove(query(keyAlias))
     }
 
-    /// Deletes the records of every alias.
-    @discardableResult
-    static func deleteAll() -> Bool {
-        let q: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: service
-        ]
-        let status = SecItemDelete(q as CFDictionary)
-        return status == errSecSuccess || status == errSecItemNotFound
+    static func aliases() throws -> [String?] {
+        try AppleKeychain.aliases(AppleKeychain.password(service: service))
     }
 }
