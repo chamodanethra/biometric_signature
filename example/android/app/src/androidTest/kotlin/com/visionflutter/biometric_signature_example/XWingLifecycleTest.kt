@@ -167,6 +167,28 @@ class XWingLifecycleTest {
     }
 
     @Test
+    fun aFailedDeletionReportsFalseAndCanBeRetried() {
+        createPair()
+        // Preserve a nonempty directory where the plugin expects a file.
+        // This produces a real deletion failure even as a privileged test user.
+        assertTrue(record.delete())
+        assertTrue(record.mkdir())
+        val child = File(record, "occupied")
+        try {
+            child.writeBytes(byteArrayOf(1))
+            assertFalse(await<Boolean> { plugin.deleteKeys(alias, it) })
+            assertTrue(record.exists())
+            assertEquals(true, info().exists)
+            assertEquals(false, info().isValid)
+        } finally {
+            child.delete()
+        }
+        assertTrue(await<Boolean> { plugin.deleteKeys(alias, it) })
+        assertFalse(record.exists())
+        assertEquals(false, info().exists)
+    }
+
+    @Test
     fun aDevRecordIsBoundOnlyAfterItsFirstSuccessfulOpen() {
         val signingOnly = create(xWing = false)
         assertEquals(signingOnly.error, BiometricError.SUCCESS, signingOnly.code)

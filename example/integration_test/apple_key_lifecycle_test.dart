@@ -14,6 +14,7 @@ void main() {
   final apple = defaultTargetPlatform == TargetPlatform.iOS ||
       defaultTargetPlatform == TargetPlatform.macOS;
   const isolated = bool.fromEnvironment('ISOLATED_KEYCHAIN');
+  const biometric = bool.fromEnvironment('BIOMETRIC');
   const alias = 'apple_key_lifecycle_test';
 
   Future<KeyCreationResult> create(String? name, KeyType type) =>
@@ -69,6 +70,30 @@ void main() {
       expect(signed.publicKey, unnamed.publicKey);
       expect(signed.authenticationType, AuthenticationType.unknown);
     });
+
+    testWidgets('the two default names can have different access policies',
+        (_) async {
+      await add(null, KeyType.ecdsaP256);
+      final protected = await plugin.createKeys(
+        keyAlias: 'default',
+        config: CreateKeysConfig(
+          keyTypes: [KeyType.ecdsaP256],
+          decryptionAlgorithms: [DecryptionAlgorithm.xWing],
+          failIfExists: true,
+          requireAuthentication: true,
+          useDeviceCredentials: true,
+        ),
+      );
+      expect(protected.code, BiometricError.success, reason: protected.error);
+      owned.add('default');
+      final named = await plugin.getKeyInfo(keyAlias: 'default');
+      expect(named.requiresAuthentication, isTrue);
+      expect(named.allowsDeviceCredentials, isTrue);
+      expect(named.invalidatedByBiometricEnrollment, isFalse);
+      final unnamed = await plugin.getKeyInfo();
+      expect(unnamed.requiresAuthentication, isFalse);
+      expect(unnamed.allowsDeviceCredentials, isNull);
+    }, skip: !biometric);
 
     testWidgets('bulk deletion removes every alias on both keychains',
         (_) async {
