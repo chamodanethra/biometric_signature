@@ -606,11 +606,11 @@ The plugin also supports secure decryption, ensuring that sensitive data transmi
 
 ![Biometric Decryption Lifecycle](https://raw.githubusercontent.com/chamodanethra/biometric_signature/main/assets/usecase-2.jpeg)
 
-1.  **Key Creation**: The device generates a key pair (EC or RSA) in secure hardware, created to decrypt (see [Creating a key that decrypts](#creating-a-key-that-decrypts)). Only `rsa2048`, `rsa3072` and `ecdsaP256` keys can decrypt themselves; P-384 and ML-DSA keys only sign. Any type can have a post-quantum [X-Wing decryption key](#post-quantum-decryption-x-wing) beside it instead.
+1.  **Key Creation**: The device creates an EC or RSA key pair configured for decryption (see [Creating a key that decrypts](#creating-a-key-that-decrypts)). Only `rsa2048`, `rsa3072` and `ecdsaP256` keys can decrypt themselves; P-384 and ML-DSA keys only sign. Any type can have a post-quantum [X-Wing decryption key](#post-quantum-decryption-x-wing) beside it instead.
 2.  **Registration**: The public key is sent to the backend server.
 3.  **Encryption**: The server encrypts the sensitive payload using the public key.
 4.  **Authentication**: The encrypted payload is sent to the device. The user must authenticate biometrically to proceed.
-5.  **Decryption**: Once authenticated, the payload is decrypted and the plaintext returned to the app. A Secure Enclave P-256 key and an Android keystore RSA key decrypt inside the secure hardware. The software keys (iOS/macOS RSA, Android hybrid EC, X-Wing) are released by the secure hardware for the operation and decrypt in the app's process.
+5.  **Decryption**: Once authenticated, the payload is decrypted and the plaintext returned to the app. Secure Enclave P-256 and Android Keystore RSA keys decrypt through platform APIs. Software keys (iOS/macOS RSA, Android hybrid EC, X-Wing) decrypt in the app's process.
 
 #### Creating a key that decrypts
 
@@ -885,21 +885,21 @@ A pure-Dart reference of the whole scheme, used by the example apps and not cons
 
 #### What protects an X-Wing key
 
-No secure hardware holds X-Wing keys today, so this is a **software key guarded by hardware**,
-like the iOS/macOS RSA key and the Android hybrid EC key:
+X-Wing is a **software key**. Its 32-byte seed enters app memory during creation and
+decryption. The plugin clears temporary buffers where possible. Copies may remain, and
+an attacker controlling the app process during either operation could recover the seed.
 
-- At rest the key is a 32-byte seed. On Android it is encrypted with AES-256-GCM under a keystore
-  key that can only decrypt, and only after the authentication the key pair was created with; the
-  record is stored in the app's no-backup directory. On iOS and macOS it is a Keychain item behind
-  the access control a Secure Enclave key would get. Neither platform puts public-key cryptography
-  in front of the seed, which would bring back the algorithms X-Wing is there to outlast.
-- To open a payload, the seed is released after authentication, used in the app's process and
-  cleared. For that moment it is in app memory, where a Secure Enclave, TEE or StrongBox key never
-  is: an attacker who controls the process while the user decrypts can take it.
-- `securityLevel` keeps describing the signing key, and
-  [key attestation](#hardware-key-attestation) covers the signing key only.
-- A biometric enrollment change invalidates it together with the signing key, when the key pair
-  was created that way.
+- On Android, the app generates an AES-256 key in memory, seals the seed with AES-GCM
+  and imports the AES key into Android Keystore for decryption only. The encrypted record
+  lives in the app's no-backup directory. A separate Keystore HMAC binds the record to
+  the alias and signer. [Hardware enforcement](https://developer.android.com/privacy-and-security/keystore#security-features)
+  depends on the device and key. The plugin doesn't measure it for either symmetric key.
+- On Apple, the seed is a Data Protection Keychain item. A separate device-only record
+  binds the alias and both public keys. The seed and the Android AES key follow the
+  configured authentication policy. With `requireAuthentication: false` either can be
+  used without a prompt.
+- `securityLevel` and [attestation](#hardware-key-attestation) describe only the signer.
+  [Enrollment behavior](#createkeysconfig-options) depends on whether device credentials are allowed.
 
 CryptoKit and the [optional portable engine](#enabling-x-wing) use the same seed format.
 The plugin checks known answers before reporting support. Apple builds that include both
@@ -913,19 +913,33 @@ A new key protects what is sealed from now on. It does nothing for what was alre
    who saw it is exposed once that key can be broken. Sealing the same secret again to an X-Wing
    key doesn't change that: replace long-lived secrets at their source (tokens, recovery codes,
    data keys).
-2. **Create the X-Wing key as a new key.** There is no conversion. `createKeys` replaces what is
-   under the alias, or use a new alias and retire the old one as in
-   [Algorithm Agility And Key Rotation](#algorithm-agility-and-key-rotation). Data that exists
-   only as ciphertext for the old key has to be decrypted and sealed again while the old key
-   still exists.
-3. **Bind the key at registration.** The X-Wing public key is separate from the signing key, so
-   have the signing key sign a statement that names it (with your server's challenge), and verify
-   that before sealing anything to it. Otherwise whoever can alter a registration can substitute
-   a decryption key of their own. A classical signature is enough against an attacker who only
-   records traffic; one who can forge signatures as they happen calls for an ML-DSA signing key
-   too.
+2. **Rotate under a fresh alias** with `failIfExists: true`. Verify decryption and move the
+   data while the old key still works. [Retire the old key](#algorithm-agility-and-key-rotation)
+   only after the server accepts the replacement. Operations are serialized within a process.
+   Replacing the same alias can still lose the old key if the process stops or storage fails
+   after deletion begins. Check the result of `deleteKeys` or `deleteAllKeys` and retry failed
+   cleanup. A failed deletion may have removed some components.
+3. **Bind both public keys at registration.** Have the signing key sign an unambiguous
+   encoding of the account, device, generation, suite, both public-key fingerprints and
+   an expiring single-use server challenge. Authenticate the account separately and verify
+   the signature before accepting the binding. Enforce the minimum suite server-side.
+   If both properties must be post-quantum, offer only ML-DSA signers and X-Wing decryption
+   and verify both returned algorithms. A classical fallback explicitly permits that choice.
 4. **Don't go back.** Once a device has registered an X-Wing key, the server should refuse a
    classical decryption key for it.
+
+Keep the approved registration independently. Check it against `getKeyInfo(checkValidity: true)`
+before writing to a cached key. An incomplete X-Wing pair occupies the alias, reports
+`isValid: false` and withholds its public keys. Stop writes and recover the pair. Retry a
+temporary `notAvailable` storage error or restore a missing provider before considering
+replacement. A local validity check cannot prove that an authenticated operation will succeed.
+
+Intact dev.1 and dev.2 pairs keep their wire format. After successful decryption, the plugin
+tries to bind the existing pair to its current signer. This cannot verify the original
+registration retroactively. If **all** X-Wing records have disappeared, a remaining signer
+can look like a standalone key. Never accept a suite or fingerprint change on that basis.
+Test the upgrade on a copy of your deployment setup. Older plugin versions do not understand
+the new records and should not manage upgraded keys.
 5. **Mind the other copies.** Backups, logs and caches that hold ciphertext for the old key, or
    the plaintext, can be harvested like the network. The transport is your app's and server's
    choice; with X-Wing, the payload's confidentiality no longer depends on it.
@@ -1114,21 +1128,17 @@ Generates a new key pair (RSA, ECDSA or ML-DSA; see [Key Types](#key-types)) for
 | `attestationChallenge` | Android 7.0+ | none | Server challenge (1–128 bytes) for [hardware key attestation](#hardware-key-attestation); the chain is returned in `attestationCertificateChain`. Returns `notSupported` on iOS/macOS/Windows unless `attestationMode` falls back |
 | `attestationMode` | All | `AttestationMode.enforceOnChallenge` | Whether a key that can't be attested fails or is created unattested; see [Falling back to an unattested key](#falling-back-to-an-unattested-key) |
 
-**On `setInvalidatedByBiometricEnrollment`:** the default is `true` on every platform that
-supports it — a key created without the flag is bound to the biometric set enrolled at
-creation time, and enrolling or removing a fingerprint/face permanently invalidates it. Your
-app must then create a new key and re-enroll its public key with the server. Signing or
-decrypting with an invalidated key returns `keyInvalidated` without showing a prompt, and
-`getKeyInfo(checkValidity: true)` detects it ahead of time. Pass `false` to opt out and keep
-keys usable across enrollment changes.
+**Enrollment changes** — `setInvalidatedByBiometricEnrollment` defaults to `true` for
+biometric-only keys. Plan for recovery and re-registration after invalidation.
 
-It maps to `KeyGenParameterSpec.Builder.setInvalidatedByBiometricEnrollment(...)` on Android
-(API 23 has no such setter, so keys there are always invalidated) and selects
-`.biometryCurrentSet` vs `.biometryAny` on the Secure Enclave key for iOS/macOS. It is ignored
-on Windows, and ignored when `requireAuthentication` is `false` — a key with no
-user-authentication constraint is not tied to the enrolled biometric set. On iOS/macOS it is
-also ignored when `useDeviceCredentials` is `true`: that key uses `.userPresence`, which the
-device passcode can always satisfy, so an enrollment change doesn't invalidate it.
+- [Android](https://developer.android.com/reference/android/security/keystore/KeyGenParameterSpec.Builder#setUserAuthenticationRequired(boolean))
+  invalidates these keys when a biometric is added or all are removed. API 23 always
+  uses that policy. API 24+ allows opting out. Android ignores device credential fallback
+  for these keys through API 29. On API 30+, a key accepting the device credential can
+  survive enrollment changes.
+- Apple uses `.biometryCurrentSet` when enabled and `.biometryAny` when disabled.
+  Allowing the passcode selects `.userPresence` and permits changes to the enrolled set.
+- Windows and keys created with `requireAuthentication: false` ignore the setting.
 
 ```dart
 final result = await biometricSignature.createKeys(
@@ -1481,12 +1491,12 @@ if (info.exists && (info.isValid ?? true)) {
 | `secureEnclave` | iOS/macOS | The Secure Enclave (P-256 and ML-DSA keys). |
 | `software` | Android, iOS/macOS | Outside secure hardware. On iOS/macOS this is every RSA key: the Secure Enclave can't hold RSA keys, so the RSA private key is stored encrypted by a Secure Enclave key but signs and decrypts in app memory. |
 
-It is `null` on Windows (Windows Hello doesn't say whether the TPM holds the key). In Android hybrid mode it describes the signing key; the decryption key is a software key wrapped by a keystore AES key. With an X-Wing key it describes the signing key too; the X-Wing key is always a software key whose seed secure hardware guards (see [What protects an X-Wing key](#what-protects-an-x-wing-key)). New values may be added in minor releases, so avoid exhaustive switches over `KeySecurityLevel`.
+It is `null` on Windows. In hybrid mode it describes only the signer. The separate ECIES or [X-Wing](#what-protects-an-x-wing-key) decryption key operates in software. New values may be added in minor releases, so avoid exhaustive switches over `KeySecurityLevel`.
 
 The other three fields report the key's **effective** policy, which can differ from what `CreateKeysConfig` asked for:
 
 - `requiresAuthentication`: `false` for keys created with `requireAuthentication: false`. Always `true` on Windows.
-- `invalidatedByBiometricEnrollment`: whether enrolling or removing a biometric invalidates the key. Android 6 always invalidates, and on iOS/macOS a key that accepts the passcode never is.
+- `invalidatedByBiometricEnrollment` indicates whether the key is tied to biometric enrollment. This is always true for authenticated Android API 23 keys and false when Android API 30+ or Apple keys accept device credentials.
 - `allowsDeviceCredentials`: whether the device PIN, pattern or passcode can unlock the key. Android 10 and older can't bind a key to both a biometric and the device credential, so `useDeviceCredentials` is ignored there and this is `false`.
 
 The last two are `null` when the key needs no authentication and on Windows. On iOS/macOS they can also be `null` for keys created by older plugin versions that didn't record them.
@@ -1960,7 +1970,7 @@ This section uses v13's names. v14 renamed `SignatureType` and `isSignatureTypeS
 #### Breaking in 13.0.0
 
 - **`setInvalidatedByBiometricEnrollment` now defaults to `true` on every platform.** Android
-  already behaved that way. On iOS and macOS, a `createKeys` call that leaves the flag unset now
+  already behaved that way. On iOS and macOS, a biometric-only `createKeys` call with the flag unset now
   creates a `.biometryCurrentSet` key, which is permanently invalidated when a face or
   fingerprint is enrolled or removed. Keys that already exist are not affected. To keep the old
   behaviour for new keys, pass it explicitly:
