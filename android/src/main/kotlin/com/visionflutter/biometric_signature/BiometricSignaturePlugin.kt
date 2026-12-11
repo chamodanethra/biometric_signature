@@ -1059,8 +1059,15 @@ class BiometricSignaturePlugin : FlutterPlugin, BiometricSignatureApi, ActivityA
                     val described = describePublicKey(publicKey)
 
                     val isValid = if (checkValidity) {
-                        probeKeyValidityAndRelease(entry.privateKey, jcaSignatureAlgorithmFor(described)) &&
-                            (xWingKey == null || xWingKeyStore.isUsable(xWingKey))
+                        // Only a permanent invalidation makes the probe report
+                        // false. A busy or unavailable provider must be retried.
+                        try {
+                            probeKeyValidityAndRelease(entry.privateKey, jcaSignatureAlgorithmFor(described))
+                            if (xWingKey != null) xWingKeyStore.probeAndRelease(xWingKey)
+                            true
+                        } catch (_: KeyPermanentlyInvalidatedException) {
+                            false
+                        }
                     } else {
                         null
                     }
@@ -1138,22 +1145,9 @@ class BiometricSignaturePlugin : FlutterPlugin, BiometricSignatureApi, ActivityA
      * therefore drive the probe to a terminal state right away so its slot is
      * freed now instead of at an indeterminate GC point.
      */
-    private fun probeKeyValidityAndRelease(privateKey: PrivateKey, signatureAlgorithm: String): Boolean {
-        val signature = try {
-            Signature.getInstance(signatureAlgorithm)
-        } catch (e: Exception) {
-            return false
-        }
-        try {
-            signature.initSign(privateKey)
-        } catch (e: KeyPermanentlyInvalidatedException) {
-            // The key was invalidated (e.g. by new biometric enrollment).
-            return false
-        } catch (e: Exception) {
-            // Could not even begin the operation: treat as not usable, matching
-            // the previous behaviour.
-            return false
-        }
+    private fun probeKeyValidityAndRelease(privateKey: PrivateKey, signatureAlgorithm: String) {
+        val signature = Signature.getInstance(signatureAlgorithm)
+        signature.initSign(privateKey)
 
         // initSign opened a KeyMint operation. Drive it to a terminal state so
         // the slot is released now rather than lingering until GC.
@@ -1166,7 +1160,6 @@ class BiometricSignaturePlugin : FlutterPlugin, BiometricSignatureApi, ActivityA
             // finalizes (and frees) the operation. The key itself is valid: it
             // was not KeyPermanentlyInvalidated above.
         }
-        return true
     }
 
     override fun simplePrompt(

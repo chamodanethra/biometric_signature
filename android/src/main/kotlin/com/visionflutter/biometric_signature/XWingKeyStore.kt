@@ -187,26 +187,17 @@ internal class XWingKeyStore(private val fileIO: FileIOHelper) {
     }
 
     /**
-     * Whether [stored] can still be used, i.e. its wrap key
-     * hasn't been invalidated by a biometric enrollment change. Unseals
-     * nothing: the keystore operation is begun to see whether the key is
-     * accepted, then ended without the ciphertext, which also frees its slot.
+     * Begin a Keystore operation to probe the wrapping key. Propagate
+     * initialization errors so the caller can distinguish invalidation
+     * from a provider failure. End without ciphertext to release the slot.
      */
-    fun isUsable(stored: StoredXWingKey): Boolean {
-        val cipher = try {
-            Cipher.getInstance(AES_GCM).apply {
-                init(Cipher.DECRYPT_MODE, stored.wrapKey, GCMParameterSpec(TAG_BITS, stored.record.iv))
-            }
-        } catch (e: Exception) {
-            // KeyPermanentlyInvalidatedException among them.
-            return false
-        }
+    fun probeAndRelease(stored: StoredXWingKey) {
+        val cipher = prepareUnseal(stored)
         try {
             cipher.doFinal()
         } catch (_: Exception) {
             // Expected: there is no tag to check, or no authentication for it.
         }
-        return true
     }
 
     /**

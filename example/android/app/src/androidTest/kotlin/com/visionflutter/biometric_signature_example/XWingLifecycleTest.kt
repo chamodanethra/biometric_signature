@@ -13,6 +13,7 @@ import com.visionflutter.biometric_signature.BiometricSignaturePlugin
 import com.visionflutter.biometric_signature.CreateKeysConfig
 import com.visionflutter.biometric_signature.DecryptResult
 import com.visionflutter.biometric_signature.DecryptionAlgorithm
+import com.visionflutter.biometric_signature.FlutterError
 import com.visionflutter.biometric_signature.KeyCreationResult
 import com.visionflutter.biometric_signature.KeyFormat
 import com.visionflutter.biometric_signature.KeyInfo
@@ -176,6 +177,10 @@ class XWingLifecycleTest {
         val child = File(record, "occupied")
         try {
             child.writeBytes(byteArrayOf(1))
+            // The underlying entries still exist. A failed read must not
+            // report the key as permanently invalid or the alias as empty.
+            val error = runCatching { info() }.exceptionOrNull()
+            assertEquals("notAvailable", (error as? FlutterError)?.code)
             assertFalse(await<Boolean> { plugin.deleteKeys(alias, it) })
             assertTrue(record.exists())
             assertEquals(true, info().exists)
