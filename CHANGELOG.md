@@ -1,3 +1,8 @@
+## [Unreleased]
+
+### Fixed
+* **Android: Flutter no longer lists this plugin as one that applies the Kotlin Gradle Plugin.** On AGP 9, Flutter 3.44 and later printed `WARNING: Your app uses the following plugins that apply Kotlin Gradle Plugin (KGP): biometric_signature` and said future versions would fail such builds. The warning came from a text match on `android/build.gradle`, not from what ran: the plugin applies `kotlin-android` only where AGP has not already supplied Kotlin. The build file now applies both plugins through `pluginManager`, which Flutter's scan does not match, so on every Flutter version the plugin keeps deciding about Kotlin itself. What gets applied is unchanged. Verified on AGP 8.9.1/Gradle 8.12/Flutter 3.24.5, and on AGP 9.1.0/Gradle 9.3.1/Flutter 3.47.9 with `android.builtInKotlin` both `false` (what Flutter's app template writes) and `true` (the AGP 9 default).
+
 ## [14.1.0-dev.1] - 2026-12-08
 
 A pre-release of 14.1.0. `flutter pub add` and a `^14.0.0` constraint keep resolving to 14.0.0; to try this version, name it: `biometric_signature: ^14.1.0-dev.1`.
