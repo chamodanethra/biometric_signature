@@ -50,12 +50,8 @@ if (project.extensions.findByName("kotlin") == null) {
     pluginManager.apply("kotlin-android")
 }
 
-// X-Wing decryption keys (DecryptionAlgorithm.xWing) run on C code that CMake
-// builds into a small native library: see src/main/cpp. An app that doesn't
-// use them and would rather not build native code can set
-// `biometricSignature.xwing=false` in its gradle.properties. The plugin then
-// reports X-Wing as unsupported; everything else is unaffected.
-def buildXWing = findProperty("biometricSignature.xwing") != "false"
+// Only apps opting into the portable X-Wing engine need the NDK and CMake.
+def buildXWing = findProperty("biometricSignature.xwing") == "true"
 
 android {
     namespace = "com.visionflutter.biometric_signature"

@@ -14,7 +14,7 @@ EXTERNAL SOURCES:
     :path: Flutter/ephemeral
 
 SPEC CHECKSUMS:
-  biometric_signature: 1fa043150a9a09d5d2bad2aa29578aa32ec9bfe0
+  biometric_signature: 470662a03bbaeda5308da0fffeabf2fca9bc20b4
   FlutterMacOS: 8f6f14fa908a6fb3fba0cd85dbd81ec4b251fb24
 
 PODFILE CHECKSUM: 63c9c90cafd030c1e301ed8ecb1ebafa84e9c397

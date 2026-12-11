@@ -14,20 +14,16 @@ Create cryptographic signatures using Secure Enclave, StrongBox, and Windows Hel
   s.author           = { 'Chamoda Nethra' => 'chamodananayakkara@gmail.com' }
 
   s.source           = { :git => 'https://github.com/chamodanethra/biometric_signature.git', :tag => s.version.to_s }
-  # The Swift sources, and the one C file with its header that builds X-Wing
-  # for post-quantum decryption keys. That file includes the vendored
-  # mlkem-native sources and the X25519 code, which are therefore kept
-  # (preserve_paths) but not compiled on their own.
-  s.source_files = [
-    'biometric_signature/Sources/biometric_signature/**/*.swift',
-    'biometric_signature/Sources/biometric_signature_xwing/bsig_xwing.c',
-    'biometric_signature/Sources/biometric_signature_xwing/include/bsig_xwing.h'
-  ]
-  s.public_header_files = 'biometric_signature/Sources/biometric_signature_xwing/include/bsig_xwing.h'
-  s.preserve_paths = [
-    'biometric_signature/Sources/biometric_signature_xwing/mlkem_native/**/*',
-    'biometric_signature/Sources/biometric_signature_xwing/tweetnacl/**/*'
-  ]
+  # Set in the app's Podfile before installing pods. CryptoKit needs no C target.
+  portable = ENV['BIOMETRIC_SIGNATURE_XWING'] == 'true'
+  sources = ['biometric_signature/Sources/biometric_signature/**/*.swift']
+  if portable
+    core = 'biometric_signature/Sources/biometric_signature_xwing'
+    sources += ["#{core}/bsig_xwing.c", "#{core}/include/bsig_xwing.h"]
+    s.public_header_files = "#{core}/include/bsig_xwing.h"
+    s.preserve_paths = ["#{core}/mlkem_native/**/*", "#{core}/tweetnacl/**/*"]
+  end
+  s.source_files = sources
 
   # If your plugin requires a privacy manifest, for example if it collects user
   # data, update the PrivacyInfo.xcprivacy file to describe your plugin's
@@ -38,10 +34,13 @@ Create cryptographic signatures using Secure Enclave, StrongBox, and Windows Hel
   s.dependency 'FlutterMacOS'
 
   s.platform = :osx, '10.15'
-  s.pod_target_xcconfig = {
+  settings = {
     'DEFINES_MODULE' => 'YES',
-    # mlkem-native's sources include their configuration by bare file name.
-    'HEADER_SEARCH_PATHS' => '$(inherited) "${PODS_TARGET_SRCROOT}/biometric_signature/Sources/biometric_signature_xwing/mlkem_native"'
   }
+  if portable
+    settings['SWIFT_ACTIVE_COMPILATION_CONDITIONS'] = '$(inherited) BSIG_XWING_PORTABLE'
+    settings['HEADER_SEARCH_PATHS'] = %($(inherited) "${PODS_TARGET_SRCROOT}/#{core}/mlkem_native")
+  end
+  s.pod_target_xcconfig = settings
   s.swift_version = '5.0'
 end

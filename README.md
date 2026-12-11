@@ -17,7 +17,7 @@ Even if an attacker bypasses or hooks biometric APIs, your backend will still re
 - **Decryption Support:** 
   - **RSA**: RSA-OAEP with a SHA-256 main digest (Android native, iOS/macOS via wrapped software key). The MGF1 digest differs by platform — see [Encrypting a payload](#encrypting-a-payload).
   - **EC**: ECIES over P-256 with AES-GCM (Apple's `eciesEncryptionStandardX963SHA256AESGCM` on iOS/macOS). The key derivation differs on Android — see [Encrypting a payload](#encrypting-a-payload).
-- **Post-Quantum Decryption:** An X-Wing (ML-KEM-768 + X25519) decryption key beside any signing key, used through standard HPKE (RFC 9180), so ciphertexts recorded today stay confidential even if a quantum computer later breaks RSA and elliptic curves. Ask for it with a classical fallback behind it, and `createKeys` reports which one the device got. `decryptBytes()` returns binary plaintext. See [Post-Quantum Decryption (X-Wing)](#post-quantum-decryption-x-wing).
+- **Post-Quantum Decryption (preview):** An X-Wing (ML-KEM-768 + X25519) decryption key beside any signing key, used through standard HPKE (RFC 9180), so ciphertexts recorded today stay confidential even if a quantum computer later breaks RSA and elliptic curves. Ask for it with a classical fallback behind it, and `createKeys` reports which one the device got. `decryptBytes()` returns binary plaintext. See [Post-Quantum Decryption (X-Wing)](#post-quantum-decryption-x-wing).
 - **Hardware Security:** Uses Secure Enclave (iOS/macOS) and Keystore/StrongBox (Android).
 - **Key Attestation (Android):** Pass a server challenge when creating keys and get the keystore's X.509 attestation chain, so your backend can verify the key was generated in the TEE or StrongBox. See [Hardware Key Attestation](#hardware-key-attestation).
 - **Hybrid Architectures:**
@@ -144,7 +144,7 @@ Apple platforms support three key modes (the Secure Enclave holds P-256 keys and
 Any of these can have an **X-Wing decryption key** beside it (created with `DecryptionAlgorithm.xWing`):
    - A software X-Wing (ML-KEM-768 + X25519) key that opens HPKE payloads, and the only key of the alias that decrypts
    - Its 32-byte seed is a Keychain item behind the access control the signing key has
-   - CryptoKit does the arithmetic on iOS 26 / macOS 26 and later, C code shipped with the plugin below that
+   - CryptoKit does the arithmetic on iOS 26 / macOS 26 and later, older systems need the optional portable engine
    - See [Post-Quantum Decryption (X-Wing)](#post-quantum-decryption-x-wing)
 
 
@@ -392,7 +392,7 @@ dependencies:
 
 Minimum Flutter SDK: `3.24.5` (Dart `3.5.0`).
 
-ML-DSA keys need Android 17, iOS 26 or macOS 26 (see [Key Types](#key-types)). The minimum versions above are unchanged: on older systems those key types are simply reported as unsupported. X-Wing decryption keys work on all of the Android, iOS and macOS versions above.
+ML-DSA keys need Android 17, iOS 26 or macOS 26 (see [Key Types](#key-types)). The minimum versions above are unchanged: on older systems those key types are simply reported as unsupported. For X-Wing, see [Enabling X-Wing](#enabling-x-wing).
 
 Upgrading from 13.x? See [Migrating from v13 to v14](#migrating-from-v13-to-v14).
 
@@ -435,25 +435,45 @@ log — the build succeeds normally on default Flutter 3.24.5 tooling.
 `compileSdk = 35` is a *floor* for consumers, not a ceiling — your app can
 compile and target SDK 36 or 37 against this plugin without changes.
 
-#### Android native library (X-Wing)
+#### Enabling X-Wing
 
-Android has no API for X-Wing or ML-KEM, so the plugin builds a small C library,
-`libbiometric_signature_xwing.so`, from sources it ships:
-[mlkem-native](https://github.com/pq-code-package/mlkem-native) v2.1.0 (portable C, no assembly)
-and an X25519 derived from TweetNaCl. It adds about 50 to 75 KB per ABI, is aligned for 16 KB
-pages, and is loaded only when an X-Wing key is first asked about or used.
+X-Wing decryption is in preview. By default the plugin uses only platform crypto.
+iOS 26+ and macOS 26+ support X-Wing with CryptoKit when built with Xcode 26 or
+later. Android and older Apple deployments need the **optional portable engine**.
+ML-DSA signing and `decryptBytes` with classical keys work independently of this setting.
 
-The build uses the Android NDK and CMake through the Android Gradle Plugin, which downloads them
-if they are missing. If you would rather have no native build step, add this to your app's
-`android/gradle.properties`:
+**Upgrading from 14.1.0-dev.1 or dev.2** — Keep the portable engine enabled on every
+platform that needs it **before** updating an app with existing X-Wing keys. Omitting
+the provider leaves those keys stored but unusable on devices without platform support.
+Restore the provider to open existing ciphertext. Avoid replacing an existing alias or
+enabling a classical fallback as a recovery step.
+
+**Android** — Add this line to the app's `android/gradle.properties` and rebuild.
 
 ```properties
-biometricSignature.xwing=false
+biometricSignature.xwing=true
 ```
 
-`supportedDecryptionAlgorithms()` then leaves out `DecryptionAlgorithm.xWing`, and `createKeys`
-passes over it: it creates a key for the next algorithm you listed, or returns `notSupported` if
-X-Wing was the only one. Nothing else changes. iOS and macOS need no configuration.
+The Android Gradle Plugin uses the NDK and CMake to build
+`libbiometric_signature_xwing.so` (about 50–75 KB per ABI, 16 KB page alignment).
+The API Explorer and Secure Vault examples enable it. Omit the property or set it
+to `false` to skip this native build.
+
+**Apple with CocoaPods** — Add `ENV['BIOMETRIC_SIGNATURE_XWING'] = 'true'` near
+the start of the app's Podfile and run `pod install` in the corresponding platform
+directory. Repeat for each platform that needs the portable engine.
+
+**Apple with Swift Package Manager** — Export `BIOMETRIC_SIGNATURE_XWING=true`
+in the environment running package resolution and the build, for example
+`BIOMETRIC_SIGNATURE_XWING=true flutter build ios`. A Dart define or a launch
+argument comes too late. When changing the setting, resolve packages in a clean
+build environment and verify the expected capability on the oldest supported OS.
+
+The portable engine uses [mlkem-native](https://github.com/pq-code-package/mlkem-native)
+v2.1.0 and an X25519 implementation derived from TweetNaCl. Its sources ship in the
+package. Only opted-in builds compile them. Check `supportedDecryptionAlgorithms()`
+before registration. To require X-Wing, list only `DecryptionAlgorithm.xWing`.
+An unsupported request then returns `notSupported` and preserves the existing alias.
 
 #### Android Gradle Plugin 9 (built-in Kotlin)
 
@@ -767,8 +787,8 @@ How it behaves:
 - Where it isn't supported, `createKeys` moves on to the next algorithm you listed. With `xWing`
   as the only one it returns `notSupported`, before any prompt and before the key already under
   the alias is deleted: it never creates a classical key you didn't list.
-- It works on Android, iOS and macOS, on every OS version the plugin supports. Windows Hello keys
-  only sign, so Windows reports it as unsupported.
+- See [Enabling X-Wing](#enabling-x-wing) for the required provider on Android and older Apple systems.
+  Windows Hello keys only sign, so Windows reports X-Wing as unsupported.
 
 #### Sealing a payload (HPKE)
 
@@ -881,11 +901,9 @@ like the iOS/macOS RSA key and the Android hybrid EC key:
 - A biometric enrollment change invalidates it together with the signing key, when the key pair
   was created that way.
 
-On iOS 26 / macOS 26 and later the arithmetic is CryptoKit's. Below that, and on Android, it is
-[mlkem-native](https://github.com/pq-code-package/mlkem-native) (portable C) with an X25519
-derived from TweetNaCl, both shipped in the package; see
-[Android native library](#android-native-library-x-wing). Either way the plugin checks known
-answers before it reports X-Wing as supported.
+CryptoKit and the [optional portable engine](#enabling-x-wing) use the same seed format.
+The plugin checks known answers before reporting support. Apple builds that include both
+engines also check that they derive the same key and can open the same payload.
 
 #### Moving existing data to X-Wing
 
@@ -1404,8 +1422,8 @@ The decryption algorithms `createKeys` can create a key for on this device. It n
 - **Parameters**:
   - `algorithmsToCheck`: Optional `Set<DecryptionAlgorithm>` that limits the answer to those algorithms. Without it every algorithm is checked.
 - **Returns**: `Future<Set<DecryptionAlgorithm>>`: `classical` (RSA-OAEP or P-256 ECIES with the signing key, or the key beside it in Android hybrid mode) and `xWing`, where supported.
-  - **Android**: `classical` is always supported. `xWing` needs the plugin's native library, which is there unless the app was built with `biometricSignature.xwing=false`.
-  - **iOS/macOS**: both need a Secure Enclave. `xWing` also needs the data protection keychain, which a macOS app without the keychain entitlement doesn't have.
+  - **Android**: `classical` is always supported. `xWing` needs the plugin's native library, enabled with `biometricSignature.xwing=true`.
+  - **iOS/macOS**: both need a Secure Enclave. `xWing` also needs the data protection keychain and [an available provider](#enabling-x-wing).
   - **Windows**: none. Windows Hello keys only sign.
 
 `xWing` is reported only after the plugin's X-Wing code has reproduced known answers on the device. Which algorithm a particular key gets also depends on its type; see [Creating a key that decrypts](#creating-a-key-that-decrypts). Like `KeyType`, `DecryptionAlgorithm` may gain values in minor releases.
@@ -2095,6 +2113,5 @@ key itself, as in [Backend Verification](#backend-verification).
 - **Source changes it may need:** an exhaustive `switch` over `DecryptionAlgorithm` needs the
   new case or a default, and classes that `implements BiometricSignaturePlatform` need
   `decryptBytes`.
-- **Android builds** now include a small native library for X-Wing decryption keys. Set
-  `biometricSignature.xwing=false` in `android/gradle.properties` to build without it; see
-  [Android native library](#android-native-library-x-wing).
+- **X-Wing builds** on Android and older Apple platforms need the portable engine.
+  See [Enabling X-Wing](#enabling-x-wing) before upgrading a preview build.
