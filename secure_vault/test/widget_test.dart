@@ -1,9 +1,28 @@
+import 'package:biometric_signature/biometric_signature_platform_interface.dart'
+    show BiometricSignaturePlatform;
 import 'package:examples_shared/crypto.dart';
+import 'package:examples_shared/testing.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart' show PlatformException;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:secure_vault_example/app.dart';
+import 'package:secure_vault_example/client/vault_controller.dart';
 
 import 'support/test_device.dart';
+
+class _FailingResetPlatform extends SoftwareBiometricPlatform {
+  _FailingResetPlatform() : super(simulatedPlatform: DevicePlatform.android);
+
+  int attempts = 0;
+
+  @override
+  Future<bool> deleteAllKeys() async {
+    attempts++;
+    if (attempts == 1) return false;
+    if (attempts == 2) throw PlatformException(code: 'notAvailable');
+    return super.deleteAllKeys();
+  }
+}
 
 void main() {
   restorePluginPlatformAfterEachTest();
@@ -20,7 +39,7 @@ void main() {
     await tester.pumpWidget(SecureVaultApp(services: device.services));
     await tester.pumpAndSettle();
 
-    expect(find.text('Secrets only your biometrics can open'), findsOneWidget);
+    expect(find.text('Authenticate to reveal a secret'), findsOneWidget);
     expect(find.text('Screen lock is set'), findsOneWidget);
     expect(find.textContaining('Hybrid mode'), findsOneWidget);
 
@@ -166,6 +185,67 @@ void main() {
     await tester.pumpAndSettle();
     // The disabled segment didn't take the tap.
     expect(find.textContaining('Hybrid mode'), findsOneWidget);
+  });
+
+  testWidgets('Android credential switch and live policy agree',
+      (tester) async {
+    tallView(tester);
+    final device = TestDevice(DevicePlatform.android)..use();
+    await tester.pumpWidget(SecureVaultApp(services: device.services));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Accept the device PIN / passcode too'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('survive biometric enrollment changes'),
+        findsOneWidget);
+    await tester.tap(find.text('Create vault key'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('Key status'));
+    await tester.pumpAndSettle();
+    expect(find.text('Accepted'), findsOneWidget);
+    expect(find.text('Enrollment change invalidates key'), findsOneWidget);
+    expect(find.text('No'), findsOneWidget);
+  });
+
+  testWidgets('failed deletion keeps demo records and offers a reset retry',
+      (tester) async {
+    tallView(tester);
+    final device = TestDevice(DevicePlatform.android);
+    BiometricSignaturePlatform.instance = _FailingResetPlatform();
+    await tester.pumpWidget(SecureVaultApp(services: device.services));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Create vault key'));
+    await tester.pumpAndSettle();
+    final controller = AppScope.read(tester.element(find.byType(MaterialApp)));
+    final note = await controller.addNote(title: 'Keep', body: 'secret');
+    final record = controller.record!;
+    final saved = controller.repo.items;
+    await tester.tap(find.byTooltip('Server console'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Faults'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Reset demo'));
+    await tester.pumpAndSettle();
+    for (final label in ['Reset', 'Retry reset']) {
+      await tester.tap(find.widgetWithText(FilledButton, label));
+      await tester.pumpAndSettle();
+      expect(find.text('Reset incomplete'), findsOneWidget);
+      expect(controller.busy, isNull);
+      expect(controller.phase, VaultPhase.ready);
+      expect(controller.keyState, VaultKeyState.unavailable);
+      expect(controller.repo.items, saved);
+      expect(controller.record, same(record));
+      expect(controller.lostItems, isEmpty);
+      expect((await device.services.server.devices()).single.deviceId,
+          record.deviceId);
+    }
+    await controller.repo.load();
+    expect(controller.repo.byId(note.id)!.ciphertext, note.ciphertext);
+    expect(controller.record!.toJson(), record.toJson());
+    await tester.tap(find.widgetWithText(FilledButton, 'Retry reset'));
+    await tester.pumpAndSettle();
+    expect(controller.phase, VaultPhase.setup);
+    expect(controller.repo.items, isEmpty);
+    expect(await device.services.server.devices(), isEmpty);
   });
 
   testWidgets('Windows explains why there is no vault', (tester) async {

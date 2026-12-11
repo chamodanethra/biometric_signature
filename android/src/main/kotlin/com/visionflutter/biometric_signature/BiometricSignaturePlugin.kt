@@ -127,7 +127,7 @@ class BiometricSignaturePlugin : FlutterPlugin, BiometricSignatureApi, ActivityA
             return
         }
 
-        pluginScope.launch {
+        pluginScope.launchKeyOperation {
             try {
                 // Checked before the attestation pre-checks below so an existing
                 // key reports keyAlreadyExists rather than an attestation error.
@@ -144,7 +144,7 @@ class BiometricSignaturePlugin : FlutterPlugin, BiometricSignatureApi, ActivityA
                                 )
                             )
                         )
-                        return@launch
+                        return@launchKeyOperation
                     }
                 }
 
@@ -164,7 +164,7 @@ class BiometricSignaturePlugin : FlutterPlugin, BiometricSignatureApi, ActivityA
                                 )
                             )
                         )
-                        return@launch
+                        return@launchKeyOperation
                     }
                     // Modes that fall back are handled by KeyManager after the
                     // prompt, like any other attestation failure.
@@ -177,7 +177,7 @@ class BiometricSignaturePlugin : FlutterPlugin, BiometricSignatureApi, ActivityA
                                 KeyCreationResult(code = unsupported.errorCode, error = unsupported.message)
                             )
                         )
-                        return@launch
+                        return@launchKeyOperation
                     }
                 }
 
@@ -198,7 +198,7 @@ class BiometricSignaturePlugin : FlutterPlugin, BiometricSignatureApi, ActivityA
                             )
                         )
                     )
-                    return@launch
+                    return@launchKeyOperation
                 }
                 val xWingSupported by lazy { XWingNative.isAvailable }
                 val selection = withContext(Dispatchers.IO) {
@@ -219,16 +219,21 @@ class BiometricSignaturePlugin : FlutterPlugin, BiometricSignatureApi, ActivityA
                             )
                         )
                     )
-                    return@launch
+                    return@launchKeyOperation
                 }
                 val algorithmSpec = keyAlgorithmSpecFor(selection.keyType)
-                // An X-Wing decryption key is a second key next to the signing
-                // key, which is created by the paths below as for any other
-                // request. The X-Wing key follows when they report success,
-                // before the caller hears about either.
                 val xWing = selection.decryptionAlgorithm == DecryptionAlgorithm.X_WING
-                @Suppress("NAME_SHADOWING")
-                val callback = if (xWing) withXWingKey(callback, keyAlias, config, keyFormat) else callback
+                // Keystore aliases need not be valid filenames. New X-Wing files
+                // use fixed-length digests. ECIES still uses the legacy names.
+                if (keyAlias?.contains('\u0000') == true ||
+                    (selection.decryptionAlgorithm == DecryptionAlgorithm.CLASSICAL && !algorithmSpec.isRsa &&
+                        !safeKeyFilename(Constants.ecWrappedFilename(keyAlias)))
+                ) {
+                    callback(Result.success(KeyCreationResult(
+                        code = BiometricError.INVALID_INPUT, error = "Invalid key alias"
+                    )))
+                    return@launchKeyOperation
+                }
 
                 val useDeviceCredentials = config?.useDeviceCredentials ?: false
                 // Whether the signing key itself decrypts (RSA), or gets a
@@ -276,6 +281,7 @@ class BiometricSignaturePlugin : FlutterPlugin, BiometricSignatureApi, ActivityA
                         useDeviceCredentials,
                         invalidateOnEnrollment,
                         enableDecryption,
+                        xWing,
                         enforceBiometric,
                         keyFormat,
                         prompt,
@@ -316,7 +322,7 @@ class BiometricSignaturePlugin : FlutterPlugin, BiometricSignatureApi, ActivityA
         }
     }
 
-    /** Creates a single keystore signing key (every mode but hybrid EC). */
+    /** Creates the signer and its optional X-Wing decryption key as one operation. */
     private suspend fun createSigningKeys(
         activity: FlutterFragmentActivity,
         algorithmSpec: KeyAlgorithmSpec,
@@ -325,6 +331,7 @@ class BiometricSignaturePlugin : FlutterPlugin, BiometricSignatureApi, ActivityA
         useDeviceCredentials: Boolean,
         invalidateOnEnrollment: Boolean,
         enableDecryption: Boolean,
+        xWing: Boolean,
         enforceBiometric: Boolean,
         keyFormat: KeyFormat,
         promptMessage: String,
@@ -345,33 +352,47 @@ class BiometricSignaturePlugin : FlutterPlugin, BiometricSignatureApi, ActivityA
             authType = outcome.authenticationType
         }
 
-        val generated = withContext(Dispatchers.IO) {
-            keyManager.deleteKeysForAlias(keyAlias)
-            keyManager.generateSigningKeyInKeyStore(
-                algorithmSpec,
-                keyAlias,
-                useDeviceCredentials,
-                invalidateOnEnrollment,
-                enableDecryption,
-                requireAuthentication,
-                attestationChallenge,
-                attestationMode
-            )
+        var replaced = false
+        val response = try {
+            withContext(Dispatchers.IO) {
+                fun replace() {
+                    keyManager.deleteKeysForAlias(keyAlias, stagingXWing = xWing)
+                    replaced = true
+                }
+                fun generateSigner() = keyManager.generateSigningKeyInKeyStore(
+                    algorithmSpec, keyAlias, useDeviceCredentials, invalidateOnEnrollment,
+                    enableDecryption, requireAuthentication, attestationChallenge, attestationMode
+                )
+                val (generated, record) = if (xWing) {
+                    xWingKeyStore.create(
+                        keyAlias, useDeviceCredentials, invalidateOnEnrollment, requireAuthentication,
+                        ::replace, ::generateSigner
+                    )
+                } else {
+                    replace()
+                    generateSigner() to null
+                }
+                val result = buildKeyResponse(
+                    generated.keyPair.public,
+                    keyFormat,
+                    decrypts = enableDecryption && algorithmSpec.isRsa,
+                    authenticationType = authType,
+                    attestationCertificateChain = generated.attestationCertChain,
+                    attestationFailure = generated.attestationFailure,
+                    securityLevel = keyManager.describeKey(generated.keyPair.private).securityLevel
+                )
+                if (record == null) result else result.copy(
+                    decryptingPublicKey = FormatUtils.formatOutput(record.spki, keyFormat).value,
+                    decryptionAlgorithm = DecryptionAlgorithm.X_WING,
+                    isHybridMode = true
+                )
+            }
+        } catch (e: Exception) {
+            // Cancellation may be delivered after IO completed but before its
+            // result reached this coroutine. Still hold the lifecycle lock.
+            if (replaced) withContext(NonCancellable + Dispatchers.IO) { keyManager.deleteKeysForAlias(keyAlias) }
+            throw e
         }
-
-        val securityLevel = withContext(Dispatchers.IO) {
-            keyManager.describeKey(generated.keyPair.private).securityLevel
-        }
-
-        val response = buildKeyResponse(
-            generated.keyPair.public,
-            keyFormat,
-            decrypts = enableDecryption && algorithmSpec.isRsa,
-            authenticationType = authType,
-            attestationCertificateChain = generated.attestationCertChain,
-            attestationFailure = generated.attestationFailure,
-            securityLevel = securityLevel
-        )
         callback(Result.success(response))
     }
 
@@ -410,8 +431,8 @@ class BiometricSignaturePlugin : FlutterPlugin, BiometricSignatureApi, ActivityA
             // Only the keystore EC signing key can carry an attestation chain;
             // the software decryption key generated below cannot be attested.
             val signingKey = withContext(Dispatchers.IO) {
-                keyGenerationStarted = true
                 keyManager.deleteKeysForAlias(keyAlias)
+                keyGenerationStarted = true
                 val generated = keyManager.generateSigningKeyInKeyStore(
                     algorithmSpec,
                     keyAlias,
@@ -471,11 +492,11 @@ class BiometricSignaturePlugin : FlutterPlugin, BiometricSignatureApi, ActivityA
             callback(Result.success(response))
         } catch (e: CancellationException) {
             if (keyGenerationStarted) {
-                withContext(NonCancellable) { keyManager.deleteKeysForAlias(keyAlias) }
+                withContext(NonCancellable + Dispatchers.IO) { keyManager.deleteKeysForAlias(keyAlias) }
             }
             throw e
         } catch (e: Exception) {
-            withContext(Dispatchers.IO) { keyManager.deleteKeysForAlias(keyAlias) }
+            if (keyGenerationStarted) withContext(NonCancellable + Dispatchers.IO) { keyManager.deleteKeysForAlias(keyAlias) }
             throw e
         }
     }
@@ -555,9 +576,14 @@ class BiometricSignaturePlugin : FlutterPlugin, BiometricSignatureApi, ActivityA
             return
         }
 
-        pluginScope.launch {
+        pluginScope.launchKeyOperation {
             try {
-                keyManager.inferKeyModeFromKeystore(keyAlias) ?: throw KeyNotFoundException("Signing key not found")
+                withContext(Dispatchers.IO) {
+                    // A signer from another generation must never vouch for
+                    // an incomplete or differently bound decryption key.
+                    xWingKeyStore.load(keyAlias)
+                    keyManager.inferKeyModeFromKeystore(keyAlias) ?: throw KeyNotFoundException("Signing key not found")
+                }
                 val allowDeviceCredentials = config?.allowDeviceCredentials ?: false
 
                 // Non-interactive key: the keystore key has no user-authentication
@@ -602,7 +628,7 @@ class BiometricSignaturePlugin : FlutterPlugin, BiometricSignatureApi, ActivityA
                         AuthenticationType.UNKNOWN
                     )
                     callback(Result.success(response))
-                    return@launch
+                    return@launchKeyOperation
                 }
 
                 // Only the BiometricPrompt path below needs an activity. A key without a
@@ -618,7 +644,7 @@ class BiometricSignaturePlugin : FlutterPlugin, BiometricSignatureApi, ActivityA
                             )
                         )
                     )
-                    return@launch
+                    return@launchKeyOperation
                 }
 
                 // The Keystore signing operation is opened at prepareSignature() and
@@ -741,14 +767,16 @@ class BiometricSignaturePlugin : FlutterPlugin, BiometricSignatureApi, ActivityA
             return
         }
 
-        pluginScope.launch {
+        pluginScope.launchKeyOperation {
             try {
                 // An alias with an X-Wing key decrypts with it and with
                 // nothing else, whatever its signing key could do.
-                val xWingRecord = withContext(Dispatchers.IO) { xWingKeyStore.load(keyAlias) }
-                if (xWingRecord != null) {
-                    decryptWithXWingKey(xWingRecord, encryptedBytes, keyAlias, config, info, promptMessage, asText, callback)
-                    return@launch
+                val xWingKey = withContext(Dispatchers.IO) {
+                    xWingKeyStore.load(keyAlias)
+                }
+                if (xWingKey != null) {
+                    decryptWithXWingKey(xWingKey, encryptedBytes, config, info, promptMessage, asText, callback)
+                    return@launchKeyOperation
                 }
 
                 val mode = keyManager.inferKeyModeFromKeystore(keyAlias) ?: throw KeyNotFoundException("Keys not found")
@@ -765,7 +793,7 @@ class BiometricSignaturePlugin : FlutterPlugin, BiometricSignatureApi, ActivityA
                             )
                         )
                     )
-                    return@launch
+                    return@launchKeyOperation
                 }
 
                 // `info` is an HPKE input. RSA-OAEP and ECIES, as this plugin
@@ -780,7 +808,7 @@ class BiometricSignaturePlugin : FlutterPlugin, BiometricSignatureApi, ActivityA
                             )
                         )
                     )
-                    return@launch
+                    return@launchKeyOperation
                 }
 
                 // Non-interactive key: decrypt directly without a BiometricPrompt.
@@ -807,7 +835,7 @@ class BiometricSignaturePlugin : FlutterPlugin, BiometricSignatureApi, ActivityA
                         }
                     }
                     deliverDecrypted(data, asText, AuthenticationType.UNKNOWN, callback)
-                    return@launch
+                    return@launchKeyOperation
                 }
 
                 // Only the BiometricPrompt path below needs an activity. Decryption with a key
@@ -823,7 +851,7 @@ class BiometricSignaturePlugin : FlutterPlugin, BiometricSignatureApi, ActivityA
                             )
                         )
                     )
-                    return@launch
+                    return@launchKeyOperation
                 }
 
                 val allowDeviceCredentials = config?.allowDeviceCredentials ?: false
@@ -975,27 +1003,36 @@ class BiometricSignaturePlugin : FlutterPlugin, BiometricSignatureApi, ActivityA
     }
 
     override fun deleteKeys(keyAlias: String?, callback: (Result<Boolean>) -> Unit) {
-        pluginScope.launch {
-            withContext(Dispatchers.IO) { keyManager.deleteKeysForAlias(keyAlias) }
-            callback(Result.success(true))
-        }
+        delete(callback) { keyManager.deleteKeysForAlias(keyAlias) }
     }
 
     override fun deleteAllKeys(callback: (Result<Boolean>) -> Unit) {
-        pluginScope.launch {
-            withContext(Dispatchers.IO) { keyManager.deleteAllKeys() }
-            callback(Result.success(true))
+        delete(callback) { keyManager.deleteAllKeys() }
+    }
+
+    private fun delete(callback: (Result<Boolean>) -> Unit, operation: () -> Unit) {
+        pluginScope.launchKeyOperation {
+            val success = try {
+                withContext(Dispatchers.IO) { operation() }
+                true
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                false
+            }
+            callback(Result.success(success))
         }
     }
 
     override fun listKeyAliases(callback: (Result<List<String?>>) -> Unit) {
-        pluginScope.launch {
+        pluginScope.launchKeyOperation {
             val aliases = try {
                 withContext(Dispatchers.IO) { keyManager.listUserAliases() }
             } catch (e: CancellationException) {
                 throw e
-            } catch (e: Exception) {
-                emptyList()
+            } catch (_: Exception) {
+                callback(Result.failure(FlutterError("notAvailable", "Could not list key aliases")))
+                return@launchKeyOperation
             }
             callback(Result.success(aliases))
         }
@@ -1007,17 +1044,14 @@ class BiometricSignaturePlugin : FlutterPlugin, BiometricSignatureApi, ActivityA
         keyFormat: KeyFormat,
         callback: (Result<KeyInfo>) -> Unit
     ) {
-        pluginScope.launch {
+        pluginScope.launchKeyOperation {
             try {
                 val keyInfo = withContext(Dispatchers.IO) {
                     val keyStore = KeyStore.getInstance(Constants.KEYSTORE_PROVIDER).apply { load(null) }
                     val alias = Constants.biometricKeyAlias(keyAlias)
-                    if (!keyStore.containsAlias(alias)) {
-                        return@withContext KeyInfo(exists = false)
-                    }
-
                     val entry = keyStore.getEntry(alias, null) as? KeyStore.PrivateKeyEntry
-                        ?: return@withContext KeyInfo(exists = false)
+                    val xWingKey = xWingKeyStore.load(keyAlias, entry?.certificate?.publicKey)
+                    if (entry == null) return@withContext KeyInfo(exists = false)
 
                     val publicKey = entry.certificate.publicKey
                     val mode = keyManager.inferKeyModeFromKeystore(keyAlias)
@@ -1025,15 +1059,25 @@ class BiometricSignaturePlugin : FlutterPlugin, BiometricSignatureApi, ActivityA
                     val described = describePublicKey(publicKey)
 
                     val isValid = if (checkValidity) {
-                        probeKeyValidityAndRelease(entry.privateKey, jcaSignatureAlgorithmFor(described))
+                        // Only a permanent invalidation makes the probe report
+                        // false. A busy or unavailable provider must be retried.
+                        try {
+                            probeKeyValidityAndRelease(entry.privateKey, jcaSignatureAlgorithmFor(described))
+                            if (xWingKey != null) xWingKeyStore.probeAndRelease(xWingKey)
+                            true
+                        } catch (_: KeyPermanentlyInvalidatedException) {
+                            false
+                        }
                     } else {
                         null
                     }
 
                     val formattedPublicKey = FormatUtils.formatOutput(publicKey.encoded, keyFormat)
 
-                    val isHybridMode = mode == KeyMode.HYBRID_EC
-                    val decryptingInfo = if (isHybridMode) {
+                    val isHybridMode = xWingKey != null || mode == KeyMode.HYBRID_EC
+                    val decryptingInfo = if (xWingKey != null) {
+                        FormatUtils.formatOutput(xWingKey.record.spki, keyFormat).value
+                    } else if (isHybridMode) {
                         val pubBytes = fileIOHelper.readFileIfExists(Constants.ecPubFilename(keyAlias))
                         if (pubBytes != null) {
                             val decryptKey = KeyFactory.getInstance("EC").generatePublic(X509EncodedKeySpec(pubBytes))
@@ -1041,15 +1085,13 @@ class BiometricSignaturePlugin : FlutterPlugin, BiometricSignatureApi, ActivityA
                         } else null
                     } else null
                     // What the alias decrypts with: the ECIES key of hybrid
-                    // mode, or an RSA key created to. (An X-Wing key is
-                    // added by withXWingKeyInfo.)
+                    // mode, an RSA key created to, or the X-Wing key.
                     val decrypts = decryptingInfo != null ||
                         (described.algorithm == "RSA" && keyManager.decrypts(entry.privateKey))
 
                     // Null for unattested keys (a single self-signed keystore
-                    // certificate). attestationChainOf never throws, so a chain
-                    // encoding failure can't collapse the whole result into the
-                    // catch below (exists = false). Neither does describeKey.
+                    // certificate). A chain encoding error cannot obscure
+                    // the remaining key metadata.
                     val attestationChain = keyManager.attestationChainOf(entry.certificateChain)
                     val description = keyManager.describeKey(entry.privateKey)
 
@@ -1060,7 +1102,11 @@ class BiometricSignaturePlugin : FlutterPlugin, BiometricSignatureApi, ActivityA
                         isHybridMode = isHybridMode,
                         publicKey = formattedPublicKey.value,
                         decryptingPublicKey = decryptingInfo,
-                        decryptionAlgorithm = if (decrypts) DecryptionAlgorithm.CLASSICAL else null,
+                        decryptionAlgorithm = when {
+                            xWingKey != null -> DecryptionAlgorithm.X_WING
+                            decrypts -> DecryptionAlgorithm.CLASSICAL
+                            else -> null
+                        },
                         attestationCertificateChain = attestationChain,
                         securityLevel = description.securityLevel,
                         requiresAuthentication = description.requiresAuthentication,
@@ -1068,11 +1114,22 @@ class BiometricSignaturePlugin : FlutterPlugin, BiometricSignatureApi, ActivityA
                         allowsDeviceCredentials = description.allowsDeviceCredentials
                     )
                 }
-                callback(Result.success(withContext(Dispatchers.IO) { withXWingKeyInfo(keyInfo, keyAlias, checkValidity, keyFormat) }))
+                callback(Result.success(keyInfo))
             } catch (e: CancellationException) {
                 throw e
-            } catch (e: Exception) {
-                callback(Result.success(KeyInfo(exists = false)))
+            } catch (e: InvalidXWingKey) {
+                // The alias is occupied. Never publish the unverified record
+                // or describe the remaining signer as a classical fallback.
+                callback(Result.success(KeyInfo(
+                    exists = true,
+                    isValid = if (checkValidity) false else null,
+                    isHybridMode = true,
+                    decryptionAlgorithm = DecryptionAlgorithm.X_WING
+                )))
+            } catch (_: Exception) {
+                // KeyInfo has no error code. An unreadable store must not be
+                // mistaken for permission to overwrite a key.
+                callback(Result.failure(FlutterError("notAvailable", "Key metadata unavailable")))
             }
         }
     }
@@ -1088,22 +1145,9 @@ class BiometricSignaturePlugin : FlutterPlugin, BiometricSignatureApi, ActivityA
      * therefore drive the probe to a terminal state right away so its slot is
      * freed now instead of at an indeterminate GC point.
      */
-    private fun probeKeyValidityAndRelease(privateKey: PrivateKey, signatureAlgorithm: String): Boolean {
-        val signature = try {
-            Signature.getInstance(signatureAlgorithm)
-        } catch (e: Exception) {
-            return false
-        }
-        try {
-            signature.initSign(privateKey)
-        } catch (e: KeyPermanentlyInvalidatedException) {
-            // The key was invalidated (e.g. by new biometric enrollment).
-            return false
-        } catch (e: Exception) {
-            // Could not even begin the operation: treat as not usable, matching
-            // the previous behaviour.
-            return false
-        }
+    private fun probeKeyValidityAndRelease(privateKey: PrivateKey, signatureAlgorithm: String) {
+        val signature = Signature.getInstance(signatureAlgorithm)
+        signature.initSign(privateKey)
 
         // initSign opened a KeyMint operation. Drive it to a terminal state so
         // the slot is released now rather than lingering until GC.
@@ -1116,7 +1160,6 @@ class BiometricSignaturePlugin : FlutterPlugin, BiometricSignatureApi, ActivityA
             // finalizes (and frees) the operation. The key itself is valid: it
             // was not KeyPermanentlyInvalidated above.
         }
-        return true
     }
 
     override fun simplePrompt(
@@ -1238,7 +1281,7 @@ class BiometricSignaturePlugin : FlutterPlugin, BiometricSignatureApi, ActivityA
             keyType = keyTypeOf(publicKey),
             decryptingPublicKey = decryptingFormatted?.value,
             // The ECIES key of hybrid mode, or the RSA key itself. An X-Wing
-            // key is added by withXWingKey.
+            // key is added by createSigningKeys.
             decryptionAlgorithm = if (decryptingKey != null || decrypts) DecryptionAlgorithm.CLASSICAL else null,
             isHybridMode = decryptingKey != null,
             authenticationType = authenticationType,
@@ -1317,85 +1360,6 @@ class BiometricSignaturePlugin : FlutterPlugin, BiometricSignatureApi, ActivityA
         withContext(Dispatchers.IO) { XWingNative.isAvailable }
 
     /**
-     * Wraps `createKeys`' [callback] so that a signing key that was just
-     * created gets its X-Wing decryption key before the caller hears about
-     * it. Anything but a success passes through untouched.
-     *
-     * Creating the X-Wing key needs no prompt (see [XWingKeyStore.create]).
-     * If it fails, the signing key is deleted again: the caller asked for an
-     * alias that decrypts, and a signing-only key in its place would look
-     * like one that merely lost its decryption key.
-     */
-    private fun withXWingKey(
-        callback: (Result<KeyCreationResult>) -> Unit,
-        keyAlias: String?,
-        config: CreateKeysConfig?,
-        keyFormat: KeyFormat
-    ): (Result<KeyCreationResult>) -> Unit = { result ->
-        val created = result.getOrNull()
-        if (created == null || created.code != BiometricError.SUCCESS) {
-            callback(result)
-        } else {
-            pluginScope.launch {
-                // The same defaults createKeys applies to the signing key.
-                val requireAuthentication = config?.requireAuthentication ?: true
-                val response = try {
-                    val record = withContext(Dispatchers.IO) {
-                        xWingKeyStore.create(
-                            keyAlias,
-                            useDeviceCredentials = config?.useDeviceCredentials ?: false,
-                            invalidateOnEnrollment = config?.setInvalidatedByBiometricEnrollment ?: true,
-                            requireAuthentication = requireAuthentication
-                        )
-                    }
-                    created.copy(
-                        decryptingPublicKey = FormatUtils.formatOutput(record.spki, keyFormat).value,
-                        decryptionAlgorithm = DecryptionAlgorithm.X_WING,
-                        isHybridMode = true
-                    )
-                } catch (e: CancellationException) {
-                    withContext(NonCancellable) { keyManager.deleteKeysForAlias(keyAlias) }
-                    throw e
-                } catch (e: Exception) {
-                    withContext(Dispatchers.IO) { keyManager.deleteKeysForAlias(keyAlias) }
-                    KeyCreationResult(
-                        code = if (e is XWingUnavailableException) BiometricError.NOT_SUPPORTED else ErrorMapper.mapToBiometricError(e),
-                        error = if (e is XWingUnavailableException) e.message else ErrorMapper.safeErrorMessage(e)
-                    )
-                }
-                callback(Result.success(response))
-            }
-        }
-    }
-
-    /**
-     * Adds [keyAlias]'s X-Wing decryption key, if it has one, to [info].
-     * Reads only what is stored in the clear, so it never prompts, and never
-     * throws: `getKeyInfo` turns any exception into "no key".
-     */
-    private fun withXWingKeyInfo(info: KeyInfo, keyAlias: String?, checkValidity: Boolean, keyFormat: KeyFormat): KeyInfo =
-        try {
-            val record = if (info.exists == true) xWingKeyStore.load(keyAlias) else null
-            if (record == null) {
-                info
-            } else {
-                info.copy(
-                    isHybridMode = true,
-                    decryptingPublicKey = FormatUtils.formatOutput(record.spki, keyFormat).value,
-                    decryptionAlgorithm = DecryptionAlgorithm.X_WING,
-                    // Valid means both keys are: the alias signs and decrypts.
-                    isValid = if (checkValidity) {
-                        info.isValid != false && xWingKeyStore.isUsable(keyAlias, record)
-                    } else {
-                        info.isValid
-                    }
-                )
-            }
-        } catch (e: Exception) {
-            info
-        }
-
-    /**
      * Decrypts an HPKE [payload] with the X-Wing key stored for [keyAlias].
      *
      * The shape matches the classical paths in [decryptPayload]: malformed
@@ -1406,16 +1370,14 @@ class BiometricSignaturePlugin : FlutterPlugin, BiometricSignatureApi, ActivityA
      * that have a better answer than the mapping would give.
      */
     private suspend fun decryptWithXWingKey(
-        record: XWingRecord,
+        stored: StoredXWingKey,
         payload: ByteArray,
-        keyAlias: String?,
         config: DecryptConfig?,
         info: ByteArray,
         promptMessage: String?,
         asText: Boolean,
         callback: (Result<DecryptResult>) -> Unit
     ) {
-        requireXWingPayload(payload)
         // Before any prompt: a key this build can't use (the app dropped the
         // native library since creating it) shouldn't ask for a fingerprint
         // first.
@@ -1424,11 +1386,12 @@ class BiometricSignaturePlugin : FlutterPlugin, BiometricSignatureApi, ActivityA
             return
         }
 
+        requireXWingPayload(payload)
         val plaintext: ByteArray
         val authenticationType: AuthenticationType
-        if (!withContext(Dispatchers.IO) { xWingKeyStore.isUserAuthenticationRequired(keyAlias) }) {
+        if (!withContext(Dispatchers.IO) { xWingKeyStore.isUserAuthenticationRequired(stored.wrapKey) }) {
             plaintext = withContext(Dispatchers.IO) {
-                xWingKeyStore.open(record, xWingKeyStore.prepareUnseal(keyAlias, record), payload, info)
+                xWingKeyStore.open(stored, xWingKeyStore.prepareUnseal(stored), payload, info)
             }
             authenticationType = AuthenticationType.UNKNOWN
         } else {
@@ -1438,7 +1401,7 @@ class BiometricSignaturePlugin : FlutterPlugin, BiometricSignatureApi, ActivityA
                 return
             }
             val allowDeviceCredentials = config?.allowDeviceCredentials ?: false
-            val unsealCipher = withContext(Dispatchers.IO) { xWingKeyStore.prepareUnseal(keyAlias, record) }
+            val unsealCipher = withContext(Dispatchers.IO) { xWingKeyStore.prepareUnseal(stored) }
 
             biometricPromptHelper.checkBiometricAvailability(act, allowDeviceCredentials)
 
@@ -1450,7 +1413,7 @@ class BiometricSignaturePlugin : FlutterPlugin, BiometricSignatureApi, ActivityA
             plaintext = withContext(Dispatchers.IO) {
                 val authenticatedCipher = outcome.cryptoObject?.cipher
                     ?: throw SecurityException("Authentication failed - no cipher returned")
-                xWingKeyStore.open(record, authenticatedCipher, payload, info)
+                xWingKeyStore.open(stored, authenticatedCipher, payload, info)
             }
             authenticationType = outcome.authenticationType
         }

@@ -163,13 +163,16 @@ internal fun keyPolicyFor(
     if (!userAuthenticationRequired) {
         return KeyDescription(securityLevel, false, null, null)
     }
+    // Credential-enabled keys are bound to the lock-screen user ID, which
+    // survives biometric enrollment, even when invalidation was requested.
+    val allowsCredentials = userAuthenticationType?.let {
+        (it and KeyProperties.AUTH_DEVICE_CREDENTIAL) != 0
+    } ?: false
     return KeyDescription(
         securityLevel = securityLevel,
         requiresAuthentication = true,
-        invalidatedByBiometricEnrollment = invalidatedByBiometricEnrollment ?: true,
-        allowsDeviceCredentials = userAuthenticationType?.let {
-            (it and KeyProperties.AUTH_DEVICE_CREDENTIAL) != 0
-        } ?: false
+        invalidatedByBiometricEnrollment = !allowsCredentials && (invalidatedByBiometricEnrollment ?: true),
+        allowsDeviceCredentials = allowsCredentials
     )
 }
 
@@ -191,6 +194,15 @@ internal fun userAliasesFrom(keystoreAliases: Iterable<String>): List<String?> {
     }
     named.sort()
     return if (hasDefault) listOf<String?>(null) + named else named
+}
+
+// Some older providers report deletion of an absent entry as a failure.
+// A silent partial deletion is also a failure: verify before reusing the alias.
+internal fun KeyStore.deleteIfPresent(alias: String) {
+    if (containsAlias(alias)) {
+        deleteEntry(alias)
+        check(!containsAlias(alias)) { "Failed to remove a Keystore entry" }
+    }
 }
 
 class KeyManager(private val appContext: Context, private val fileIO: FileIOHelper) {
@@ -473,27 +485,27 @@ class KeyManager(private val appContext: Context, private val fileIO: FileIOHelp
         keyGen.generateKey()
     }
 
-    fun deleteKeysForAlias(keyAlias: String?) {
+    fun deleteKeysForAlias(keyAlias: String?, stagingXWing: Boolean = false) {
         val keyStore = KeyStore.getInstance(Constants.KEYSTORE_PROVIDER).apply { load(null) }
         val biometricAlias = Constants.biometricKeyAlias(keyAlias)
         val masterAlias = Constants.masterKeyAlias(keyAlias)
 
-        runCatching { keyStore.deleteEntry(biometricAlias) }
-        runCatching { keyStore.deleteEntry(masterAlias) }
+        keyStore.deleteIfPresent(biometricAlias)
+        keyStore.deleteIfPresent(masterAlias)
 
         listOf(
             Constants.ecWrappedFilename(keyAlias),
             Constants.ecPubFilename(keyAlias)
-        ).forEach { fileName ->
+        ).filter(::safeKeyFilename).forEach { fileName ->
             val file = File(appContext.filesDir, fileName)
             if (file.exists()) {
                 runCatching { file.writeBytes(ByteArray(file.length().toInt())) }
-                file.delete()
+                file.deleteIfPresent()
             }
         }
 
         // An X-Wing decryption key belongs to the alias as well.
-        XWingKeyStore(fileIO).delete(keyAlias)
+        XWingKeyStore(fileIO).delete(keyAlias, stagingXWing)
     }
 
     fun deleteAllKeys() {
@@ -507,17 +519,18 @@ class KeyManager(private val appContext: Context, private val fileIO: FileIOHelp
                 alias == "biometric_key" ||
                 alias == "biometric_master_key"
             ) {
-                runCatching { keyStore.deleteEntry(alias) }
+                keyStore.deleteIfPresent(alias)
             }
         }
 
         // Delete all plugin-managed files
-        appContext.filesDir.listFiles()?.forEach { file ->
+        val files = appContext.filesDir.listFiles() ?: throw java.io.IOException("Could not list EC key files")
+        files.forEach { file ->
             if (file.name.startsWith("biometric_ec_wrapped") ||
                 file.name.startsWith("biometric_ec_pub")
             ) {
                 runCatching { file.writeBytes(ByteArray(file.length().toInt())) }
-                file.delete()
+                file.deleteIfPresent()
             }
         }
 
@@ -592,7 +605,8 @@ class KeyManager(private val appContext: Context, private val fileIO: FileIOHelp
 
     fun keyExistsForAlias(keyAlias: String?): Boolean {
         val keyStore = KeyStore.getInstance(Constants.KEYSTORE_PROVIDER).apply { load(null) }
-        return keyStore.containsAlias(Constants.biometricKeyAlias(keyAlias))
+        return keyStore.containsAlias(Constants.biometricKeyAlias(keyAlias)) ||
+            XWingKeyStore(fileIO).exists(keyAlias)
     }
 
     fun inferKeyModeFromKeystore(keyAlias: String?): KeyMode? {
@@ -600,7 +614,8 @@ class KeyManager(private val appContext: Context, private val fileIO: FileIOHelp
         val alias = Constants.biometricKeyAlias(keyAlias)
         if (!keyStore.containsAlias(alias)) return null
         val entry = keyStore.getEntry(alias, null) as? KeyStore.PrivateKeyEntry ?: return null
-        val wrappedExists = File(appContext.filesDir, Constants.ecWrappedFilename(keyAlias)).exists()
+        val filename = Constants.ecWrappedFilename(keyAlias)
+        val wrappedExists = safeKeyFilename(filename) && File(appContext.filesDir, filename).exists()
         return keyModeFor(entry.certificate.publicKey.algorithm, wrappedExists)
     }
 

@@ -11,6 +11,8 @@
 // the stored seed through X-Wing and HPKE to the plaintext. Where X-Wing keys
 // aren't supported (Windows, or an Android build without the native
 // library), the tests check that the request is refused cleanly instead.
+// CI passes --dart-define=EXPECT_XWING=true (or false) to fail if a broken
+// build would otherwise report unsupported and skip every decryption.
 //
 // The keys that require authentication need a person: a device with a screen
 // lock and an enrolled fingerprint or face, and someone to approve each
@@ -80,6 +82,10 @@ void main() {
   setUpAll(() async {
     supported = (await plugin.supportedDecryptionAlgorithms())
         .contains(DecryptionAlgorithm.xWing);
+    if (const bool.hasEnvironment('EXPECT_XWING')) {
+      expect(supported, const bool.fromEnvironment('EXPECT_XWING'),
+          reason: 'Unexpected X-Wing provider availability');
+    }
     supportedKeyTypes = await plugin.supportedKeyTypes();
     debugPrint('X-Wing decryption keys supported: $supported');
   });
@@ -360,6 +366,45 @@ void main() {
     expect(await plugin.listKeyAliases(), isNot(contains(_alias)));
   });
 
+  testWidgets('concurrent failIfExists creates exactly one consistent pair',
+      (_) async {
+    if (!supported) {
+      markTestSkipped('X-Wing keys are not supported on this device');
+      return;
+    }
+    final attempts = await Future.wait(List.generate(
+      3,
+      (_) => plugin.createKeys(
+        keyAlias: _alias,
+        config: CreateKeysConfig(
+          keyTypes: [KeyType.ecdsaP256],
+          requireAuthentication: false,
+          decryptionAlgorithms: [DecryptionAlgorithm.xWing],
+          failIfExists: true,
+        ),
+      ),
+    ));
+    expect(
+        attempts.map((r) => r.code),
+        unorderedEquals([
+          BiometricError.success,
+          BiometricError.keyAlreadyExists,
+          BiometricError.keyAlreadyExists,
+        ]));
+    final first = attempts.singleWhere((r) => r.code == BiometricError.success);
+    final stored =
+        await plugin.getKeyInfo(keyAlias: _alias, checkValidity: true);
+    expect(stored.publicKey, first.publicKey);
+    expect(stored.decryptingPublicKey, first.decryptingPublicKey);
+    expect(stored.isValid, isTrue);
+    final message = _utf8('concurrent create');
+    final payload =
+        HpkeXWing.seal(_rawPublicKey(first.decryptingPublicKey), message);
+    final opened =
+        await plugin.decryptBytes(payload: payload, keyAlias: _alias);
+    expect(opened.decryptedBytes, message, reason: opened.error);
+  });
+
   group('with authentication (approve each prompt)', () {
     testWidgets('an X-Wing key decrypts after one prompt', (_) async {
       if (!supported) {
@@ -374,6 +419,9 @@ void main() {
           await plugin.getKeyInfo(keyAlias: _alias, checkValidity: true);
       expect(info.requiresAuthentication, isTrue);
       expect(info.isValid, isTrue);
+      if (info.allowsDeviceCredentials == true) {
+        expect(info.invalidatedByBiometricEnrollment, isFalse);
+      }
 
       // A payload that can't be one is refused before any prompt.
       final short = await plugin.decryptBytes(
@@ -392,7 +440,12 @@ void main() {
       );
       expect(result.code, BiometricError.success, reason: result.error);
       expect(result.decryptedBytes, plaintext);
-      expect(result.authenticationType, isNot(AuthenticationType.unknown));
+      // Apple cannot always distinguish a biometric from the passcode
+      // when either is allowed on this key.
+      if (!_deviceCredential ||
+          defaultTargetPlatform == TargetPlatform.android) {
+        expect(result.authenticationType, isNot(AuthenticationType.unknown));
+      }
     });
   },
       skip: _biometric

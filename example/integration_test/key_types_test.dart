@@ -10,6 +10,8 @@
 // examples_shared. A type it doesn't support must be rejected without
 // touching the key already stored under the alias. Which tests run therefore
 // depends on the device: they print what they skipped.
+// On a known target, set --dart-define=EXPECT_ML_DSA=true or false to
+// catch an unexpected capability change before any tests can skip.
 //
 // A key created to decrypt classically (RSA and P-256 keys can) must open
 // what examples_shared seals to it, with the scheme a sender works out from
@@ -119,6 +121,13 @@ void main() {
 
   setUpAll(() async {
     supported = await plugin.supportedKeyTypes();
+    if (const bool.hasEnvironment('EXPECT_ML_DSA')) {
+      for (final type in [KeyType.mlDsa65, KeyType.mlDsa87]) {
+        expect(supported.contains(type),
+            const bool.fromEnvironment('EXPECT_ML_DSA'),
+            reason: 'Unexpected support for $type');
+      }
+    }
     debugPrint('Supported key types: ${supported.map((t) => t.name).toList()}');
   });
 

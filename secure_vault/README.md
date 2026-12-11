@@ -1,33 +1,31 @@
 # Secure Vault
 
-An example app for [`biometric_signature`](../README.md): secrets are sealed to
-a hardware-backed key, and the only way to read one is the plugin's `decrypt()`
-(or `decryptBytes()`) behind a biometric prompt.
+Secure Vault demonstrates how to seal secrets to a public key and open them
+after authentication with [`biometric_signature`](../README.md).
+
+**Use sample data only.** The simulated server runs inside this app and saves
+its own plaintext secrets on the same device. Registration demonstrates key
+binding and replay protection but does not authenticate the account or device.
 
 - A **provisioning server** seals secrets (a Wi-Fi password, an API token,
-  recovery codes) to the device's vault key. The device stores **ciphertext
-  only**.
-- **Reveal** calls `decrypt()`. A hardware key (Android RSA, Apple P-256) never
-  leaves the TEE, StrongBox or Secure Enclave; a software key (Android hybrid
-  EC, Apple RSA, X-Wing) is released by it for that one operation. The
-  plaintext appears for 30 seconds and lives only in Dart memory.
-- **Post-quantum option**: the vault key can be an X-Wing key (ML-KEM-768 +
-  X25519). Items are then sealed with standard HPKE and stay confidential even
-  if a quantum computer later breaks RSA and elliptic curves. An existing vault
-  can be moved to one.
-- **Add note** seals a note to the vault's own public key with **no prompt**:
-  the vault is write-only until you authenticate.
-- **Enrolling a new fingerprint or face invalidates the key.** Everything
-  sealed to it becomes unreadable for good (crypto-shredding). Re-provisioning
-  creates a new key; the server seals its secrets again, but notes that existed
-  only on the device are gone. This is deliberate.
+  recovery codes) to the device's vault key. The client stores ciphertext
+  and clear metadata.
+- **Reveal** calls `decrypt()` or `decryptBytes()`. The app hides plaintext
+  after 30 seconds or when it moves to the background.
+- **X-Wing** combines ML-KEM-768 and X25519 for hybrid post-quantum
+  confidentiality. Registration uses a separate, classical P-256 signature.
+- **Add note** checks the registered key and seals to its public half without
+  prompting. Reading a note requires authentication.
+- **Biometric-only keys** request invalidation on enrollment changes. A key
+  that accepts the device credential can survive a new fingerprint or face.
+  Check the effective policy in **Key status**.
 - **Share**: export a "vault address" (public data only), seal a secret for
   someone else's vault, and import items sealed to yours. Senders need no key
   and no prompt, so a Windows PC can seal too.
 
 The server is an in-process mock behind a simulated network. Open the server
 console (terminal icon) to see its records, audit log and wire log, and to
-inject faults. It is demo code, not a production design; see
+inject faults. See
 [What a real server must add](#what-a-real-server-must-add).
 
 ## How it works
@@ -37,10 +35,13 @@ inject faults. It is demo code, not a production design; see
  ─────────────────────────────────────            ────────────────────────────────────────
                                                    createKeys(keyAlias: 'vault',
                                                      decryptionAlgorithms: [...], ...)
-                                                     → key pair in the TEE / Secure Enclave
+                                                     → key material for the selected scheme
+ POST /vault/register/challenge (X-Wing) ◄───────  deviceId
+    nonce, challenge ID and generation ─────────►  sign the key binding
  POST /vault/register  ◄─────────────────────────  publicKey, decryptingPublicKey,
    EncryptionTarget.resolve(platform, key)           keyType, decryptionAlgorithm,
-                                                     isHybridMode, platform
+                                                     isHybridMode, platform,
+                                                     challengeId and signature (X-Wing)
    → scheme (never from a UI toggle)
  POST /vault/sync      ─────────────────────────►  sealed items → stored as ciphertext
    seals each secret with the scheme                 (title, size, dates stay in the clear)
@@ -51,6 +52,7 @@ inject faults. It is demo code, not a production design; see
                                                         hidden on app pause
 
                                                    Add note:
+                                                     check the live alias and registration
                                                      seal to the vault's own public key
                                                      (pure Dart, no prompt, no private key)
 ```
@@ -72,11 +74,11 @@ registration (`EncryptionTarget.resolve` in `examples_shared`).
 
 | Platform | Setup choice | Key(s) created | Seal to | Scheme |
 |---|---|---|---|---|
-| Android | **EC** (default) | Hybrid mode (`isHybridMode: true`): a hardware EC P-256 signing key, plus a software EC P-256 decryption key wrapped by a biometric-bound keystore AES key | `decryptingPublicKey` | ECIES, Android variant |
-| Android | **RSA-OAEP** | Hardware RSA-2048 keystore key with the decrypt purpose | `publicKey` | RSA-OAEP, SHA-256, MGF1-SHA-1 |
+| Android | **EC** (default) | Hybrid mode (`isHybridMode: true`) with a P-256 signing key and a software EC P-256 decryption key wrapped by an authentication-bound Android Keystore AES key | `decryptingPublicKey` | ECIES, Android variant |
+| Android | **RSA-OAEP** | Android Keystore RSA-2048 key with the decrypt purpose | `publicKey` | RSA-OAEP, SHA-256, MGF1-SHA-1 |
 | iOS, macOS | **EC** (default) | One Secure Enclave P-256 key that signs and decrypts | `publicKey` | ECIES, Apple variant (`eciesEncryptionStandardX963SHA256AESGCM`) |
 | iOS, macOS | **RSA-OAEP** | An RSA-2048 key, stored wrapped by a Secure Enclave key; it signs and decrypts (`isHybridMode: false`) | `publicKey` | RSA-OAEP, SHA-256, MGF1-SHA-256 |
-| Android, iOS, macOS | **X-Wing (post-quantum)** | `decryptionAlgorithms: [xWing]`: a P-256 signing key, plus an X-Wing decryption key (`isHybridMode: true`, `decryptionAlgorithm: xWing`). A software key whose seed secure hardware releases only after authentication | `decryptingPublicKey` | HPKE: X-Wing, HKDF-SHA256, AES-256-GCM, with the info `secure-vault/item/v1` |
+| Android, iOS, macOS | **X-Wing (post-quantum)** | P-256 signing key plus a software X-Wing decryption key (`isHybridMode: true`, `decryptionAlgorithm: xWing`) | `decryptingPublicKey` | HPKE with X-Wing, HKDF-SHA256, AES-256-GCM, and the info `secure-vault/item/v1` |
 | Windows | — | None: Windows Hello keys only sign, so `createKeys` returns `notSupported` for a key that decrypts | — | None: `decrypt()` returns `notAvailable` |
 
 The vault asks for the key with one entry in each list: `keyTypes` is
@@ -108,24 +110,33 @@ sign the key binding (see below). Every reveal prompts.
 
 ### The X-Wing key binding
 
-An X-Wing key is a second key, reported next to the signing key. Nothing ties
-the two together on the wire, so whoever can alter a registration could swap
-in a decryption key of their own. The app therefore has the signing key sign a
-statement naming both keys and the device (`lib/models/key_binding.dart`), and
-the server registers an X-Wing key only if that signature verifies:
+Before registration, the client sends its device ID to
+`/vault/register/challenge`. The server issues a random 32-byte nonce for
+that device's next registration generation. The challenge expires in two
+minutes. The client signs canonical JSON with the vault signing key
+(`lib/models/key_binding.dart`). A first registration uses generation 1.
 
 ```json
-{"decryptionKey":"<sha256 of the X-Wing SPKI>","deviceId":"…","signingKey":"<sha256 of the signing SPKI>","type":"secure-vault/key-binding","v":1}
+{"challenge":"<base64 nonce>","challengeId":"…","decryptionAlgorithm":"xWing","decryptionKey":"<sha256 of the X-Wing SPKI>","deviceId":"…","generation":1,"signingKey":"<sha256 of the signing SPKI>","type":"secure-vault/key-binding","v":2}
 ```
 
-This moves the question to the signing key. In this demo that key arrives in
-the same unauthenticated request, so the binding shows the mechanism; it adds
-security once the server has its own reason to trust the signing key (an
-attested key, or one bound to an account). A real server would also put its
-own challenge in the statement.
+The client submits the challenge ID, signature and key material to
+`/vault/register`. The server consumes the challenge, reconstructs the
+statement from its stored nonce, the next generation and the two received
+public keys, then checks the signature. A failed signature check consumes the
+challenge too. A retry uses a fresh challenge and prompt. The server rejects
+replays, including an unused challenge issued before another successful
+registration, and refuses later classical registrations for the same device
+(`downgrade_refused`). The client also checks the returned generation and
+sealing key fingerprint. Version 2 changes only the X-Wing registration
+exchange. Existing stored registrations and sealed items keep their formats.
 
-The server also **never goes back**: once a device has registered an X-Wing
-key, a classical key for it is refused (`downgrade_refused`).
+The signature demonstrates possession of the proposed signing key. Anyone
+can still request a fresh challenge and supply their own pair of keys for a
+device ID. A production service must authorize initial registration and key
+replacement independently, verify a trusted signing key, and check and
+advance the generation atomically across all server instances. The demo has
+one in-process server and loses outstanding challenges when it restarts.
 
 ### Moving a vault to X-Wing
 
@@ -153,7 +164,7 @@ nothing to reveal. You can still use **Seal a secret for another vault**.
 | `createKeys(keyAlias: 'vault', ...)` with `CreateKeysConfig(keyTypes: [ecdsaP256] \| [rsa2048], decryptionAlgorithms: [classical] \| [xWing], setInvalidatedByBiometricEnrollment: true, useDeviceCredentials, failIfExists: true, promptSubtitle, promptDescription, cancelButtonText)` | Setup, re-provision | The vault key. `failIfExists` never silently overwrites a key that survived a reinstall |
 | `KeyCreationResult.publicKey`, `decryptingPublicKey`, `keyType`, `decryptionAlgorithm`, `isHybridMode` | Registration | The server resolves the scheme from these |
 | `createSignature(payload, keyAlias: 'vault', ...)` | Registration of an X-Wing key | Signs the key binding |
-| `getKeyInfo(keyAlias: 'vault', checkValidity: true)` (via `probeKey`) | Launch, key status, after an unexpected `decrypt` failure, "register the existing key" | Tells an invalidated or missing key from a damaged ciphertext |
+| `getKeyInfo(keyAlias: 'vault', checkValidity: true)` | Launch, key status, registration, before adding a note and after unexpected decryption failures | Checks the current keys, validity and authentication policy |
 | `getKeyInfo(keyFormat: KeyFormat.pem)` | Share → My address | The address carries the PEM public key |
 | `biometricKeyExists(checkValidity: true)` | Key status | |
 | `decrypt(payload, payloadFormat: base64 \| hex, keyAlias: 'vault', promptMessage, config: DecryptConfig(promptSubtitle, promptDescription, cancelButtonText, allowDeviceCredentials))` | Reveal | The cryptographic gate. The item ciphertext has a base64 / hex toggle |
@@ -182,6 +193,13 @@ cd secure_vault
 flutter run            # Android, iOS or macOS; Windows shows the explanation
 ```
 
+This example opts into the portable Android implementation with
+`biometricSignature.xwing=true` in [android/gradle.properties](android/gradle.properties).
+Apple builds use CryptoKit by default where supported on iOS 26 and macOS 26
+or later. Older systems need the portable implementation enabled at build
+time. See the [plugin build instructions](../README.md). The app checks
+`supportedDecryptionAlgorithms()` before offering X-Wing.
+
 Use a physical device for the full story. The iOS Simulator has no Secure
 Enclave, so key creation may fail there. An Android emulator with an enrolled
 fingerprint works, with a software-backed keystore.
@@ -207,47 +225,53 @@ fingerprint works, with a software-backed keystore.
    content.
 7. **Share** → *My address* → copy. *Seal for someone* → paste your own
    address → **Check address** → **Seal** → copy. *Import* → paste → reveal it.
-8. Enroll an extra fingerprint or face in system settings, come back and reveal
-   an item. You get `keyInvalidated` and the crypto-shredding banner.
-   **Re-provision**: the server secrets return, sealed to the new key; your note
-   and the imported item are *Unrecoverable*. Delete them.
+8. Check **Key status** for the device credential and enrollment settings.
+   Run `flutter test test/invalidation_test.dart` to simulate enrollment
+   changes and re-provisioning without changing the device's biometrics.
 9. Server console → *Reset demo*, then *Fail the next registration*, then
    **Create vault key**. The key now exists on the device but the server never
    heard of it; **Retry registration** re-reads it with `getKeyInfo`, with no
-   new key and no prompt.
+   new key. For X-Wing the app requests another challenge and signature.
 10. Key status → **Move to a post-quantum key** (where X-Wing is supported).
     Read what the dialog says is lost, confirm, and approve the prompt that
     signs the key binding. The vault card now says *HPKE (X-Wing)*; open
     **Account recovery codes** again: one HPKE payload, no envelope. From here
     the app only ever asks for another X-Wing key; the server's refusal of a
     classical one is exercised by `test/xwing_test.dart`.
-11. **Reset demo** when done (`deleteAllKeys()` and both stores cleared).
+11. **Reset demo** when done. The app clears both stores only after
+    `deleteAllKeys()` succeeds. If deletion fails, some keys may already
+    be gone. The app keeps the ciphertext and registration records and
+    offers **Retry reset**.
 
 ## What this does and does not protect
 
-- **The device stores only ciphertext.** Titles, sizes, origins and dates are
-  stored in the clear (SharedPreferences under `client.`).
-- **Plaintext exists only after a successful `decrypt()`**, and then in Dart
-  memory until the UI drops it and the garbage collector reclaims it. Dart
-  strings cannot be wiped. The app never writes plaintext to storage, does not
-  make it selectable (so it does not end up on the clipboard), and hides it
-  after 30 seconds or when the app leaves the foreground.
+- **Client storage** contains sealed bodies and clear titles, sizes, origins
+  and dates (SharedPreferences under `client.`). The demo server stores its
+  own plaintext under `server.`.
+- **Plaintext enters app memory** when composing or revealing a secret.
+  Hiding text drops UI references. Dart strings cannot be wiped reliably.
 - **Envelopes put the data key in Dart memory** for a moment, the same way.
   HPKE items don't: the plugin derives and uses their key natively.
-- **An X-Wing key is a software key.** No secure hardware holds one today. Its
-  seed is encrypted at rest under a hardware-held key and released only after
-  the biometric check, but while an item is being opened it is in the app's
-  process, where a Secure Enclave or StrongBox key never is. What it adds is
-  that a ciphertext recorded today can't be opened later by breaking RSA or
-  P-256.
-- **Notes are write-only without authentication.** Anyone who can run the app
-  can add a note; nobody can read one without the key and the prompt.
-- **A new fingerprint or face permanently locks device-only items**, with
-  `setInvalidatedByBiometricEnrollment: true`. An attacker who enrolls their own
-  biometrics cannot read the vault; neither can you. Server-provisioned items
-  can be sealed again, device-only notes cannot. On iOS and macOS, a key created
-  with `useDeviceCredentials: true` is *not* invalidated by enrollment changes,
-  because the passcode can always unlock it.
+- **Software decryption keys** include X-Wing, Android hybrid EC and Apple
+  RSA. X-Wing seed material enters the app process during key creation and
+  decryption. At rest, Android protects it with a Keystore wrapping key and
+  Apple uses Keychain access controls. A signing key's reported security
+  level and any attestation apply only to that key.
+- **Adding a note** requires no authentication. The client checks the live
+  alias before sealing a note and both before and after a server sync. Sync
+  verifies the registration generation and each item's recipient fingerprint
+  before replacing cached ciphertext. A missing public
+  key or a build without the required algorithm blocks new notes and keeps
+  existing sealed items. An older Apple RSA key can restore its cached public
+  key when you reveal an existing item.
+- **Enrollment changes** can permanently invalidate biometric-only keys.
+  This example requests `setInvalidatedByBiometricEnrollment: true`.
+  Enabling device credentials on Android 11 or later, iOS or macOS allows
+  the key to survive a biometric enrollment change. On Android 10 and
+  earlier this request is ignored. **Key status** shows the plugin's
+  effective `allowsDeviceCredentials` and `invalidatedByBiometricEnrollment`
+  values. A replacement key can receive freshly sealed server secrets.
+  Device-only items remain bound to their original key.
 - **`simplePrompt` is a UI gate.** It proves nothing to a server and protects no
   data.
 - **`authenticationType` is a client claim.** Android reports it; Apple
@@ -370,7 +394,7 @@ is `{ "type": "hpkeXWing", "info": "<base64>", "publicKeySpki": "<base64>" }`.
 
 | Path | What |
 |---|---|
-| `lib/server/provisioning_server.dart` | `/vault/register` (resolves the scheme) and `/vault/sync` (seals the secrets); audit log |
+| `lib/server/provisioning_server.dart` | `/vault/register/challenge`, `/vault/register`, `/vault/sync` and the audit log |
 | `lib/server/in_transit_tamper.dart` | Simulated attacker that flips a bit in a delivered item |
 | `lib/client/vault_key_manager.dart` | Preflight, `createKeys`, `getKeyInfo`, `probeKey`, `deleteKeys` for alias `vault` |
 | `lib/client/reveal_service.dart` | `decrypt()` + envelope opening, or `decryptBytes()` for HPKE items; classifies failures |
@@ -393,9 +417,11 @@ plugin with real cryptography. They cover:
   and Apple RSA-OAEP (MGF1-SHA-256), through the real `decrypt()` API with base64
   and hex payloads;
 - an X-Wing vault on Android, iOS and macOS: HPKE items of any length through
-  `decryptBytes()`, the key binding (missing, replayed, forged, and a swapped
-  decryption key), the server's refusal to go back to a classical key, moving
-  a classical vault over, and a device that can't create one;
+  `decryptBytes()`, the key binding (expiry, replay, stale generation,
+  different device, forged signature and a swapped decryption key), downgrade
+  refusal, moving a classical vault over, and an unavailable X-Wing build;
+- incomplete aliases, stale keys during note creation and effective
+  credential policies on simulated Android 11+, iOS and macOS;
 - envelopes and prompt-free notes;
 - Windows (no vault key is created: `createKeys` returns `notSupported`, and
   `decrypt()` `notAvailable`);

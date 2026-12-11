@@ -1,0 +1,210 @@
+import CryptoKit
+import Foundation
+import LocalAuthentication
+import Security
+
+/// A process may register the plugin with several Flutter engines. Keep a
+/// single ordered queue across them. Serializing only the start of each
+/// request would still allow an alias to change during a biometric prompt.
+enum AppleKeyOperations {
+    private static let queue = DispatchQueue(label: "biometric_signature.keys", qos: .userInitiated)
+    private static var pending: [() -> Void] = []
+
+    static func submit<Value>(
+        _ completion: @escaping (Result<Value, Error>) -> Void,
+        _ operation: @escaping (@escaping (Result<Value, Error>) -> Void) -> Void
+    ) {
+        queue.async {
+            pending.append {
+                operation { result in
+                    DispatchQueue.main.async { completion(result) }
+                    queue.async {
+                        pending.removeFirst()
+                        pending.first?()
+                    }
+                }
+            }
+            if pending.count == 1 { pending.first?() }
+        }
+    }
+}
+
+/// Keychain operations that must distinguish a missing item from a failed
+/// read. Never load private data to inventory or verify deletion.
+enum AppleKeychain {
+    struct Failure: Error, CustomStringConvertible {
+        let status: OSStatus
+        var description: String { "Keychain error (\(status))" }
+    }
+
+    static func password(service: String, account: String? = nil) -> [String: Any] {
+        var query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service
+        ]
+        if let account { query[kSecAttrAccount as String] = account }
+        return query
+    }
+
+    static func data(_ query: [String: Any]) throws -> Data? {
+        var read = query
+        read[kSecReturnData as String] = true
+        read[kSecMatchLimit as String] = kSecMatchLimitOne
+        var result: CFTypeRef?
+        let status = SecItemCopyMatching(read as CFDictionary, &result)
+        if status == errSecItemNotFound { return nil }
+        guard status == errSecSuccess else { throw Failure(status: status) }
+        guard let data = result as? Data else { throw Failure(status: errSecDecode) }
+        return data
+    }
+
+    static func attributes(_ query: [String: Any]) throws -> [[String: Any]] {
+        var read = query
+        let context = LAContext()
+        context.interactionNotAllowed = true
+        read[kSecUseAuthenticationContext as String] = context
+        read[kSecReturnAttributes as String] = true
+        read[kSecMatchLimit as String] = kSecMatchLimitAll
+        var result: CFTypeRef?
+        let status = SecItemCopyMatching(read as CFDictionary, &result)
+        if status == errSecItemNotFound { return [] }
+        guard status == errSecSuccess else { throw Failure(status: status) }
+        guard let records = result as? [[String: Any]] else { throw Failure(status: errSecDecode) }
+        return records
+    }
+
+    static func contains(_ query: [String: Any]) throws -> Bool {
+        var read = query
+        let context = LAContext()
+        context.interactionNotAllowed = true
+        read[kSecUseAuthenticationContext as String] = context
+        read[kSecMatchLimit as String] = kSecMatchLimitOne
+        read[kSecReturnAttributes as String] = true
+        var result: CFTypeRef?
+        let status = SecItemCopyMatching(read as CFDictionary, &result)
+        switch status {
+        case errSecItemNotFound: return false
+        case errSecSuccess, errSecInteractionNotAllowed: return true
+        default: throw Failure(status: status)
+        }
+    }
+
+    /// For a single account or key tag only. The file-based macOS keychain
+    /// may delete just the first match of an unrestricted service query.
+    static func remove(_ query: [String: Any]) -> Bool {
+        let status = SecItemDelete(query as CFDictionary)
+        guard status == errSecSuccess || status == errSecItemNotFound else { return false }
+        return (try? contains(query)) == false
+    }
+
+    static func aliases(_ query: [String: Any]) throws -> [String?] {
+        try attributes(query).compactMap { item -> String?? in
+            guard let account = item[kSecAttrAccount as String] as? String else { return nil }
+            if account == "default" { return .some(nil) }
+            guard account.hasPrefix("alias:") else { return nil }
+            return .some(String(account.dropFirst("alias:".count)))
+        }
+    }
+}
+
+/// A public record is not proof that the matching seed and signer survived.
+/// Both early dev builds stored exactly the raw public key. A new pair has
+/// a separate, device-only record that is written before creating the signer
+/// and committed only once the matching components have been read back.
+enum XWingBindingStore {
+    private static func query(_ alias: String?) -> [String: Any] {
+        let account = alias.map { "alias:" + $0 } ?? "default"
+        return queryForAccount(account)
+    }
+
+    private static func queryForAccount(_ account: String?) -> [String: Any] {
+        #if os(macOS)
+        let prefix = Bundle.main.bundleIdentifier ?? "com.visionflutter.biometric_signature"
+        #else
+        let prefix = "com.visionflutter.biometric_signature"
+        #endif
+        var q = AppleKeychain.password(service: prefix + ".xwing_binding", account: account)
+        q[kSecUseDataProtectionKeychain as String] = true
+        return q
+    }
+
+    /// One atomic add for the pending marker or for the first verified
+    /// opening of an older unbound key. Never overwrite a newer marker.
+    static func insert(_ alias: String?, value: Data) throws {
+        var add = query(alias)
+        // Keep the intent visible even when a passcode change removes the
+        // protected seed. The marker contains no secret material.
+        add[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+        add[kSecValueData as String] = value
+        let status = SecItemAdd(add as CFDictionary, nil)
+        guard status == errSecSuccess else { throw AppleKeychain.Failure(status: status) }
+    }
+
+    static let pending = Data([0])
+
+    static func binding(alias: String?, signer: Data, publicKey: Data, legacy: Bool = false) -> Data {
+        // New pairs also carry the binding on the public record. A legacy
+        // pair is upgraded with a single add, leaving both old items intact.
+        let name = alias.map { "alias:" + $0 } ?? "default"
+        var value = Data([legacy ? 2 : 1])
+        value.append(contentsOf: SHA256.hash(data: Data(name.utf8)))
+        value.append(contentsOf: SHA256.hash(data: signer))
+        value.append(contentsOf: SHA256.hash(data: publicKey))
+        return value
+    }
+
+    static func commit(_ alias: String?, value: Data) throws {
+        let attrs = [kSecValueData as String: value]
+        let status = SecItemUpdate(query(alias) as CFDictionary, attrs as CFDictionary)
+        guard status == errSecSuccess else { throw AppleKeychain.Failure(status: status) }
+    }
+
+    static func load(_ alias: String?) throws -> Data? {
+        try AppleKeychain.data(query(alias))
+    }
+
+    static func delete(_ alias: String?) -> Bool { AppleKeychain.remove(query(alias)) }
+
+    static func aliases() throws -> [String?] {
+        try AppleKeychain.aliases(queryForAccount(nil))
+    }
+}
+
+/// Resolve the complete state once per operation. Keep the reads lazy so
+/// ordinary aliases do not need a second lookup of the signing key.
+enum XWingState: Equatable {
+    case absent
+    case ready(Data, upgrade: Data?)
+    case incomplete
+    case unavailable
+
+    var hasRecords: Bool { self != .absent }
+
+    static func inspect(
+        alias: String?,
+        readPublic: () throws -> (publicKey: Data, binding: Data?)?,
+        hasEntitlement: Bool,
+        readBinding: () throws -> Data?,
+        hasSeed: () throws -> Bool,
+        signer: () throws -> Data?
+    ) -> XWingState {
+        do {
+            let record = try readPublic()
+            guard hasEntitlement else { return record == nil ? .absent : .unavailable }
+            let binding = try readBinding()
+            let seed = try hasSeed()
+            if record == nil && binding == nil && !seed { return .absent }
+            guard let record, seed, let identity = try signer() else { return .incomplete }
+            let legacy = record.binding == nil
+            let expected = XWingBindingStore.binding(alias: alias, signer: identity,
+                publicKey: record.publicKey, legacy: legacy)
+            if legacy && binding == nil { return .ready(record.publicKey, upgrade: expected) }
+            guard binding == expected, legacy || record.binding == expected else { return .incomplete }
+            return .ready(record.publicKey, upgrade: nil)
+        } catch let error as AppleKeychain.Failure where error.status != errSecDecode {
+            return .unavailable
+        } catch {
+            return .incomplete
+        }
+    }
+}

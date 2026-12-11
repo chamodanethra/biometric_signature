@@ -204,10 +204,10 @@ class BiometricSignature {
   /// Send [KeyCreationResult.decryptionAlgorithm] to your server with the
   /// public key, so it knows how to encrypt.
   ///
-  /// - **Android**: [DecryptionAlgorithm.classical] always;
-  ///   [DecryptionAlgorithm.xWing] unless the app's build left out the
-  ///   plugin's native library.
-  /// - **iOS/macOS**: both need a Secure Enclave.
+  /// - Android always supports [DecryptionAlgorithm.classical].
+  ///   [DecryptionAlgorithm.xWing] needs the opt-in native library.
+  /// - Apple requires a Secure Enclave. X-Wing also needs the Data Protection
+  ///   Keychain and a working CryptoKit or portable provider.
   /// - **Windows**: none. Windows Hello keys can't decrypt.
   Future<Set<DecryptionAlgorithm>> supportedDecryptionAlgorithms([
     Set<DecryptionAlgorithm>? algorithmsToCheck,
@@ -273,7 +273,10 @@ class BiometricSignature {
   /// [checkValidity] whether to verify key hasn't been invalidated.
   /// [keyFormat] output format for the public key.
   ///
-  /// Returns a [KeyInfo] with key metadata.
+  /// Returns a [KeyInfo] with key metadata. On Android and Apple a damaged
+  /// X-Wing pair still occupies its alias and withholds public keys.
+  /// A temporary store error can throw a PlatformException. Retry before
+  /// deciding to rotate or delete a key.
   Future<KeyInfo> getKeyInfo({
     String? keyAlias,
     bool checkValidity = false,

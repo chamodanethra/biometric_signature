@@ -302,7 +302,7 @@ class _ImportTabState extends State<_ImportTab> {
   Widget build(BuildContext context) {
     return PageBody(children: [
       const Text('Paste a sealed item someone made with your vault address. '
-          'It is stored as is; revealing it needs your biometrics.'),
+          'It stays sealed until you authenticate to reveal it.'),
       TextField(
         controller: _text,
         decoration: const InputDecoration(

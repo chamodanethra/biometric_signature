@@ -125,6 +125,8 @@ class ServerSecret {
 
 /// The in-process "provisioning server".
 ///
+/// - `/vault/register/challenge` issues a single-use nonce for the next
+///   X-Wing registration of this device.
 /// - `/vault/register` records a device's vault public key and resolves the
 ///   encryption scheme from the platform and key (never from a UI toggle).
 ///   An X-Wing decryption key must come with the signing key's signature
@@ -147,6 +149,9 @@ class ProvisioningServer with Observable {
   })  : clock = clock ?? Clock(),
         tamper = tamper ?? InTransitTamper(),
         audit = AuditLog(store: store, clock: clock);
+
+  /// Challenge route.
+  static const String challengeRoute = '/vault/register/challenge';
 
   /// Registration route.
   static const String registerRoute = '/vault/register';
@@ -173,6 +178,8 @@ class ProvisioningServer with Observable {
   final AuditLog audit;
 
   bool _started = false;
+  bool _registering = false;
+  late final ChallengeStore _challenges = ChallengeStore(clock: clock);
 
   /// Loads state, seeds the demo secrets and registers the routes.
   Future<void> start() async {
@@ -180,6 +187,7 @@ class ProvisioningServer with Observable {
     _started = true;
     await audit.load();
     await _seedIfEmpty();
+    transport.register(challengeRoute, _challenge);
     transport.register(registerRoute, _register);
     transport.register(syncRoute, tamper.wrap(_sync));
   }
@@ -215,6 +223,7 @@ class ProvisioningServer with Observable {
 
   /// Forgets every device, the audit log and the secrets, then re-seeds.
   Future<void> reset() async {
+    _challenges.clear();
     await store.clear();
     await audit.clear();
     await _seedIfEmpty();
@@ -271,7 +280,37 @@ class ProvisioningServer with Observable {
   Map<String, dynamic> _reject(String error, String reason) =>
       {'ok': false, 'error': error, 'reason': reason};
 
+  Future<Map<String, dynamic>> _challenge(Map<String, dynamic> body) async {
+    final deviceId = body['deviceId'];
+    if (deviceId is! String || deviceId.isEmpty) {
+      return _reject('bad_request', 'deviceId is required.');
+    }
+    final previous = (await _loadDevices())[deviceId];
+    final generation = (previous?.generation ?? 0) + 1;
+    final challenge = _challenges.issue(
+      purpose: registerRoute,
+      boundTo: jsonEncode([deviceId, generation]),
+    );
+    return {'ok': true, ...challenge.toJson(), 'generation': generation};
+  }
+
   Future<Map<String, dynamic>> _register(Map<String, dynamic> body) async {
+    // This demo stores all devices together. Only one registration may
+    // read, check the generation and write the map at a time. A real
+    // service needs an atomic update in its datastore.
+    if (_registering) {
+      return _reject('busy', 'Another registration is in progress. Retry.');
+    }
+    _registering = true;
+    try {
+      return await _applyRegistration(body);
+    } finally {
+      _registering = false;
+    }
+  }
+
+  Future<Map<String, dynamic>> _applyRegistration(
+      Map<String, dynamic> body) async {
     final deviceId = body['deviceId'];
     if (deviceId is! String || deviceId.isEmpty) {
       return _reject('bad_request', 'deviceId is required.');
@@ -292,8 +331,19 @@ class ProvisioningServer with Observable {
           severity: AuditSeverity.warning);
       return _reject('unsupported_key', scheme.reason);
     }
+    final xWing = scheme is HpkeXWingScheme;
+    if (xWing != (body['decryptionAlgorithm'] == 'xWing') ||
+        (xWing && body['isHybridMode'] != true) ||
+        (!xWing &&
+            (body['challengeId'] != null ||
+                body['keyBindingSignature'] != null ||
+                body['keyChoice'] == 'xWing'))) {
+      return _reject(
+          'unsupported_key', 'The registration fields disagree about X-Wing.');
+    }
     final devices = await _loadDevices();
     final previous = devices[deviceId];
+    final generation = (previous?.generation ?? 0) + 1;
     // No way back from post-quantum: whoever can alter a registration must
     // not be able to talk the server into a scheme a quantum computer
     // breaks, for secrets it has so far only sent protected against one.
@@ -308,7 +358,7 @@ class ProvisioningServer with Observable {
       return _reject('downgrade_refused', reason);
     }
     if (scheme is HpkeXWingScheme) {
-      final problem = _checkKeyBinding(deviceId, body);
+      final problem = _checkKeyBinding(deviceId, generation, body);
       if (problem != null) {
         await audit.record(deviceId, 'vault.register.rejected',
             detail: 'X-Wing key binding: $problem',
@@ -324,7 +374,7 @@ class ProvisioningServer with Observable {
       publicKey: body['publicKey'] as String?,
       decryptingPublicKey: body['decryptingPublicKey'] as String?,
       scheme: scheme,
-      generation: (previous?.generation ?? 0) + 1,
+      generation: generation,
       registeredAt: clock.now(),
     );
     devices[deviceId] = device;
@@ -353,10 +403,24 @@ class ProvisioningServer with Observable {
 
   /// Why the X-Wing key in [body] isn't vouched for by the signing key in
   /// the same registration, or `null` if it is.
-  String? _checkKeyBinding(String deviceId, Map<String, dynamic> body) {
+  String? _checkKeyBinding(
+      String deviceId, int generation, Map<String, dynamic> body) {
+    final id = body['challengeId'];
+    if (id is! String) return 'An X-Wing registration requires a challenge.';
+    final result = _challenges.consume(
+      id,
+      purpose: registerRoute,
+      boundTo: jsonEncode([deviceId, generation]),
+    );
+    if (result is! ChallengeOk) return result.reason;
     final publicKey = body['publicKey'] as String?;
     final statement = vaultKeyBindingStatementFor(
       deviceId: deviceId,
+      challenge: (
+        id: id,
+        nonce: result.challenge.base64Value,
+        generation: generation
+      ),
       publicKey: publicKey,
       decryptingPublicKey: body['decryptingPublicKey'] as String?,
     );
@@ -392,6 +456,10 @@ class ProvisioningServer with Observable {
       await audit.record(deviceId, 'vault.sync.rejected',
           detail: 'Unknown device.', severity: AuditSeverity.warning);
       return _reject('not_registered', 'This device is not registered.');
+    }
+    if (body['generation'] != device.generation) {
+      return _reject('stale_generation',
+          'This device has a different registration generation.');
     }
     if (body['keyFingerprint'] != device.keyFingerprint) {
       await audit.record(deviceId, 'vault.sync.rejected',

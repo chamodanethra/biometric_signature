@@ -334,17 +334,16 @@ enum DecryptionAlgorithm {
   /// encapsulated key (1120 bytes) followed by the ciphertext. See
   /// [DecryptConfig.info] for HPKE's `info` value.
   ///
-  /// No secure hardware holds X-Wing keys yet, so this is always a
-  /// **software** key. Its 32-byte seed is stored encrypted under a
-  /// hardware-held key that needs the same user authentication as the signing
-  /// key to release it (an AES-256 keystore key on Android, a keychain item
-  /// protected by the Secure Enclave on iOS/macOS), so it is protected at
-  /// rest, but not while the app is decrypting with it.
-  /// [KeyInfo.securityLevel] keeps describing the signing key.
+  /// This software key uses a 32-byte seed. At rest it uses a decrypt-only
+  /// AES-256 key imported into Android Keystore or a Data Protection
+  /// Keychain item on Apple, with the requested authentication policy.
+  /// The seed enters app memory at creation and decryption. Clearing buffers
+  /// is best effort. [KeyInfo.securityLevel] describes only the signing key.
   ///
-  /// - **Android**: runs on a small native library the plugin builds.
-  /// - **iOS/macOS**: needs a Secure Enclave. Uses CryptoKit on iOS 26+ /
-  ///   macOS 26+ and an implementation bundled with the plugin before that.
+  /// - **Android** requires the opt-in native library.
+  /// - **iOS/macOS** requires a Secure Enclave and Data Protection Keychain.
+  ///   CryptoKit provides X-Wing on OS 26+ with Xcode 26+. Older systems
+  ///   need the opt-in portable provider.
   /// - **Windows**: not supported.
   xWing,
 }
@@ -743,8 +742,9 @@ class KeyInfo {
   /// Whether any biometric key exists on the device.
   bool? exists;
 
-  /// Whether the key is still valid (not invalidated by biometric changes).
-  /// Only populated when `checkValidity: true` is passed.
+  /// A local check of key validity when `checkValidity: true` is passed.
+  /// An incomplete X-Wing alias remains occupied, reports false here and
+  /// withholds public keys. A true result cannot guarantee decryption.
   bool? isValid;
 
   /// The type of the signing key: its algorithm and size in one value.
@@ -764,11 +764,12 @@ class KeyInfo {
   /// [decryptionAlgorithm] says which.
   ///
   /// For an X-Wing key this is a SubjectPublicKeyInfo with the algorithm OID
-  /// 1.3.6.1.4.1.62253.25722 and no parameters. The raw 1216-byte key that
-  /// HPKE libraries take is its last 1216 bytes.
+  /// 1.3.6.1.4.1.62253.25722 and no parameters. Validate the complete
+  /// encoding before extracting the 1216-byte key. Null for a damaged pair.
   String? decryptingPublicKey;
 
-  /// What the alias decrypts with, or null if it can't decrypt.
+  /// The decryption algorithm of the alias, or null for a signing-only key.
+  /// An incomplete X-Wing pair retains this designation to prevent fallback.
   ///
   /// - [DecryptionAlgorithm.xWing]: HPKE to the X-Wing key in
   ///   [decryptingPublicKey].
@@ -793,11 +794,9 @@ class KeyInfo {
 
   /// Where the signing key is stored and used. See [KeySecurityLevel].
   ///
-  /// In hybrid mode this describes the signing key only. The decryption key
-  /// (the ECIES key of Android's hybrid mode, or an X-Wing key on any
-  /// platform) is a software key whose private part is stored encrypted
-  /// under a hardware-held key. Null on Windows, and on Android if the key's
-  /// metadata can't be read.
+  /// In hybrid mode the separate software key uses Android Keystore or
+  /// Apple Keychain protection at rest. This field gives no assurance about
+  /// that protection. Null on Windows and when Android metadata is unreadable.
   KeySecurityLevel? securityLevel;
 
   /// Whether signing and decryption require user authentication.
@@ -806,13 +805,9 @@ class KeyInfo {
   /// set to `false`. Always `true` on Windows.
   bool? requiresAuthentication;
 
-  /// Whether enrolling or removing a fingerprint or face permanently
-  /// invalidates the key.
-  ///
-  /// This is the key's effective setting, which can differ from
-  /// [CreateKeysConfig.setInvalidatedByBiometricEnrollment]: Android 6
-  /// (API 23) always invalidates, and on iOS/macOS a key that accepts the
-  /// device passcode is never invalidated.
+  /// Whether the key is bound to biometric enrollment. Android API 23
+  /// always binds biometric-only keys. Accepting device credentials on
+  /// Android API 30+ or Apple allows the key to survive enrollment changes.
   ///
   /// Null when [requiresAuthentication] is `false`, on Windows, and on
   /// iOS/macOS for keys whose setting wasn't recorded.
@@ -929,24 +924,15 @@ class CreateKeysConfig {
   /// during key creation. Windows always authenticates via Windows Hello.
   bool? enforceBiometric;
 
-  /// [Android/iOS/macOS] Whether to invalidate the key when new biometrics
-  /// are enrolled. Defaults to `true` on all platforms. Not supported on Windows.
+  /// Bind biometric-only keys to the enrolled set. Defaults to `true`.
+  /// Re-register after invalidation. Ignored on Windows, for keys without
+  /// authentication and when the key accepts device credentials.
   ///
-  /// **Security Note**: When `true`, keys become invalid if fingerprints/faces
-  /// are added or removed, preventing unauthorized access if an attacker
-  /// enrolls their own biometrics on a compromised device. The app must then
-  /// create a new key and re-enroll its public key with the server.
-  ///
-  /// Platform behaviour:
-  /// - **Android**: maps to `KeyGenParameterSpec.Builder`
-  ///   `.setInvalidatedByBiometricEnrollment(...)`. API 23 has no such setter,
-  ///   so keys there are always invalidated on enrollment changes.
-  /// - **iOS/macOS**: selects the Secure Enclave access-control flag —
-  ///   `.biometryCurrentSet` when `true`, `.biometryAny` when `false`.
-  /// - **Windows**: ignored — Windows Hello manages key lifetime itself.
-  ///
-  /// Ignored when [requireAuthentication] is `false`: a key with no
-  /// user-authentication constraint is not tied to the enrolled biometric set.
+  /// - Android invalidates on new enrollment or removal of all biometrics.
+  ///   API 23 always binds biometric-only keys. API 24+ allows opting out.
+  ///   Device credential fallback for these keys requires API 30+.
+  /// - Apple uses `.biometryCurrentSet` when enabled and `.biometryAny`
+  ///   otherwise. Allowing the passcode selects `.userPresence`.
   bool? setInvalidatedByBiometricEnrollment;
 
   /// [Android/iOS/macOS] Whether to allow device credentials (PIN/pattern/passcode)
@@ -1864,10 +1850,10 @@ class BiometricSignatureApi {
   /// every one. Like `supportedKeyTypes`, this is about the algorithms
   /// only: it does not look at biometric enrollment or the screen lock.
   ///
-  /// - **Android**: [DecryptionAlgorithm.classical] always.
-  ///   [DecryptionAlgorithm.xWing] when the plugin's native library is in the
-  ///   app (it is unless the build opted out of it) and passes its self-test.
-  /// - **iOS/macOS**: both need a Secure Enclave.
+  /// - Android always supports [DecryptionAlgorithm.classical].
+  ///   [DecryptionAlgorithm.xWing] needs the opt-in native library.
+  /// - Apple requires a Secure Enclave. X-Wing also needs the Data Protection
+  ///   Keychain and a working CryptoKit or portable provider.
   /// - **Windows**: none. Windows Hello keys can't decrypt.
   Future<List<DecryptionAlgorithm>> supportedDecryptionAlgorithms(
       List<DecryptionAlgorithm>? algorithmsToCheck) async {

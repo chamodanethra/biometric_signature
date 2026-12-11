@@ -2,6 +2,8 @@ package com.visionflutter.biometric_signature
 
 import java.security.MessageDigest
 import java.security.PublicKey
+import javax.crypto.Mac
+import javax.crypto.SecretKey
 
 // X-Wing decryption keys (`DecryptionAlgorithm.xWing`): what is free of
 // Android framework calls, so plain JVM unit tests cover it.
@@ -44,26 +46,43 @@ internal const val X_WING_SHARED_SECRET_BYTES = 32
 // (`biometric_master_key[_alias]`): listing and deleting keys go by prefix,
 // and an X-Wing key must never be taken for one of those.
 
-private const val DEFAULT_X_WING_WRAP_KEY_ALIAS = "biometric_xwing_key"
-private const val DEFAULT_X_WING_RECORD_FILENAME = "biometric_xwing.bin"
-
-/** Prefix of the keystore aliases of named X-Wing wrap keys. */
-internal const val X_WING_WRAP_KEY_ALIAS_PREFIX = "biometric_xwing_key_"
-
-/** Prefix of every X-Wing record file. */
+private const val LEGACY_WRAP = "biometric_xwing_key"
+private const val WRAP_PREFIX = "biometric_xwing.wrap."
+private const val BINDING_PREFIX = "biometric_xwing.binding."
 internal const val X_WING_RECORD_FILE_PREFIX = "biometric_xwing"
 
-/** The keystore alias of the AES key that unseals [userAlias]'s X-Wing seed. */
-internal fun xWingWrapKeyAlias(userAlias: String?): String =
-    if (userAlias == null) DEFAULT_X_WING_WRAP_KEY_ALIAS else "$X_WING_WRAP_KEY_ALIAS_PREFIX$userAlias"
+// A dot before the digest keeps new names disjoint from *every* old user
+// alias. Include the signing key's namespace to distinguish null from "".
+private fun xWingAliasId(userAlias: String?): String =
+    MessageDigest.getInstance("SHA-256")
+        .digest(Constants.biometricKeyAlias(userAlias).toByteArray(Charsets.UTF_8))
+        .joinToString("") { (it.toInt() and 0xff).toString(16).padStart(2, '0') }
 
-/** Whether [keystoreAlias] is the alias of an X-Wing wrap key. */
-internal fun isXWingWrapKeyAlias(keystoreAlias: String): Boolean =
-    keystoreAlias == DEFAULT_X_WING_WRAP_KEY_ALIAS || keystoreAlias.startsWith(X_WING_WRAP_KEY_ALIAS_PREFIX)
+internal fun xWingWrapKeyAlias(userAlias: String?) = WRAP_PREFIX + xWingAliasId(userAlias)
+internal fun xWingBindingAlias(userAlias: String?) = BINDING_PREFIX + xWingAliasId(userAlias)
+internal fun xWingRecordFilename(userAlias: String?) =
+    "$X_WING_RECORD_FILE_PREFIX.${xWingAliasId(userAlias)}.bin"
 
-/** The file, in the no-backup directory, that holds [userAlias]'s X-Wing record. */
-internal fun xWingRecordFilename(userAlias: String?): String =
-    if (userAlias == null) DEFAULT_X_WING_RECORD_FILENAME else "${X_WING_RECORD_FILE_PREFIX}_$userAlias.bin"
+internal fun legacyXWingWrapKeyAlias(userAlias: String?) =
+    if (userAlias == null) LEGACY_WRAP else "${LEGACY_WRAP}_$userAlias"
+
+internal fun isXWingKeyAlias(alias: String): Boolean =
+    alias == LEGACY_WRAP || alias.startsWith("${LEGACY_WRAP}_") ||
+        alias.startsWith(WRAP_PREFIX) || alias.startsWith(BINDING_PREFIX)
+
+// Never turn an arbitrary Keystore alias into a path, even for old keys.
+// Android file names have a 255-byte limit. Older builds needed ".tmp" too.
+internal fun legacyXWingRecordFilename(userAlias: String?): String? {
+    val name = if (userAlias == null) "$X_WING_RECORD_FILE_PREFIX.bin"
+        else "${X_WING_RECORD_FILE_PREFIX}_$userAlias.bin"
+    return name.takeIf { safeKeyFilename(it) }
+}
+
+internal fun isXWingRecordFile(name: String): Boolean {
+    val base = name.removeSuffix(".tmp")
+    return base.endsWith(".bin") && (base == "$X_WING_RECORD_FILE_PREFIX.bin" ||
+        base.startsWith("${X_WING_RECORD_FILE_PREFIX}_") || base.startsWith("$X_WING_RECORD_FILE_PREFIX."))
+}
 
 // ---- Public key encoding ------------------------------------------------------
 
@@ -151,7 +170,7 @@ internal class XWingRecord(
         private val MAGIC = byteArrayOf('B'.code.toByte(), 'S'.code.toByte(), 'X'.code.toByte(), 'W'.code.toByte())
         private const val VERSION: Byte = 1
         private const val HEADER_BYTES = 5
-        private const val ENCODED_BYTES = HEADER_BYTES + X_WING_PUBLIC_KEY_BYTES + IV_BYTES + SEALED_SEED_BYTES
+        const val ENCODED_BYTES = HEADER_BYTES + X_WING_PUBLIC_KEY_BYTES + IV_BYTES + SEALED_SEED_BYTES
 
         /** What a record holds in the clear: the header and the public key. */
         private fun clearPart(rawPublicKey: ByteArray): ByteArray = MAGIC + VERSION + rawPublicKey
@@ -178,6 +197,44 @@ internal class XWingRecord(
     }
 }
 
+// ---- Authentication of the public record ------------------------------------
+
+// The seed's GCM tag can only be checked after user authentication. A separate
+// Keystore HMAC key lets getKeyInfo authenticate the record without a prompt.
+// The HMAC key also marks the expected suite if the file and wrap key disappear.
+// Each generation gets a fresh key. Hash variable-length inputs separately.
+internal const val X_WING_TAG_BYTES = 32
+
+internal fun XWingRecord.bindingTag(key: SecretKey, alias: String?, signer: ByteArray): ByteArray {
+    val sha256 = MessageDigest.getInstance("SHA-256")
+    return Mac.getInstance("HmacSHA256").run {
+        init(key)
+        update("biometric_signature/X-Wing/v2".toByteArray(Charsets.US_ASCII))
+        update(sha256.digest(Constants.biometricKeyAlias(alias).toByteArray(Charsets.UTF_8)))
+        update(sha256.digest(signer))
+        doFinal(encode())
+    }
+}
+
+internal class InvalidXWingKey : IllegalStateException("Incomplete or inconsistent X-Wing key")
+internal class XWingAccessException(cause: Exception) : Exception("Cannot read X-Wing key", cause)
+
+// Missing, damaged and unauthenticated records must never trigger the
+// classical path, even when the signing key itself is still usable.
+internal fun verifiedXWingRecord(
+    bytes: ByteArray?,
+    key: SecretKey,
+    alias: String?,
+    signer: ByteArray
+): XWingRecord {
+    val length = XWingRecord.ENCODED_BYTES
+    if (bytes == null || bytes.size != length + X_WING_TAG_BYTES) throw InvalidXWingKey()
+    val record = XWingRecord.decode(bytes.copyOf(length)) ?: throw InvalidXWingKey()
+    val expected = record.bindingTag(key, alias, signer)
+    if (!MessageDigest.isEqual(expected, bytes.copyOfRange(length, bytes.size))) throw InvalidXWingKey()
+    return record
+}
+
 // ---- Payloads -------------------------------------------------------------------
 
 /**
@@ -199,4 +256,22 @@ internal fun requireXWingPayload(payload: ByteArray) {
             "Invalid X-Wing payload: too short (${payload.size} bytes, at least ${HpkeXWing.MINIMUM_PAYLOAD_BYTES})"
         )
     }
+}
+
+internal enum class XWingState { ABSENT, LEGACY, BOUND }
+
+internal fun xWingState(
+    wrap: Boolean,
+    legacyWrap: Boolean,
+    file: Boolean,
+    legacyFile: Boolean,
+    binding: Boolean,
+    hasSigner: () -> Boolean
+): XWingState {
+    if (!wrap && !legacyWrap && !file && !legacyFile && !binding) return XWingState.ABSENT
+    if (!hasSigner() || wrap == legacyWrap) throw InvalidXWingKey()
+    // A v2 file beside the original is possible after an interrupted upgrade.
+    if (legacyWrap && legacyFile && !binding) return XWingState.LEGACY
+    if (!file || !binding || (wrap && legacyFile)) throw InvalidXWingKey()
+    return XWingState.BOUND
 }
