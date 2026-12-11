@@ -437,7 +437,11 @@ compile and target SDK 36 or 37 against this plugin without changes.
 
 #### Enabling X-Wing
 
-X-Wing decryption is in preview. By default the plugin uses only platform crypto.
+X-Wing decryption is in preview. The build settings below apply to the unreleased
+code on this branch. Published dev.1 and dev.2 packages include the portable
+provider by default.
+
+By default the updated plugin uses only platform crypto for X-Wing.
 iOS 26+ and macOS 26+ support X-Wing with CryptoKit when built with Xcode 26 or
 later. Android and older Apple deployments need the **optional portable engine**.
 ML-DSA signing and `decryptBytes` with classical keys work independently of this setting.
@@ -940,6 +944,11 @@ registration retroactively. If **all** X-Wing records have disappeared, a remain
 can look like a standalone key. Never accept a suite or fingerprint change on that basis.
 Test the upgrade on a copy of your deployment setup. Older plugin versions do not understand
 the new records and should not manage upgraded keys.
+
+On Apple, earlier builds shared some metadata between the unnamed alias and one
+literally named `default`. If both exist, the plugin sets aside ambiguous metadata
+instead of assigning it to either key. An old RSA pair can then lack a verifiable
+public key. Check both registrations and retain a recovery path before upgrading.
 5. **Mind the other copies.** Backups, logs and caches that hold ciphertext for the old key, or
    the plaintext, can be harvested like the network. The transport is your app's and server's
    choice; with X-Wing, the payload's confidentiality no longer depends on it.
@@ -1471,7 +1480,7 @@ final info = await biometricSignature.getKeyInfo(
   keyFormat: KeyFormat.pem,
 );
 
-if (info.exists && (info.isValid ?? true)) {
+if (info.exists == true && info.isValid == true) {
   print('Key type: ${info.keyType}');
   print('Decrypts with: ${info.decryptionAlgorithm}');
   print('Hybrid Mode: ${info.isHybridMode}');

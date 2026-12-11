@@ -1,3 +1,23 @@
+## [Unreleased]
+
+### Upgrade notes
+
+* **Portable X-Wing now requires a build opt-in.** Apps using dev.1 or dev.2 keys should set `biometricSignature.xwing=true` on Android and `BIOMETRIC_SIGNATURE_XWING=true` on Apple deployments that need the portable engine. See [Enabling X-Wing](https://github.com/chamodanethra/biometric_signature#enabling-x-wing) for Swift Package Manager and CocoaPods. Apple OS 26+ with Xcode 26+ can use CryptoKit alone. ML-DSA signing and classical decryption remain independent.
+* Existing intact X-Wing pairs retain their keys, SPKI and ciphertext format. A verified decryption attempts to bind a preview pair to its current signer. Test upgrades before rollout. Older plugin versions cannot manage all new storage records. Restore a missing provider before attempting recovery.
+* Rotate with a fresh alias and `failIfExists: true`. Same-alias replacement can lose the prior key once retirement starts. Keep the registered suite, generation and fingerprints on the server.
+
+### Fixed
+
+* Android and Apple serialize key operations across Flutter engines in one process and check the signer and decryption records together. Detected incomplete X-Wing pairs keep the alias occupied, withhold public keys and block classical fallback. Unreadable key metadata can raise a `notAvailable` platform exception. Single and bulk deletion report cleanup failures.
+* Android stages sealed records under bounded filenames, authenticates them with a Keystore HMAC and reports effective enrollment behavior for credential-enabled keys.
+* Apple checks individual Keychain accounts during bulk removal, separates policy and RSA metadata for the unnamed alias and the literal `default`, and rejects HPKE info before legacy RSA migration. Ambiguous old settings cannot establish how a user authenticated.
+* The README senders validate the X-Wing SPKI before raw import, including Java with Bouncy Castle 1.86 and 1.87. Clarified software seed handling, enrollment limits, HPKE Base mode and the scope of signing-key attestation.
+
+### Examples and verification
+
+* Secure Vault binds X-Wing registration to an expiring, single-use challenge. It checks the live pair and registration before writing or replacing sealed items and preserves cached data on failed cleanup.
+* Added lifecycle, provider-selection and upgrade tests, plus CI checks for vendoring, native packaging, platform key operations and sender interoperability.
+
 ## [14.1.0-dev.2] - 2026-12-12
 
 A pre-release of 14.1.0, with everything in 14.1.0-dev.1. `flutter pub add` and a `^14.0.0` constraint keep resolving to 14.0.0; to try this version, name it: `biometric_signature: ^14.1.0-dev.2`.
