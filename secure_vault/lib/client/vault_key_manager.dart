@@ -112,22 +112,21 @@ class VaultKeyManager {
         // signing key, which then only signs (here: the key binding sent
         // with the registration); it is the same on every platform and is
         // created without a prompt. Classical decryption on Android makes
-        // an EC key hybrid (hardware signing key + a software EC decryption
-        // key wrapped by a biometric-bound AES key) and gives an RSA key the
+        // an EC key hybrid (signing key + a software EC decryption
+        // key wrapped by an auth-bound AES key) and gives an RSA key the
         // OAEP decrypt purpose; iOS/macOS RSA and P-256 keys always decrypt.
         decryptionAlgorithms: [
           xWing ? DecryptionAlgorithm.xWing : DecryptionAlgorithm.classical,
         ],
-        // A new fingerprint or face permanently disables the key: items
-        // sealed to it become unreadable (crypto-shredding).
+        // Effective for biometric-only keys. Read the actual policy from
+        // getKeyInfo because a device credential can change it.
         setInvalidatedByBiometricEnrollment: true,
         useDeviceCredentials: useDeviceCredentials,
         failIfExists: true,
         // Android prompt texts. Hybrid EC creation prompts once, to wrap the
         // decryption key.
         promptSubtitle: 'Secure Vault',
-        promptDescription:
-            'Confirm to bind the new vault key to your biometrics.',
+        promptDescription: 'Authenticate to protect the new vault key.',
         cancelButtonText: 'Not now',
       ),
     );
@@ -208,26 +207,23 @@ class VaultKeyManager {
     VaultKeyChoice choice,
   ) {
     if (choice == VaultKeyChoice.xWing && platform.supportsXWingSummary) {
-      return 'A post-quantum decryption key (X-Wing: ML-KEM-768 + X25519) '
-          'beside a ${platform == DevicePlatform.android ? 'hardware' : 'Secure Enclave'} '
-          'P-256 signing key. Items are sealed with HPKE to '
-          'decryptingPublicKey, any length in one payload, and stay '
-          'confidential even if a quantum computer later breaks RSA and '
-          'elliptic curves. The X-Wing key is a software key: its seed is '
-          'sealed by ${platform == DevicePlatform.android ? 'a biometric-bound keystore key' : 'the keychain behind the same biometric check'} '
-          'and is in app memory only while an item is opened. Creating it '
-          'shows one prompt: the signing key signs a statement binding the '
-          'two keys for the server.';
+      final protection = platform == DevicePlatform.android
+          ? 'an Android Keystore wrapping key'
+          : 'Keychain access controls';
+      return 'X-Wing (ML-KEM-768 + X25519) decrypts HPKE items in software. '
+          'The seed is protected at rest by $protection and enters app '
+          'memory during creation and decryption. A P-256 signing key '
+          'confirms both public keys at registration.';
     }
     switch (platform) {
       case DevicePlatform.android:
         return choice == VaultKeyChoice.ec
-            ? 'Hybrid mode: a hardware EC P-256 signing key plus a software '
-                'EC P-256 decryption key that is wrapped by a biometric-bound '
+            ? 'Hybrid mode uses a P-256 signing key plus a software '
+                'P-256 decryption key wrapped by an authentication-bound '
                 'AES key in the Android keystore. Items are sealed with ECIES '
                 'to decryptingPublicKey. Creating it shows one prompt (to '
                 'wrap the decryption key).'
-            : 'A hardware RSA-2048 keystore key with decryption enabled. '
+            : 'An Android Keystore RSA-2048 key with decryption enabled. '
                 'Items are sealed with RSA-OAEP (SHA-256, MGF1-SHA-1) to '
                 'publicKey: at most 190 bytes each, so longer items use an '
                 'envelope.';

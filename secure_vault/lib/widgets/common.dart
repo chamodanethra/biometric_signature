@@ -54,11 +54,17 @@ StatusChip keyStateChip(VaultKeyState state) => switch (state) {
         const StatusChip(label: 'Missing', kind: StatusKind.danger),
       VaultKeyState.replaced =>
         const StatusChip(label: 'Not registered', kind: StatusKind.warning),
+      VaultKeyState.unavailable =>
+        const StatusChip(label: 'Unavailable', kind: StatusKind.warning),
+      VaultKeyState.legacyRsa =>
+        const StatusChip(label: 'Legacy RSA', kind: StatusKind.warning),
     };
 
 /// A chip for an item that cannot be opened now, or `null`.
 StatusChip? itemAccessChip(ItemAccess access) => switch (access) {
       ItemAccess.readable => null,
+      ItemAccess.unavailable =>
+        const StatusChip(label: 'Key unavailable', kind: StatusKind.warning),
       ItemAccess.awaitingReseal =>
         const StatusChip(label: 'Needs re-seal', kind: StatusKind.warning),
       ItemAccess.lost =>

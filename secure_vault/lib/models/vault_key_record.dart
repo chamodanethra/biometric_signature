@@ -15,9 +15,7 @@ enum VaultKeyChoice {
   rsa('RSA-OAEP'),
 
   /// `DecryptionAlgorithm.xWing`: a post-quantum decryption key (ML-KEM-768
-  /// + X25519, used through HPKE) beside a P-256 signing key. What is sealed
-  /// to it stays confidential even if a quantum computer later breaks the
-  /// other two.
+  /// + X25519, used through HPKE) beside a classical P-256 signing key.
   xWing('X-Wing (post-quantum)');
 
   const VaultKeyChoice(this.label);
@@ -85,7 +83,7 @@ class VaultKeyRecord {
   /// EC, RSA or X-Wing.
   final VaultKeyChoice choice;
 
-  /// Whether the key accepts the device PIN / passcode.
+  /// Effective credential policy when known, otherwise the setup preference.
   final bool useDeviceCredentials;
 
   /// The name of the signing key's `keyType` from `createKeys`, e.g.

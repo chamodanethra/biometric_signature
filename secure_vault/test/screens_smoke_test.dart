@@ -149,8 +149,7 @@ void main() {
       await tester.pumpAndSettle();
       await tester.tap(find.widgetWithText(FilledButton, 'Reset'));
       await tester.pumpAndSettle();
-      expect(
-          find.text('Secrets only your biometrics can open'), findsOneWidget);
+      expect(find.text('Authenticate to reveal a secret'), findsOneWidget);
       expect(controller.phase, VaultPhase.setup);
       expect(device.callCount('deleteAllKeys'), 1);
     });

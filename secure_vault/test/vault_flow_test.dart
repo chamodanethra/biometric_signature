@@ -133,7 +133,8 @@ void main() {
         expect(decryptConfig.info, xWing ? vaultHpkeInfo : isNull);
       });
 
-      test('notes are sealed without touching the plugin', () async {
+      test('notes silently check the current key before public-key sealing',
+          () async {
         final d = await TestDevice.start(platform);
         await d.provision(choice);
         final callsBefore = d.fake.calls.length;
@@ -142,8 +143,16 @@ void main() {
         final longBody = '${'long note ' * 40}— ünïcødé ✓';
         final long = await d.controller.addNote(title: 'Essay', body: longBody);
 
-        // Write-only: sealing needs only the public key.
-        expect(d.fake.calls.length, callsBefore);
+        final checks = d.fake.calls.skip(callsBefore);
+        expect(checks.map((c) => c.method), [
+          for (var i = 0; i < 2; i++) ...[
+            'getKeyInfo',
+            if (xWing) 'supportedDecryptionAlgorithms',
+          ],
+        ]);
+        for (final probe in checks.where((c) => c.method == 'getKeyInfo')) {
+          expect(probe.arguments['checkValidity'], isTrue);
+        }
         if (xWing) {
           expect(short.format, SealFormat.hpke);
           expect(long.format, SealFormat.hpke);

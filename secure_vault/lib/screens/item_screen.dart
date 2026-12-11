@@ -174,6 +174,14 @@ class _ItemScreenState extends State<ItemScreen> with WidgetsBindingObserver {
 
   Widget _accessBanner(
       VaultController controller, SealedItem item, ItemAccess access) {
+    if (access == ItemAccess.unavailable) {
+      return const CapabilityBanner(
+        kind: StatusKind.warning,
+        title: 'Key unavailable',
+        message: 'Keep this item and check key status again in a build '
+            'that supports the registered algorithm.',
+      );
+    }
     if (access == ItemAccess.awaitingReseal) {
       final keyUsable = controller.keyState == VaultKeyState.healthy;
       return CapabilityBanner(
@@ -261,17 +269,14 @@ class _ItemScreenState extends State<ItemScreen> with WidgetsBindingObserver {
         Text(switch (item.format) {
           SealFormat.envelope =>
             'decrypt(payloadFormat: ${_format.name}) unwraps the data key '
-                'inside secure hardware after the biometric check; the app '
-                'then opens the AES-GCM content.',
+                'after authentication. The app then opens the AES-GCM content.',
           SealFormat.direct =>
-            'decrypt(payloadFormat: ${_format.name}) decrypts inside '
-                'secure hardware after the biometric check. The private key '
-                'never leaves it.',
+            'decrypt(payloadFormat: ${_format.name}) decrypts the item '
+                'after authentication.',
           SealFormat.hpke =>
             'decryptBytes(config: DecryptConfig(info: …)) opens the HPKE '
-                'payload after the biometric check. Secure hardware releases '
-                'the X-Wing key for that one operation; the plugin clears '
-                'it again afterwards.',
+                'payload after authentication. The software X-Wing key '
+                'is used in the app process.',
         }),
         const SizedBox(height: 12),
         Align(

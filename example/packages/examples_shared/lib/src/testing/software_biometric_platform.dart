@@ -290,14 +290,14 @@ class SoftwareBiometricPlatform extends BiometricSignaturePlatform {
 
   /// Simulates enrolling a new fingerprint or face: invalidates keys that
   /// require authentication and were created with
-  /// `setInvalidatedByBiometricEnrollment` (default `true`). On iOS/macOS,
-  /// `useDeviceCredentials` keys survive (the passcode can always unlock
-  /// them). Windows keys are unaffected.
+  /// `setInvalidatedByBiometricEnrollment` (default `true`). Keys accepting
+  /// a device credential survive on iOS, macOS and the Android 11+ model
+  /// simulated here. Windows keys are unaffected.
   void simulateBiometricEnrollmentChange() {
     if (simulatedPlatform == DevicePlatform.windows) return;
     for (final key in _keys.values) {
       if (!key.requireAuthentication || !key.invalidatedByEnrollment) continue;
-      if (simulatedPlatform.isApple && key.useDeviceCredentials) continue;
+      if (key.useDeviceCredentials) continue;
       key.invalidated = true;
     }
   }
@@ -1021,8 +1021,8 @@ class SoftwareBiometricPlatform extends BiometricSignaturePlatform {
     if (key == null) return KeyInfo(exists: false);
     final secondSpki = key.xWingKey?.spki ?? key.decryptingKey?.spki;
     // The effective policy each platform reports: Windows always
-    // authenticates and reports nothing more, and on iOS/macOS a key that
-    // accepts the passcode is never invalidated by enrollment changes.
+    // authenticates and reports nothing more. A key that accepts the device
+    // credential survives enrollment changes.
     final policyApplies = key.requireAuthentication &&
         simulatedPlatform != DevicePlatform.windows;
     return KeyInfo(
@@ -1038,8 +1038,7 @@ class SoftwareBiometricPlatform extends BiometricSignaturePlatform {
       securityLevel: _securityLevelFor(key),
       requiresAuthentication: key.requireAuthentication,
       invalidatedByBiometricEnrollment: policyApplies
-          ? key.invalidatedByEnrollment &&
-              !(simulatedPlatform.isApple && key.useDeviceCredentials)
+          ? key.invalidatedByEnrollment && !key.useDeviceCredentials
           : null,
       allowsDeviceCredentials: policyApplies ? key.useDeviceCredentials : null,
     );

@@ -1,5 +1,5 @@
 name: secure_vault_example
-description: "Secure Vault example: secrets sealed to a hardware-backed key, revealed only by biometric decryption"
+description: "Secure Vault demonstrates public key encryption and authenticated decryption."
 publish_to: none
 
 version: 1.0.0+1

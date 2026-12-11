@@ -3,6 +3,7 @@ import 'package:examples_shared/crypto.dart';
 import 'package:examples_shared/server.dart';
 import 'package:examples_shared/ui.dart';
 import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart' show PlatformException;
 
 import '../models/key_binding.dart';
 import '../models/sealed_item.dart';
@@ -31,7 +32,7 @@ enum VaultKeyState {
   /// Present and valid.
   healthy,
 
-  /// Invalidated by a biometric enrollment change.
+  /// The platform reports an invalid key, for example after enrollment.
   invalidated,
 
   /// Gone (deleted, or not restored with a backup).
@@ -39,12 +40,21 @@ enum VaultKeyState {
 
   /// A different key than the registered one is under the alias.
   replaced,
+
+  /// The current build or key metadata cannot confirm the registered key.
+  unavailable,
+
+  /// An older Apple RSA key needs an authenticated use to cache its SPKI.
+  legacyRsa,
 }
 
 /// Whether an item can still be opened.
 enum ItemAccess {
   /// Sealed to the current, healthy key.
   readable,
+
+  /// The key cannot be verified right now. Keep the sealed item.
+  unavailable,
 
   /// A server item that cannot be opened now; the server can seal a fresh
   /// copy after re-provisioning (and a sync).
@@ -97,7 +107,7 @@ final class KeyCreationFailed extends ProvisionOutcome {
 
 /// The key exists on the device, but its signing key did not sign the
 /// statement binding the X-Wing key to it (the prompt was cancelled or
-/// failed), so nothing was sent to the server.
+/// failed), so no registration was submitted.
 final class KeyBindingFailed extends ProvisionOutcome {
   /// Creates the outcome.
   const KeyBindingFailed(this.code, this.message);
@@ -210,46 +220,81 @@ class VaultController extends ChangeNotifier {
       _notify();
       return;
     }
-    final health = await keys.probe();
-    _existingKeyOnDevice = health.status != KeyHealthStatus.missing;
-    final record = repo.keyRecord;
-    if (record == null) {
-      _phase = VaultPhase.setup;
-    } else {
-      _keyState = _stateFor(health, record);
-      _phase = VaultPhase.ready;
+    _phase = record == null ? VaultPhase.setup : VaultPhase.ready;
+    try {
+      await refreshKeyHealth();
+    } on PlatformException {
+      // The existing vault can show the unavailable state and retry.
+      if (record == null) rethrow;
     }
-    _notify();
   }
 
   /// Re-checks the key and updates [keyState].
   Future<KeyHealth> refreshKeyHealth() async {
-    final health = await keys.probe();
-    _existingKeyOnDevice = health.status != KeyHealthStatus.missing;
-    final record = repo.keyRecord;
-    if (record != null) _keyState = _stateFor(health, record);
-    _notify();
-    return health;
+    try {
+      final health = await keys.probe();
+      _existingKeyOnDevice = health.status != KeyHealthStatus.missing;
+      final record = repo.keyRecord;
+      if (record != null) _keyState = await _stateFor(health, record);
+      return health;
+    } on PlatformException {
+      _keyState = VaultKeyState.unavailable;
+      rethrow;
+    } finally {
+      _notify();
+    }
   }
 
-  VaultKeyState _stateFor(KeyHealth health, VaultKeyRecord record) {
-    switch (health.status) {
-      case KeyHealthStatus.missing:
-        return VaultKeyState.missing;
-      case KeyHealthStatus.invalidated:
-        return VaultKeyState.invalidated;
-      case KeyHealthStatus.healthy:
-        final scheme =
-            keys.resolveScheme(VaultKeyManager.materialFromInfo(health.info));
-        final fingerprint = schemeKeyFingerprint(scheme);
-        // A null fingerprint means getKeyInfo returned no public key (an
-        // iOS RSA key from before plugin 13.1.0, until its first use).
-        if (fingerprint != null &&
-            fingerprint != record.encryptionKeyFingerprint) {
-          return VaultKeyState.replaced;
-        }
-        return VaultKeyState.healthy;
+  // A valid signing key alone says nothing about the second key. Check
+  // the algorithm and both halves even if the platform reports isValid.
+  bool _complete(KeyInfo info, EncryptionScheme scheme) {
+    final xWing = scheme is HpkeXWingScheme;
+    final hybrid =
+        xWing || (scheme is EciesScheme && platform == DevicePlatform.android);
+    return scheme is! UnsupportedScheme &&
+        info.exists == true &&
+        info.requiresAuthentication == true &&
+        info.publicKey != null &&
+        info.isHybridMode == hybrid &&
+        (info.decryptingPublicKey != null) == hybrid &&
+        info.decryptionAlgorithm ==
+            (xWing ? DecryptionAlgorithm.xWing : DecryptionAlgorithm.classical);
+  }
+
+  Future<VaultKeyState> _stateFor(
+      KeyHealth health, VaultKeyRecord record) async {
+    if (record.scheme is HpkeXWingScheme && !await keys.isXWingSupported()) {
+      // A build without X-Wing support cannot establish key loss.
+      return VaultKeyState.unavailable;
     }
+    if (health.status == KeyHealthStatus.missing) return VaultKeyState.missing;
+    final info = health.info;
+    if (platform.isApple &&
+        record.scheme is RsaOaepScheme &&
+        info.keyType == KeyType.rsa2048 &&
+        info.publicKey == null &&
+        info.isValid == true &&
+        info.isHybridMode == false &&
+        info.requiresAuthentication == true &&
+        info.decryptionAlgorithm == DecryptionAlgorithm.classical) {
+      return VaultKeyState.legacyRsa;
+    }
+    final scheme = keys.resolveScheme(VaultKeyManager.materialFromInfo(info));
+    if (!_complete(info, scheme) ||
+        info.isHybridMode != record.isHybridMode ||
+        (scheme is HpkeXWingScheme) != (record.scheme is HpkeXWingScheme) ||
+        info.isValid == null) {
+      return VaultKeyState.unavailable;
+    }
+    if (info.isValid == false) return VaultKeyState.invalidated;
+    if (schemeKeyFingerprint(scheme) != record.encryptionKeyFingerprint) {
+      return VaultKeyState.replaced;
+    }
+    return info.publicKey == record.publicKey &&
+            canonicalJson(scheme.toJson()) ==
+                canonicalJson(record.scheme.toJson())
+        ? VaultKeyState.healthy
+        : VaultKeyState.unavailable;
   }
 
   /// `biometricAuthAvailable` + `isDeviceLockSet`.
@@ -279,6 +324,8 @@ class VaultController extends ChangeNotifier {
         choice: choice,
         useDeviceCredentials: useDeviceCredentials,
       );
+    } on PlatformException catch (e) {
+      return KeyCreationFailed(BiometricError.notAvailable, e.message);
     } finally {
       _setBusy(null);
     }
@@ -287,8 +334,7 @@ class VaultController extends ChangeNotifier {
   /// Registers the key already under the alias (after `keyAlreadyExists`,
   /// or to retry a failed registration). Reads it with `getKeyInfo`.
   ///
-  /// The plugin cannot report whether an existing key accepts the device
-  /// credential, so [useDeviceCredentials] is taken on trust.
+  /// Use [useDeviceCredentials] only if an older key lacks policy metadata.
   Future<ProvisionOutcome> registerExistingKey({
     required bool useDeviceCredentials,
   }) async {
@@ -303,20 +349,23 @@ class VaultController extends ChangeNotifier {
         case KeyHealthStatus.invalidated:
           return const KeyCreationFailed(
               BiometricError.keyInvalidated,
-              'The existing vault key was invalidated by a biometric '
-              'enrollment change. Replace it.');
+              'The vault key is incomplete or invalid. Check key status '
+              'before replacing it.');
         case KeyHealthStatus.healthy:
           break;
       }
       final material = VaultKeyManager.materialFromInfo(health.info);
       return await _register(
         material,
+        info: health.info,
         choice: VaultKeyChoice.fromKey(
           keyType: material.keyType,
           decryptionAlgorithm: material.decryptionAlgorithm,
         ),
         useDeviceCredentials: useDeviceCredentials,
       );
+    } on PlatformException catch (e) {
+      return KeyCreationFailed(BiometricError.notAvailable, e.message);
     } finally {
       _setBusy(null);
     }
@@ -327,9 +376,29 @@ class VaultController extends ChangeNotifier {
     required VaultKeyChoice choice,
     required bool useDeviceCredentials,
   }) async {
-    _setBusy('Deleting the existing key…');
-    await keys.delete();
-    _existingKeyOnDevice = false;
+    if (record?.scheme is HpkeXWingScheme && choice != VaultKeyChoice.xWing) {
+      return const RegistrationFailed(
+          'A post-quantum vault cannot switch back to a classical key.',
+          rejected: true);
+    }
+    _setBusy('Checking key support…');
+    try {
+      if (choice == VaultKeyChoice.xWing && !await keys.isXWingSupported()) {
+        return const KeyCreationFailed(BiometricError.notSupported,
+            'This build cannot create an X-Wing key. The existing key was kept.');
+      }
+      _setBusy('Deleting the existing key…');
+      if (!await keys.delete()) {
+        return const KeyCreationFailed(
+            BiometricError.unknown, 'Could not delete the existing key.');
+      }
+      _existingKeyOnDevice = false;
+      if (record != null) _keyState = VaultKeyState.missing;
+    } on PlatformException catch (e) {
+      return KeyCreationFailed(BiometricError.notAvailable, e.message);
+    } finally {
+      _setBusy(null);
+    }
     return provision(
         choice: choice, useDeviceCredentials: useDeviceCredentials);
   }
@@ -345,33 +414,59 @@ class VaultController extends ChangeNotifier {
   /// memory. The server's copies are simply sealed again for the new key.
   Future<ProvisionOutcome> reprovision({VaultKeyChoice? choice}) async {
     final record = repo.keyRecord;
-    _setBusy('Deleting the old vault key…');
-    await keys.delete();
-    _existingKeyOnDevice = false;
-    if (record != null) _keyState = VaultKeyState.missing;
-    final outcome = await provision(
+    final outcome = await replaceExistingKey(
       choice: choice ?? record?.choice ?? VaultKeyChoice.ec,
       useDeviceCredentials: record?.useDeviceCredentials ?? false,
     );
     // If creation or registration failed, report what is on the device
     // now: nothing (missing) or an unregistered new key (replaced).
-    if (outcome is! Provisioned) await refreshKeyHealth();
+    if (outcome is! Provisioned) await reconcile();
     return outcome;
   }
 
   Future<ProvisionOutcome> _register(
     KeyMaterial material, {
+    KeyInfo? info,
     required VaultKeyChoice choice,
     required bool useDeviceCredentials,
   }) async {
     final scheme = keys.resolveScheme(material);
+    final current = info ?? await keys.keyInfo(checkValidity: true);
+    if (!_complete(current, scheme) ||
+        current.isValid != true ||
+        current.publicKey != material.publicKey ||
+        current.decryptingPublicKey != material.decryptingPublicKey ||
+        current.isHybridMode != material.isHybridMode ||
+        current.decryptionAlgorithm?.name != material.decryptionAlgorithm ||
+        (choice == VaultKeyChoice.xWing) != (scheme is HpkeXWingScheme) ||
+        (scheme is HpkeXWingScheme && !await keys.isXWingSupported())) {
+      return const KeyCreationFailed(BiometricError.notSupported,
+          'Cannot confirm an authenticated vault key with the selected decryption algorithm.');
+    }
+    final allowCredentials =
+        current.allowsDeviceCredentials ?? useDeviceCredentials;
     // An X-Wing key is a second key the server has no other reason to
     // believe belongs to this device: the signing key vouches for it.
     String? keyBindingSignature;
+    VaultKeyChallenge? challenge;
     if (scheme is HpkeXWingScheme) {
+      _setBusy('Requesting a registration challenge…');
+      try {
+        challenge = await services.client.requestKeyChallenge(repo.deviceId);
+      } on TransportException catch (e) {
+        return RegistrationFailed(e.message, rejected: false);
+      } on FormatException catch (e) {
+        return RegistrationFailed(e.message, rejected: true);
+      }
+      if (challenge.generation <= (record?.generation ?? 0)) {
+        return const RegistrationFailed(
+            'The server proposed a stale registration generation.',
+            rejected: true);
+      }
       _setBusy('Binding the X-Wing key to the signing key…');
       final statement = vaultKeyBindingStatementFor(
         deviceId: repo.deviceId,
+        challenge: challenge,
         publicKey: material.publicKey,
         decryptingPublicKey: material.decryptingPublicKey,
       );
@@ -381,7 +476,7 @@ class VaultController extends ChangeNotifier {
       }
       final signed = await keys.signKeyBinding(
         statement,
-        allowDeviceCredentials: useDeviceCredentials,
+        allowDeviceCredentials: allowCredentials,
       );
       final signature = signed.signature;
       if (signed.code != BiometricError.success || signature == null) {
@@ -398,6 +493,7 @@ class VaultController extends ChangeNotifier {
         platform: platform,
         choice: choice,
         key: material,
+        challengeId: challenge?.id,
         keyBindingSignature: keyBindingSignature,
       );
     } on TransportException catch (e) {
@@ -411,6 +507,11 @@ class VaultController extends ChangeNotifier {
         registered = r;
     }
     final mine = schemeKeyFingerprint(scheme);
+    if (challenge != null && registered.generation != challenge.generation) {
+      return const RegistrationFailed(
+          'The server reported a different registration generation.',
+          rejected: true);
+    }
     if (registered.keyFingerprint != mine) {
       return RegistrationFailed(
         'The server registered key '
@@ -424,7 +525,7 @@ class VaultController extends ChangeNotifier {
       deviceId: repo.deviceId,
       platform: platform,
       choice: choice,
-      useDeviceCredentials: useDeviceCredentials,
+      useDeviceCredentials: allowCredentials,
       keyType: material.keyType ?? '',
       isHybridMode: material.isHybridMode ?? false,
       publicKey: material.publicKey,
@@ -469,15 +570,25 @@ class VaultController extends ChangeNotifier {
     }
   }
 
-  /// Seals a note to the vault's own public key. No prompt and no private
-  /// key: the vault is write-only until you authenticate.
+  /// Silently verify the registered key before sealing with its public half.
   Future<SealedItem> addNote({
     required String title,
     required String body,
   }) async {
     final record = repo.keyRecord;
-    if (record == null || _keyState != VaultKeyState.healthy) {
-      throw StateError('The vault key is not usable; re-provision first.');
+    if (_busy != null) throw StateError('Please wait for setup to finish.');
+    try {
+      await refreshKeyHealth();
+    } on PlatformException {
+      throw StateError(
+          'The vault key is unavailable. Check key status and retry.');
+    }
+    if (record == null ||
+        record != repo.keyRecord ||
+        _busy != null ||
+        _keyState != VaultKeyState.healthy) {
+      throw StateError(
+          'The vault key could not be confirmed. Check key status before saving.');
     }
     final trimmed = title.trim();
     final item = SealedItem.seal(
@@ -504,14 +615,9 @@ class VaultController extends ChangeNotifier {
       allowDeviceCredentials: record?.useDeviceCredentials ?? false,
       promptTitle: titlesVisible ? item.title : null,
     );
-    if (outcome is RevealFailed) {
-      if (outcome.code == BiometricError.keyInvalidated ||
-          outcome.health?.status == KeyHealthStatus.invalidated) {
-        _setKeyState(VaultKeyState.invalidated);
-      } else if (outcome.code == BiometricError.keyNotFound ||
-          outcome.health?.status == KeyHealthStatus.missing) {
-        _setKeyState(VaultKeyState.missing);
-      }
+    if ((outcome is Revealed && _keyState == VaultKeyState.legacyRsa) ||
+        (outcome is RevealFailed && outcome.keyUnusable)) {
+      await reconcile();
     }
     return outcome;
   }
@@ -521,8 +627,13 @@ class VaultController extends ChangeNotifier {
     final record = repo.keyRecord;
     final sealedToCurrent =
         record != null && item.recipientKey == record.encryptionKeyFingerprint;
-    if (sealedToCurrent && _keyState == VaultKeyState.healthy) {
+    if (sealedToCurrent &&
+        (_keyState == VaultKeyState.healthy ||
+            _keyState == VaultKeyState.legacyRsa)) {
       return ItemAccess.readable;
+    }
+    if (sealedToCurrent && _keyState == VaultKeyState.unavailable) {
+      return ItemAccess.unavailable;
     }
     return item.origin == ItemOrigin.server
         ? ItemAccess.awaitingReseal
@@ -578,10 +689,15 @@ class VaultController extends ChangeNotifier {
 
   /// This vault's shareable address (from `getKeyInfo` with
   /// `KeyFormat.pem`).
-  Future<VaultAddress> myAddress() {
+  Future<VaultAddress> myAddress() async {
     final record = repo.keyRecord;
     if (record == null) {
       throw const SharingException('Set up your vault first.');
+    }
+    await reconcile();
+    if (_keyState != VaultKeyState.healthy || record != repo.keyRecord) {
+      throw const SharingException(
+          'Check the registered vault key before sharing its address.');
     }
     return buildVaultAddress(
       api: services.api,
@@ -616,12 +732,6 @@ class VaultController extends ChangeNotifier {
     } finally {
       _setBusy(null);
     }
-  }
-
-  void _setKeyState(VaultKeyState state) {
-    if (_keyState == state) return;
-    _keyState = state;
-    _notify();
   }
 
   void _setBusy(String? label) {

@@ -20,7 +20,7 @@ void main() {
     await tester.pumpWidget(SecureVaultApp(services: device.services));
     await tester.pumpAndSettle();
 
-    expect(find.text('Secrets only your biometrics can open'), findsOneWidget);
+    expect(find.text('Authenticate to reveal a secret'), findsOneWidget);
     expect(find.text('Screen lock is set'), findsOneWidget);
     expect(find.textContaining('Hybrid mode'), findsOneWidget);
 
@@ -166,6 +166,25 @@ void main() {
     await tester.pumpAndSettle();
     // The disabled segment didn't take the tap.
     expect(find.textContaining('Hybrid mode'), findsOneWidget);
+  });
+
+  testWidgets('Android credential switch and live policy agree',
+      (tester) async {
+    tallView(tester);
+    final device = TestDevice(DevicePlatform.android)..use();
+    await tester.pumpWidget(SecureVaultApp(services: device.services));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Accept the device PIN / passcode too'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('survive biometric enrollment changes'),
+        findsOneWidget);
+    await tester.tap(find.text('Create vault key'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('Key status'));
+    await tester.pumpAndSettle();
+    expect(find.text('Accepted'), findsOneWidget);
+    expect(find.text('Enrollment change invalidates key'), findsOneWidget);
+    expect(find.text('No'), findsOneWidget);
   });
 
   testWidgets('Windows explains why there is no vault', (tester) async {

@@ -1,5 +1,6 @@
 import 'package:examples_shared/server.dart';
 
+import '../models/key_binding.dart';
 import '../models/sealed_item.dart';
 import '../models/vault_key_record.dart';
 import '../server/provisioning_server.dart';
@@ -79,6 +80,25 @@ class ProvisioningClient {
   /// The "network".
   final MockTransport transport;
 
+  /// Requests a fresh nonce for an X-Wing registration.
+  Future<VaultKeyChallenge> requestKeyChallenge(String deviceId) async {
+    final response = await transport
+        .call(ProvisioningServer.challengeRoute, {'deviceId': deviceId});
+    final id = response['challengeId'];
+    final nonce = response['challenge'];
+    final generation = response['generation'];
+    if (response['ok'] != true ||
+        id is! String ||
+        id.isEmpty ||
+        nonce is! String ||
+        nonce.isEmpty ||
+        generation is! int ||
+        generation < 1) {
+      throw const FormatException('Invalid registration challenge.');
+    }
+    return (id: id, nonce: nonce, generation: generation);
+  }
+
   /// Registers the vault key's public half.
   ///
   /// [keyBindingSignature] is the signing key's base64 signature over the
@@ -89,6 +109,7 @@ class ProvisioningClient {
     required DevicePlatform platform,
     required VaultKeyChoice choice,
     required KeyMaterial key,
+    String? challengeId,
     String? keyBindingSignature,
   }) async {
     final response = await transport.call(ProvisioningServer.registerRoute, {
@@ -100,6 +121,7 @@ class ProvisioningClient {
       'decryptingPublicKey': key.decryptingPublicKey,
       'decryptionAlgorithm': key.decryptionAlgorithm,
       'isHybridMode': key.isHybridMode,
+      if (challengeId != null) 'challengeId': challengeId,
       if (keyBindingSignature != null)
         'keyBindingSignature': keyBindingSignature,
     });
