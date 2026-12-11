@@ -1,0 +1,114 @@
+name: Post-quantum checks
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  android:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - run: bash tool/check_mlkem_native.sh
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.41.8'
+      - name: Build the example and generate the Gradle wrapper
+        working-directory: example
+        run: flutter build apk --debug
+      - name: Test the plugin and verify the release AAR with and without the provider
+        working-directory: example/android
+        run: |
+          aar=../build/biometric_signature/outputs/aar/biometric_signature-release.aar
+          ./gradlew :biometric_signature:testDebugUnitTest :biometric_signature:assembleRelease
+          unzip -Z1 "$aar" > "$RUNNER_TEMP/entries"
+          for abi in arm64-v8a armeabi-v7a x86 x86_64; do
+            grep -Fx "jni/$abi/libbiometric_signature_xwing.so" "$RUNNER_TEMP/entries"
+          done
+          ./gradlew -PbiometricSignature.xwing=false :biometric_signature:assembleRelease
+          unzip -Z1 "$aar" > "$RUNNER_TEMP/entries"
+          if grep -F 'libbiometric_signature_xwing.so' "$RUNNER_TEMP/entries"; then exit 1; fi
+      - name: Enable KVM
+        run: sudo chown "$(id -u)" /dev/kvm
+      - name: Exercise the Keystore, migration, and provider selection
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 35
+          arch: x86_64
+          target: google_apis
+          disable-animations: true
+          working-directory: example
+          script: |
+            ./android/gradlew -p android :app:connectedDebugAndroidTest
+            flutter test integration_test/key_types_test.dart -d emulator-5554 --dart-define=EXPECT_ML_DSA=false
+            flutter test integration_test/xwing_decryption_test.dart -d emulator-5554 --dart-define=EXPECT_XWING=true
+            sed -i '/^biometricSignature.xwing=/d' android/gradle.properties
+            flutter test integration_test/xwing_decryption_test.dart -d emulator-5554 --dart-define=EXPECT_XWING=false
+
+  apple:
+    runs-on: macos-26
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.47.9'
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.26.x'
+          cache: false
+      - name: Check Apple key lifecycle, CryptoKit and portable engines
+        run: bash tool/check_xwing_apple.sh
+      - name: Compile README senders and cross-check independent implementations
+        working-directory: example/packages/examples_shared
+        run: |
+          flutter pub get
+          for version in 1.86 1.87; do
+            jar="bcprov-jdk18on-$version.jar"
+            curl -fsSL --retry 3 "https://repo.maven.apache.org/maven2/org/bouncycastle/bcprov-jdk18on/$version/$jar" -o "$RUNNER_TEMP/$jar"
+          done
+          (
+            cd "$RUNNER_TEMP"
+            echo "2af190b300cbb0b35e248ccf5f4a06b6072030aeb3da7a98ec73abe5b4cb371f  bcprov-jdk18on-1.86.jar" | shasum -a 256 --check
+            echo "12d2d3dd82a9ec15e92ec7c7943ee64f6097c6dc12c07e984f1693b77565b9aa  bcprov-jdk18on-1.87.jar" | shasum -a 256 --check
+          )
+          dart run tool/check_readme_senders.dart "$RUNNER_TEMP"/bcprov-jdk18on-*.jar
+          dart run tool/cross_check_xwing.dart "$RUNNER_TEMP"/bcprov-jdk18on-*.jar
+      - name: Exercise the platform provider on a disposable iPhone simulator
+        working-directory: example
+        run: |
+          flutter pub get
+          device=$(xcrun simctl list devices available -j | python3 -c '
+          import json, sys
+          devices = json.load(sys.stdin)["devices"]
+          print(next(d["udid"] for k in sorted(devices, reverse=True)
+                     if ".iOS-" in k and int(k.split(".iOS-")[-1].split("-")[0]) >= 26
+                     for d in devices[k] if d["name"].startswith("iPhone")))')
+          xcrun simctl bootstatus "$device" -b
+          flutter test integration_test/xwing_decryption_test.dart -d "$device" --dart-define=EXPECT_XWING=true
+          flutter test integration_test/key_types_test.dart -d "$device" --dart-define=EXPECT_ML_DSA=true
+          flutter test integration_test/apple_key_lifecycle_test.dart -d "$device" --dart-define=ISOLATED_KEYCHAIN=true
+          test ! -e build/ios/Debug-iphonesimulator/biometric_signature_xwing.o
+      - name: Build a portable iOS release without signing
+        working-directory: example
+        env:
+          BIOMETRIC_SIGNATURE_XWING: 'true'
+        run: |
+          flutter clean
+          flutter build ios --release --no-codesign
+          test -s build/ios/Release-iphoneos/biometric_signature_xwing.o
