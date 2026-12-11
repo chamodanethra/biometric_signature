@@ -1,6 +1,6 @@
 name: biometric_signature
-description: Hardware-backed biometric authentication for Flutter (Android, iOS, macOS, Windows). Create cryptographic signatures using Secure Enclave, StrongBox, and Windows Hello.
-topics: [biometrics, secure-enclave, strongbox, rsa, ecdsa]
+description: Hardware-backed biometric authentication for Flutter (Android, iOS, macOS, Windows). Sign with Secure Enclave, StrongBox and Windows Hello keys, including post-quantum ML-DSA.
+topics: [biometrics, secure-enclave, strongbox, post-quantum, ml-dsa]
 version: 14.1.0-dev.1
 homepage: https://github.com/chamodanethra/biometric_signature
 
