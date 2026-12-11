@@ -140,8 +140,14 @@ the console; enroll a new fingerprint and re-verify. [More](banking_app/README.m
 ## `secure_vault/` — biometric decryption
 
 A provisioning server seals secrets to the device's vault key using the scheme that key
-decrypts. The device stores only ciphertext; each item is revealed by `decrypt` (or
-`decryptBytes` for an X-Wing key), which only succeeds after the user authenticates.
+decrypts. The client stores sealed items and reveals each with `decrypt` or
+`decryptBytes` after authentication. The simulated server runs on the same device
+and stores its own plaintext. Use test data only.
+
+For X-Wing the signer binds both public keys to an expiring server challenge,
+device, generation and algorithm. The demo checks this binding and rejects a
+return to classical decryption. Production registration also needs an authenticated
+account. See [Enabling X-Wing](README.md#enabling-x-wing) for build settings.
 
 | Platform and key | Scheme the server encrypts with |
 |------------------|---------------------------------|
@@ -160,12 +166,11 @@ the key status screen, and see what the server then refuses. [More](secure_vault
 
 ## What the demos claim, and what they don't
 
-- A signature proves possession of a hardware-backed key whose access policy was satisfied
-  (biometric, optionally the device PIN). It does not identify a person, so it is not
-  evidence of non-repudiation.
-- Only Android attests individual keys. On iOS, macOS and Windows the server takes the
-  platform's word that a key is hardware-backed; the demos show that as "not attested".
-- A silent key (`requireAuthentication: false`) proves the device, not the user.
+- A verified signature proves use of the corresponding private key. It does not identify
+  a person or establish where that key lives.
+- Only Android offers individual key attestation here. Inspect the verified chain for
+  the signer's protection and policy. A separate X-Wing key is outside that assurance.
+- A silent key (`requireAuthentication: false`) can operate without user presence.
 - `authenticationType` is reported by the app and isn't signed. Base policy on what the key
   itself requires, which on Android the attestation proves.
 - None of the demos is FIDO, WebAuthn or a passkey implementation.

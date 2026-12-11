@@ -144,9 +144,8 @@ class SoftwareMlDsaKeyPair {
       );
 }
 
-/// A software X-Wing key pair (ML-KEM-768 + X25519), for the fake platform
-/// and tests: what a key created with `DecryptionAlgorithm.xWing` is, minus
-/// the hardware that guards its seed.
+/// A software X-Wing key pair (ML-KEM-768 + X25519) for the fake platform
+/// and tests. The fake keeps its seed in memory without OS storage protection.
 class SoftwareXWingKeyPair {
   /// Derives the key pair from a 32-byte [seed], the form every X-Wing
   /// implementation (the plugin's, CryptoKit's, Go's) keeps a private key in.
