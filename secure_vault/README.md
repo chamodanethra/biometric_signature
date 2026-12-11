@@ -238,7 +238,10 @@ fingerprint works, with a software-backed keystore.
     **Account recovery codes** again: one HPKE payload, no envelope. From here
     the app only ever asks for another X-Wing key; the server's refusal of a
     classical one is exercised by `test/xwing_test.dart`.
-11. **Reset demo** when done (`deleteAllKeys()` and both stores cleared).
+11. **Reset demo** when done. The app clears both stores only after
+    `deleteAllKeys()` succeeds. If deletion fails, some keys may already
+    be gone. The app keeps the ciphertext and registration records and
+    offers **Retry reset**.
 
 ## What this does and does not protect
 

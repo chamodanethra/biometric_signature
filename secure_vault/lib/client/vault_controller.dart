@@ -733,16 +733,23 @@ class VaultController extends ChangeNotifier {
     return item;
   }
 
-  /// `deleteAllKeys()` and clears both the device's and the server's data.
-  Future<void> resetDemo() async {
+  /// Clears demo data only once the plugin confirms all keys were deleted.
+  /// A failed deletion may be partial. Keep both stores intact for retry.
+  Future<bool> resetDemo() async {
+    _titlesUnlocked = false;
+    _keyState = VaultKeyState.unavailable;
     _setBusy('Resetting the demo…');
     try {
-      await services.api.deleteAllKeys();
+      try {
+        if (!await services.api.deleteAllKeys()) return false;
+      } on PlatformException {
+        return false;
+      }
       await services.resetStores();
       _keyState = VaultKeyState.healthy;
       _existingKeyOnDevice = false;
-      _titlesUnlocked = false;
       _phase = VaultPhase.setup;
+      return true;
     } finally {
       _setBusy(null);
     }
