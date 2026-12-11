@@ -1,5 +1,8 @@
 package com.visionflutter.biometric_signature
 
+import java.io.File
+import java.io.IOException
+import javax.crypto.spec.SecretKeySpec
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -7,9 +10,13 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
+import org.junit.Rule
 import org.junit.Test
+import org.junit.rules.TemporaryFolder
 
 class XWingKeysTest {
+    @get:Rule val scratch = TemporaryFolder()
+
     private val rawPublicKey = ByteArray(X_WING_PUBLIC_KEY_BYTES) { (it * 7).toByte() }
     private val iv = ByteArray(XWingRecord.IV_BYTES) { (0xA0 + it).toByte() }
     private val sealedSeed = ByteArray(XWingRecord.SEALED_SEED_BYTES) { (0x10 + it).toByte() }
@@ -106,23 +113,119 @@ class XWingKeysTest {
         // KeyManager lists and deletes keystore aliases by these prefixes.
         for (alias in listOf(null, "a", "key", "master_key", "xwing_key")) {
             val wrapAlias = xWingWrapKeyAlias(alias)
-            assertTrue(isXWingWrapKeyAlias(wrapAlias))
+            assertTrue(isXWingKeyAlias(wrapAlias))
             assertFalse(wrapAlias.startsWith(Constants.KEY_ALIAS_PREFIX))
             assertFalse(wrapAlias.startsWith(Constants.MASTER_KEY_ALIAS_PREFIX))
             assertFalse(wrapAlias == Constants.biometricKeyAlias(alias))
             assertFalse(wrapAlias == Constants.masterKeyAlias(alias))
-            assertFalse(isXWingWrapKeyAlias(Constants.biometricKeyAlias(alias)))
-            assertFalse(isXWingWrapKeyAlias(Constants.masterKeyAlias(alias)))
+            assertFalse(isXWingKeyAlias(Constants.biometricKeyAlias(alias)))
+            assertFalse(isXWingKeyAlias(Constants.masterKeyAlias(alias)))
             assertTrue(xWingRecordFilename(alias).startsWith(X_WING_RECORD_FILE_PREFIX))
             assertFalse(xWingRecordFilename(alias).startsWith("biometric_ec_"))
         }
-        assertEquals("biometric_xwing_key", xWingWrapKeyAlias(null))
-        assertEquals("biometric_xwing_key_vault", xWingWrapKeyAlias("vault"))
-        assertEquals("biometric_xwing.bin", xWingRecordFilename(null))
-        assertEquals("biometric_xwing_vault.bin", xWingRecordFilename("vault"))
-        // Two aliases never share a name.
-        assertFalse(xWingWrapKeyAlias(null) == xWingWrapKeyAlias("key"))
-        assertFalse(xWingRecordFilename(null) == xWingRecordFilename("key"))
+        assertEquals("biometric_xwing_key", legacyXWingWrapKeyAlias(null))
+        assertEquals("biometric_xwing_key_vault", legacyXWingWrapKeyAlias("vault"))
+        assertEquals("biometric_xwing.bin", legacyXWingRecordFilename(null))
+        assertEquals("biometric_xwing_vault.bin", legacyXWingRecordFilename("vault"))
+        assertTrue(isXWingKeyAlias(legacyXWingWrapKeyAlias("vault")))
+        assertTrue(isXWingKeyAlias(xWingBindingAlias("vault")))
+    }
+
+    @Test
+    fun `files stay bounded and separate from legacy names even for unusual aliases`() {
+        val aliases = listOf(null, "", "null", "default", "a/b", "a", "ä".repeat(512), "a/../b", "🦋")
+        val files = aliases.map(::xWingRecordFilename)
+        assertEquals(aliases.size, files.toSet().size)
+        for (file in files) {
+            assertTrue(safeKeyFilename(file))
+            assertTrue(isXWingRecordFile(file))
+            assertTrue(isXWingRecordFile("$file.tmp"))
+            assertFalse(file.startsWith("biometric_xwing_"))
+        }
+        assertFalse(isXWingRecordFile("biometric_xwing_other.json"))
+        assertNull(legacyXWingRecordFilename("a/b"))
+        assertNull(legacyXWingRecordFilename("ä".repeat(512)))
+        assertNull(legacyXWingRecordFilename("a\u0000b"))
+        assertFalse(safeKeyFilename(Constants.ecWrappedFilename("a/b")))
+    }
+
+    @Test
+    fun `binding authenticates the exact encrypted record signer alias and generation`() {
+        val key = SecretKeySpec(ByteArray(32) { it.toByte() }, "HmacSHA256")
+        val signer = byteArrayOf(1, 2, 3)
+        val record = XWingRecord(rawPublicKey, iv, sealedSeed)
+        val bytes = record.encode() + record.bindingTag(key, null, signer)
+        assertArrayEquals(rawPublicKey, verifiedXWingRecord(bytes, key, null, signer).rawPublicKey)
+        for (index in listOf(0, 4, 5, 1220, 1221, 1233, 1280, bytes.lastIndex)) {
+            val changed = bytes.clone().also { it[index] = (it[index] + 1).toByte() }
+            assertThrows(InvalidXWingKey::class.java) { verifiedXWingRecord(changed, key, null, signer) }
+        }
+        for (other in listOf(null, bytes.copyOf(bytes.size - 1), bytes + 1, record.encode())) {
+            assertThrows(InvalidXWingKey::class.java) { verifiedXWingRecord(other, key, null, signer) }
+        }
+        assertThrows(InvalidXWingKey::class.java) { verifiedXWingRecord(bytes, key, "", signer) }
+        assertThrows(InvalidXWingKey::class.java) { verifiedXWingRecord(bytes, key, null, signer + 1) }
+        val otherKey = SecretKeySpec(ByteArray(32), "HmacSHA256")
+        assertThrows(InvalidXWingKey::class.java) { verifiedXWingRecord(bytes, otherKey, null, signer) }
+    }
+
+    @Test
+    fun `every incomplete combination fails closed including orphaned and interrupted keys`() {
+        // signer, current wrap key, legacy wrap key, current file, legacy file, marker
+        for (mask in 0..63) {
+            fun bit(n: Int) = (mask and (1 shl n)) != 0
+            fun state() = xWingState(bit(4), bit(3), bit(2), bit(1), bit(0)) { bit(5) }
+            when (mask) {
+                0b000000, 0b100000 -> assertEquals(XWingState.ABSENT, state())
+                0b101010, 0b101110 -> assertEquals(XWingState.LEGACY, state())
+                0b110101, 0b101101, 0b101111 -> assertEquals(XWingState.BOUND, state())
+                else -> assertThrows("mask=$mask", InvalidXWingKey::class.java) { state() }
+            }
+        }
+        assertEquals(BiometricError.KEY_INVALIDATED, ErrorMapper.mapToBiometricError(InvalidXWingKey()))
+        assertEquals(BiometricError.NOT_AVAILABLE, ErrorMapper.mapToBiometricError(XWingAccessException(Exception())))
+    }
+
+    @Test
+    fun `a failed staging write cannot reach signer replacement`() {
+        val target = File(scratch.root, "unavailable/record.bin")
+        val record = XWingRecord(rawPublicKey, iv, sealedSeed)
+        assertThrows(IOException::class.java) {
+            target.stageXWingRecord(record) { error("signer replacement started") }
+        }
+    }
+
+    @Test
+    fun `staging reserves the tag deletes abandoned data and only publishes a complete record`() {
+        val target = scratch.newFile("record.bin")
+        val temp = File(scratch.root, "record.bin.tmp")
+        val old = byteArrayOf(5, 6, 7)
+        val record = XWingRecord(rawPublicKey, iv, sealedSeed)
+        val tag = ByteArray(X_WING_TAG_BYTES) { it.toByte() }
+        target.writeBytes(old)
+        assertThrows(IllegalStateException::class.java) {
+            target.stageXWingRecord(record) { error("signer unavailable") }
+        }
+        assertArrayEquals(old, target.readBytes())
+        assertFalse(temp.exists())
+        target.stageXWingRecord(record) {
+            assertArrayEquals(old, target.readBytes())
+            assertArrayEquals(record.encode() + ByteArray(X_WING_TAG_BYTES), temp.readBytes())
+            tag
+        }
+        assertArrayEquals(record.encode() + tag, target.readBytes())
+        assertFalse(temp.exists())
+    }
+
+    @Test
+    fun `deletion reports a failed removal and tolerates an already absent file`() {
+        val parent = scratch.newFolder()
+        val child = File(parent, "record.bin")
+        child.writeBytes(byteArrayOf(1))
+        assertThrows(IOException::class.java) { parent.deleteIfPresent() }
+        child.deleteIfPresent()
+        child.deleteIfPresent()
+        assertFalse(child.exists())
     }
 
     @Test

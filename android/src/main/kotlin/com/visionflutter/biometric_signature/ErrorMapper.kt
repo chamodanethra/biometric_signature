@@ -51,6 +51,9 @@ object ErrorMapper {
         val causeCode = e.cause?.message?.toIntOrNull()
 
         return when {
+            e is InvalidXWingKey -> BiometricError.KEY_INVALIDATED
+            e is XWingAccessException -> BiometricError.NOT_AVAILABLE
+            e is XWingUnavailableException -> BiometricError.NOT_SUPPORTED
             msg.contains("BIOMETRIC_ERROR_NONE_ENROLLED") -> BiometricError.NOT_ENROLLED
             msg.contains("BIOMETRIC_ERROR_NO_HARDWARE") -> BiometricError.NOT_AVAILABLE
             msg.contains("BIOMETRIC_ERROR_HW_UNAVAILABLE") -> BiometricError.NOT_AVAILABLE

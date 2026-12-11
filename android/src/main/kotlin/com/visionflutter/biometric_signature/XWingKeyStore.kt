@@ -5,6 +5,7 @@ import android.security.keystore.KeyPermanentlyInvalidatedException
 import android.security.keystore.KeyProperties
 import android.security.keystore.KeyProtection
 import java.security.KeyStore
+import java.security.PublicKey
 import java.security.SecureRandom
 import javax.crypto.AEADBadTagException
 import javax.crypto.Cipher
@@ -13,61 +14,35 @@ import javax.crypto.SecretKeyFactory
 import javax.crypto.spec.GCMParameterSpec
 import javax.crypto.spec.SecretKeySpec
 
+// Keep the same key handle throughout a prompted operation.
+internal class StoredXWingKey(
+    val alias: String?,
+    val record: XWingRecord,
+    val wrapKey: SecretKey,
+    val legacySigner: ByteArray? = null
+)
+
 /**
- * Where X-Wing decryption keys (`DecryptionAlgorithm.xWing`) live on Android.
- *
- * No keystore holds X-Wing keys, so the key is a 32-byte seed used in app
- * memory. At rest it is an [XWingRecord] in the no-backup directory: the
- * public key in the clear, and the seed sealed with AES-256-GCM under a key
- * that only the keystore holds and that asks for the same user authentication
- * as the alias's signing key. Nothing protecting the seed is public-key
- * cryptography.
- *
- * A key exists only if both halves do: the record and the keystore key that
- * unseals it. Half a key, left by an interrupted create or by a restore that
- * brought back one part, reads as no key, and the next create or delete for
- * the alias removes it.
+ * X-Wing uses a software seed, sealed in the no-backup directory under a
+ * decrypt-only AES key imported into AndroidKeyStore. An independent Keystore
+ * HMAC authenticates the entire record and its signer without prompting.
+ * The AES key alone authorizes access to the seed.
  */
 internal class XWingKeyStore(private val fileIO: FileIOHelper) {
 
-    /**
-     * Creates an X-Wing key for [keyAlias] and returns its record. Call
-     * [delete] first: this adds to the alias, it doesn't replace what is
-     * there.
-     *
-     * The seed is sealed here, in app code, under a fresh AES-256 key, and
-     * that key is then imported into the keystore for decryption only. So:
-     * - creating the key needs no prompt. A keystore-generated AES key would
-     *   need one, to authorise the encryption;
-     * - once this returns, the only way back to the seed is a keystore
-     *   decryption, behind a prompt if the key requires authentication.
-     *
-     * A failure leaves nothing behind for the alias.
-     *
-     * @throws XWingUnavailableException without a usable native library.
-     */
+    /** The caller holds the lifecycle lock and handles rollback after [replace] starts. */
     fun create(
         keyAlias: String?,
         useDeviceCredentials: Boolean,
         invalidateOnEnrollment: Boolean,
-        requireAuthentication: Boolean
-    ): XWingRecord {
+        requireAuthentication: Boolean,
+        replace: () -> Unit,
+        generateSigner: () -> GeneratedKey
+    ): Pair<GeneratedKey, XWingRecord> {
         val random = SecureRandom()
-        val seed = ByteArray(X_WING_SEED_BYTES).also(random::nextBytes)
         val wrapKey = ByteArray(WRAP_KEY_BYTES).also(random::nextBytes)
         try {
-            val publicKey = XWingNative.publicKey(seed)
-            val iv = ByteArray(XWingRecord.IV_BYTES).also(random::nextBytes)
-            // The platform's software AES: the key isn't in the keystore yet.
-            val cipher = Cipher.getInstance(AES_GCM)
-            cipher.init(
-                Cipher.ENCRYPT_MODE,
-                SecretKeySpec(wrapKey, KeyProperties.KEY_ALGORITHM_AES),
-                GCMParameterSpec(TAG_BITS, iv)
-            )
-            cipher.updateAAD(XWingRecord.associatedData(publicKey))
-            val record = XWingRecord(publicKey, iv, cipher.doFinal(seed))
-
+            val record = sealSeed(random, wrapKey)
             val protection = KeyProtection.Builder(KeyProperties.PURPOSE_DECRYPT)
                 .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
                 .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
@@ -76,49 +51,132 @@ internal class XWingKeyStore(private val fileIO: FileIOHelper) {
                 configurePerOperationAuth(protection, useDeviceCredentials)
                 configureInvalidation(protection, invalidateOnEnrollment)
             }
-            keyStore().setEntry(
-                xWingWrapKeyAlias(keyAlias),
-                KeyStore.SecretKeyEntry(SecretKeySpec(wrapKey, KeyProperties.KEY_ALGORITHM_AES)),
-                protection.build()
-            )
-            // The key first, the record second: a crash in between leaves a
-            // wrap key with no record, which reads as no key at all.
-            fileIO.writeNoBackupFileAtomic(xWingRecordFilename(keyAlias), record.encode())
-            return record
-        } catch (e: Exception) {
-            delete(keyAlias)
-            throw e
+            val policy = protection.build()
+            lateinit var generated: GeneratedKey
+            commitRecord(keyAlias, record) {
+                replace()
+                // The distinct v2 wrap alias is durable evidence of X-Wing
+                // intent even if the process stops before the HMAC is stored.
+                keyStore().setEntry(
+                    xWingWrapKeyAlias(keyAlias),
+                    KeyStore.SecretKeyEntry(SecretKeySpec(wrapKey, KeyProperties.KEY_ALGORITHM_AES)),
+                    policy
+                )
+                wrapKey.fill(0)
+                generated = generateSigner()
+                generated.keyPair.public.encoded
+            }
+            // Read back the persisted signer and verify the Keystore can
+            // reproduce the new tag before publishing either public key.
+            val signer = keyStore().getCertificate(Constants.biometricKeyAlias(keyAlias))?.publicKey
+            val stored = load(keyAlias, signer) ?: throw InvalidXWingKey()
+            if (!record.encode().contentEquals(stored.record.encode())) throw InvalidXWingKey()
+            return generated to record
         } finally {
-            seed.fill(0)
             wrapKey.fill(0)
         }
     }
 
-    /** The X-Wing key stored for [keyAlias], or null. Never prompts. */
-    fun load(keyAlias: String?): XWingRecord? {
-        val bytes = try {
-            fileIO.readNoBackupFileIfExists(xWingRecordFilename(keyAlias))
-        } catch (e: Exception) {
-            null
-        } ?: return null
-        val record = XWingRecord.decode(bytes) ?: return null
-        return if (wrapKey(keyAlias) != null) record else null
+    private fun sealSeed(random: SecureRandom, wrapKey: ByteArray): XWingRecord {
+        val seed = ByteArray(X_WING_SEED_BYTES).also(random::nextBytes)
+        try {
+            val publicKey = XWingNative.publicKey(seed)
+            val iv = ByteArray(XWingRecord.IV_BYTES).also(random::nextBytes)
+            val cipher = Cipher.getInstance(AES_GCM)
+            cipher.init(
+                Cipher.ENCRYPT_MODE,
+                SecretKeySpec(wrapKey, KeyProperties.KEY_ALGORITHM_AES),
+                GCMParameterSpec(TAG_BITS, iv)
+            )
+            cipher.updateAAD(XWingRecord.associatedData(publicKey))
+            return XWingRecord(publicKey, iv, cipher.doFinal(seed))
+        } finally {
+            seed.fill(0)
+        }
     }
 
-    /** The keystore key that unseals the seed of [keyAlias]'s X-Wing key, if there is one. */
-    private fun wrapKey(keyAlias: String?): SecretKey? = try {
-        keyStore().getKey(xWingWrapKeyAlias(keyAlias), null) as? SecretKey
-    } catch (e: Exception) {
-        null
+    // Commit the marker last. During migration a crash before this step
+    // leaves the original dev.1/dev.2 file and AES entry usable, so the next
+    // successful open can retry. Never accept a legacy file once marked.
+    private fun commitRecord(alias: String?, record: XWingRecord, signer: () -> ByteArray) {
+        val bytes = ByteArray(32).also(SecureRandom()::nextBytes)
+        try {
+            val key = SecretKeySpec(bytes, KeyProperties.KEY_ALGORITHM_HMAC_SHA256)
+            val protection = KeyProtection.Builder(KeyProperties.PURPOSE_SIGN)
+                .setDigests(KeyProperties.DIGEST_SHA256)
+                .build()
+            fileIO.stageXWingRecord(xWingRecordFilename(alias), record) {
+                record.bindingTag(key, alias, signer())
+            }
+            keyStore().setEntry(xWingBindingAlias(alias), KeyStore.SecretKeyEntry(key), protection)
+        } finally {
+            bytes.fill(0)
+        }
+    }
+
+    /** Includes interrupted creations, orphaned records and legacy keys. */
+    fun exists(alias: String?): Boolean = lookup {
+        val store = keyStore()
+        fileIO.hasNoBackupFile(xWingRecordFilename(alias)) ||
+            legacyXWingRecordFilename(alias)?.let(fileIO::hasNoBackupFile) == true ||
+            store.containsAlias(xWingWrapKeyAlias(alias)) ||
+            store.containsAlias(xWingBindingAlias(alias)) ||
+            store.containsAlias(legacyXWingWrapKeyAlias(alias))
     }
 
     /**
-     * Whether decrypting with [keyAlias]'s X-Wing key needs the user to
+     * Null is reserved for aliases with no evidence of X-Wing. Corrupt or
+     * incomplete pairs must never be routed to a classical algorithm.
+     */
+    fun load(alias: String?): StoredXWingKey? = lookup {
+        val store = keyStore()
+        load(alias, store) { store.getCertificate(Constants.biometricKeyAlias(alias))?.publicKey }
+    }
+
+    fun load(alias: String?, signer: PublicKey?): StoredXWingKey? = lookup {
+        load(alias, keyStore()) { signer }
+    }
+
+    private fun load(alias: String?, store: KeyStore, readSigner: () -> PublicKey?): StoredXWingKey? {
+        val file = xWingRecordFilename(alias)
+        val legacyFile = legacyXWingRecordFilename(alias)
+        val hasLegacyFile = legacyFile != null && fileIO.hasNoBackupFile(legacyFile)
+        val hasFile = fileIO.hasNoBackupFile(file)
+        val hasWrap = store.containsAlias(xWingWrapKeyAlias(alias))
+        val hasLegacyWrap = store.containsAlias(legacyXWingWrapKeyAlias(alias))
+        val hasBinding = store.containsAlias(xWingBindingAlias(alias))
+        val signer by lazy(readSigner)
+        val state = xWingState(hasWrap, hasLegacyWrap, hasFile, hasLegacyFile, hasBinding) { signer != null }
+        if (state == XWingState.ABSENT) return null
+        val signerBytes = signer?.encoded ?: throw InvalidXWingKey()
+        val wrapAlias = if (hasWrap) xWingWrapKeyAlias(alias) else legacyXWingWrapKeyAlias(alias)
+        val wrap = store.getKey(wrapAlias, null) as? SecretKey ?: throw InvalidXWingKey()
+        if (state == XWingState.LEGACY) {
+            val record = XWingRecord.decode(fileIO.readXWingFile(legacyFile!!)) ?: throw InvalidXWingKey()
+            return StoredXWingKey(alias, record, wrap, signerBytes)
+        }
+        val binding = store.getKey(xWingBindingAlias(alias), null) as? SecretKey ?: throw InvalidXWingKey()
+        val record = verifiedXWingRecord(fileIO.readXWingFile(file), binding, alias, signerBytes)
+        return StoredXWingKey(alias, record, wrap)
+    }
+
+    private inline fun <T> lookup(read: () -> T): T = try {
+        read()
+    } catch (e: InvalidXWingKey) {
+        throw e
+    } catch (e: KeyPermanentlyInvalidatedException) {
+        throw InvalidXWingKey()
+    } catch (e: Exception) {
+        // An I/O or Keystore outage is not evidence that the key is gone.
+        throw XWingAccessException(e)
+    }
+
+    /**
+     * Whether decrypting with the X-Wing key needs the user to
      * authenticate. True (the safe answer) if the key's metadata can't be
      * read.
      */
-    fun isUserAuthenticationRequired(keyAlias: String?): Boolean {
-        val key = wrapKey(keyAlias) ?: return true
+    fun isUserAuthenticationRequired(key: SecretKey): Boolean {
         return try {
             val info = SecretKeyFactory.getInstance(key.algorithm, Constants.KEYSTORE_PROVIDER)
                 .getKeySpec(key, android.security.keystore.KeyInfo::class.java) as android.security.keystore.KeyInfo
@@ -129,16 +187,15 @@ internal class XWingKeyStore(private val fileIO: FileIOHelper) {
     }
 
     /**
-     * Whether [keyAlias]'s X-Wing key can still be used, i.e. its wrap key
+     * Whether [stored] can still be used, i.e. its wrap key
      * hasn't been invalidated by a biometric enrollment change. Unseals
      * nothing: the keystore operation is begun to see whether the key is
      * accepted, then ended without the ciphertext, which also frees its slot.
      */
-    fun isUsable(keyAlias: String?, record: XWingRecord): Boolean {
-        val key = wrapKey(keyAlias) ?: return false
+    fun isUsable(stored: StoredXWingKey): Boolean {
         val cipher = try {
             Cipher.getInstance(AES_GCM).apply {
-                init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(TAG_BITS, record.iv))
+                init(Cipher.DECRYPT_MODE, stored.wrapKey, GCMParameterSpec(TAG_BITS, stored.record.iv))
             }
         } catch (e: Exception) {
             // KeyPermanentlyInvalidatedException among them.
@@ -153,22 +210,20 @@ internal class XWingKeyStore(private val fileIO: FileIOHelper) {
     }
 
     /**
-     * The cipher that unseals [record]'s seed, begun but not yet fed
+     * The cipher that unseals the stored seed, begun but not yet fed
      * anything: what the biometric prompt authorises as its `CryptoObject`.
      *
-     * @throws KeyNotFoundException if the wrap key is gone.
      * @throws KeyPermanentlyInvalidatedException if a biometric enrollment
      *   change invalidated it.
      */
-    fun prepareUnseal(keyAlias: String?, record: XWingRecord): Cipher {
-        val key = wrapKey(keyAlias) ?: throw KeyNotFoundException("Decryption key not found")
+    fun prepareUnseal(stored: StoredXWingKey): Cipher {
         return Cipher.getInstance(AES_GCM).apply {
-            init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(TAG_BITS, record.iv))
+            init(Cipher.DECRYPT_MODE, stored.wrapKey, GCMParameterSpec(TAG_BITS, stored.record.iv))
         }
     }
 
     /**
-     * Opens an HPKE [payload] sealed to [record]'s public key: unseals the
+     * Opens an HPKE [payload] sealed to the stored public key: unseals the
      * seed with [unsealCipher] (from [prepareUnseal], authorised by the user
      * if the key requires it), decapsulates, and opens the ciphertext with
      * the keys HPKE derives from the shared secret and [info].
@@ -184,11 +239,12 @@ internal class XWingKeyStore(private val fileIO: FileIOHelper) {
      *   unseals.
      * @throws XWingUnavailableException without a usable native library.
      */
-    fun open(record: XWingRecord, unsealCipher: Cipher, payload: ByteArray, info: ByteArray): ByteArray {
+    fun open(stored: StoredXWingKey, unsealCipher: Cipher, payload: ByteArray, info: ByteArray): ByteArray {
+        val record = stored.record
         requireXWingPayload(payload)
         var seed: ByteArray? = null
         var sharedSecret: ByteArray? = null
-        try {
+        val plaintext = try {
             seed = try {
                 // Only now: an authentication-bound key accepts no data before
                 // the user has authenticated.
@@ -204,28 +260,38 @@ internal class XWingKeyStore(private val fileIO: FileIOHelper) {
                 record.rawPublicKey,
                 payload.copyOfRange(0, X_WING_CIPHERTEXT_BYTES)
             )
-            return HpkeXWing.open(sharedSecret, info, payload)
+            HpkeXWing.open(sharedSecret, info, payload)
         } finally {
             seed?.fill(0)
             sharedSecret?.fill(0)
         }
+        stored.legacySigner?.let { signer -> upgradeLegacy(stored, signer) }
+        return plaintext
     }
 
-    /** Deletes [keyAlias]'s X-Wing key, whole or half. */
-    fun delete(keyAlias: String?) {
-        runCatching { keyStore().deleteEntry(xWingWrapKeyAlias(keyAlias)) }
-        runCatching { fileIO.deleteNoBackupFile(xWingRecordFilename(keyAlias)) }
-    }
-
-    /** Deletes the X-Wing keys of every alias. */
-    fun deleteAll() {
-        runCatching {
-            val keyStore = keyStore()
-            keyStore.aliases().toList().filter(::isXWingWrapKeyAlias).forEach { alias ->
-                runCatching { keyStore.deleteEntry(alias) }
-            }
+    private fun upgradeLegacy(stored: StoredXWingKey, signer: ByteArray) {
+        try {
+            commitRecord(stored.alias, stored.record) { signer }
+            legacyXWingRecordFilename(stored.alias)?.let { fileIO.deleteNoBackupFile(it) }
+        } catch (_: Exception) {
+            // Opportunistic migration only. Never discard a successfully
+            // decrypted payload because the device cannot persist an upgrade.
         }
-        runCatching { fileIO.deleteNoBackupFilesWithPrefix(X_WING_RECORD_FILE_PREFIX) }
+    }
+
+    fun delete(alias: String?, staging: Boolean) {
+        val store = keyStore()
+        store.deleteIfPresent(xWingWrapKeyAlias(alias))
+        store.deleteIfPresent(legacyXWingWrapKeyAlias(alias))
+        fileIO.deleteNoBackupFile(xWingRecordFilename(alias), includeTemporary = !staging)
+        legacyXWingRecordFilename(alias)?.let { fileIO.deleteNoBackupFile(it) }
+        store.deleteIfPresent(xWingBindingAlias(alias))
+    }
+
+    fun deleteAll() {
+        val store = keyStore()
+        store.aliases().toList().filter(::isXWingKeyAlias).forEach(store::deleteIfPresent)
+        fileIO.deleteXWingFiles()
     }
 
     private fun keyStore(): KeyStore = KeyStore.getInstance(Constants.KEYSTORE_PROVIDER).apply { load(null) }
