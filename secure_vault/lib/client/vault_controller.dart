@@ -550,17 +550,31 @@ class VaultController extends ChangeNotifier {
   }
 
   /// Fetches the server's secrets, freshly sealed to the registered key,
-  /// replacing older server copies.
+  /// replacing older server copies only if the registration is still live.
   Future<SyncOutcome> syncServerItems() async {
     final record = repo.keyRecord;
     if (record == null) return const SyncOutcome(0, 'Set up the vault first.');
+    bool current() =>
+        identical(repo.keyRecord, record) &&
+        repo.deviceId == record.deviceId &&
+        _keyState == VaultKeyState.healthy;
+    const unavailable = SyncOutcome(0,
+        'Cannot confirm the registered vault key. Existing items were kept.');
     try {
+      await refreshKeyHealth();
+      if (!current()) return unavailable;
       final items = await services.client.sync(
         deviceId: record.deviceId,
+        generation: record.generation,
         keyFingerprint: record.encryptionKeyFingerprint,
       );
+      // Enrollment, key rotation or a reset can happen during the request.
+      await refreshKeyHealth();
+      if (!current()) return unavailable;
       await repo.replaceServerItems(items);
       return SyncOutcome(items.length);
+    } on PlatformException {
+      return unavailable;
     } on TransportException catch (e) {
       return SyncOutcome(0, e.message);
     } on SyncRejected catch (e) {

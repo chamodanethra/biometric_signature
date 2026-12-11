@@ -155,6 +155,8 @@ void main() {
     fake.alter = (_) => throw PlatformException(code: 'notAvailable');
     await d.controller.reconcile();
     expect(d.controller.keyState, VaultKeyState.unavailable);
+    expect((await d.controller.syncServerItems()).ok, isFalse);
+    expect(d.services.repository.items, hasLength(count));
     await expectLater(
         d.controller.addNote(title: 'Reject', body: 'new'), throwsStateError);
     fake.alter = null;

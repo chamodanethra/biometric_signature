@@ -143,20 +143,36 @@ class ProvisioningClient {
   /// Returns the items, or throws [SyncRejected].
   Future<List<SealedItem>> sync({
     required String deviceId,
+    required int generation,
     required String keyFingerprint,
   }) async {
     final response = await transport.call(ProvisioningServer.syncRoute, {
       'deviceId': deviceId,
+      'generation': generation,
       'keyFingerprint': keyFingerprint,
     });
     if (response['ok'] != true) {
       throw SyncRejected(response['reason'] as String? ?? 'Sync refused.');
     }
-    final items = response['items'] as List<dynamic>? ?? const <dynamic>[];
-    return [
-      for (final e in items)
-        SealedItem.fromJson((e as Map).cast<String, dynamic>()),
-    ];
+    if (response['generation'] != generation) {
+      throw SyncRejected('The delivery belongs to another registration.');
+    }
+    final items = response['items'];
+    if (items is! List) throw const FormatException('Missing item list.');
+    final sealed = <SealedItem>[];
+    for (final raw in items) {
+      if (raw is! Map<String, dynamic>) {
+        throw const FormatException('Invalid server item.');
+      }
+      final item = SealedItem.fromJson(raw);
+      if (item.origin != ItemOrigin.server ||
+          item.recipientKey != keyFingerprint) {
+        throw SyncRejected(
+            'The delivery contains an item for a different vault.');
+      }
+      sealed.add(item);
+    }
+    return sealed;
   }
 }
 

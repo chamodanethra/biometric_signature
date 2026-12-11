@@ -255,7 +255,9 @@ fingerprint works, with a software-backed keystore.
   Apple uses Keychain access controls. A signing key's reported security
   level and any attestation apply only to that key.
 - **Adding a note** requires no authentication. The client checks the live
-  alias before each write, including both keys for X-Wing. A missing public
+  alias before sealing a note and both before and after a server sync. Sync
+  verifies the registration generation and each item's recipient fingerprint
+  before replacing cached ciphertext. A missing public
   key or a build without the required algorithm blocks new notes and keeps
   existing sealed items. An older Apple RSA key can restore its cached public
   key when you reveal an existing item.

@@ -457,6 +457,10 @@ class ProvisioningServer with Observable {
           detail: 'Unknown device.', severity: AuditSeverity.warning);
       return _reject('not_registered', 'This device is not registered.');
     }
+    if (body['generation'] != device.generation) {
+      return _reject('stale_generation',
+          'This device has a different registration generation.');
+    }
     if (body['keyFingerprint'] != device.keyFingerprint) {
       await audit.record(deviceId, 'vault.sync.rejected',
           detail: 'Device presented a different key than the registered '
