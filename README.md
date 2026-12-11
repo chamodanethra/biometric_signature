@@ -383,7 +383,7 @@ To get started with Biometric Signature, follow these steps:
 
 ```yaml
 dependencies:
-  biometric_signature: ^14.1.0-dev.1
+  biometric_signature: ^14.1.0-dev.2
 ```
 
 |             | Android | iOS   | macOS  | Windows |
@@ -465,20 +465,14 @@ configuration time and is verified on:
 | Toolchain | Status |
 | --- | --- |
 | AGP 8.9.1 / Gradle 8.12 / Flutter 3.24.5 | ✅ |
-| AGP 9.3.1 / Gradle 9.6.1 / Flutter 3.44.8, `android.builtInKotlin=true` (AGP 9 default) | ✅ |
-| AGP 9.3.1 / Gradle 9.6.1 / Flutter 3.44.8, `android.builtInKotlin=false` (what Flutter's AGP 9 migrator writes) | ✅ |
+| AGP 9.1.0 / Gradle 9.3.1 / Flutter 3.47.9, `android.builtInKotlin=false` (what Flutter's app template writes) | ✅ |
+| AGP 9.1.0 / Gradle 9.3.1 / Flutter 3.47.9, `android.builtInKotlin=true` (AGP 9 default) | ✅ |
 
-On AGP 9 the build still prints:
-
-> `WARNING: Your app uses the following plugins that apply Kotlin Gradle Plugin`
-> `(KGP): biometric_signature`
-
-**This warning is safe to ignore.** It comes from Flutter searching the plugin's
-`android/build.gradle` for a literal `apply plugin: "kotlin-android"` line — it
-does not reflect what actually runs. That line is guarded by a runtime check and
-is skipped under built-in Kotlin, but it has to stay in the file verbatim:
-without it, Flutter applies KGP to the plugin itself, which breaks the default
-AGP 9 build.
+Flutter doesn't list this plugin in its "plugins that apply Kotlin Gradle Plugin
+(KGP)" warning. The plugin applies `kotlin-android` itself, and only where AGP
+hasn't already supplied Kotlin. Its `android/build.gradle` is written so that
+Flutter, which decides from the file's text, leaves that choice to the plugin.
+Flutter 3.44 reads the file the same way as 3.47, so it leaves it alone too.
 
 ### iOS Integration
 

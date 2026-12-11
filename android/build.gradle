@@ -22,7 +22,22 @@ allprojects {
     }
 }
 
-apply plugin: "com.android.library"
+// Both plugins go through `pluginManager`, never through `apply plugin: "..."` lines: keep it that
+// way. Flutter reads this file as text to decide whether to manage Kotlin for the plugin
+// (FlutterPluginUtils.detectApplyingKotlinGradlePlugin, Flutter 3.44 and later), and it only acts
+// on a file with a line-anchored `apply plugin: "com.android.library"`:
+//   - without an `apply plugin: "kotlin-android"` line beside it, Flutter applies "kotlin-android"
+//     to the plugin itself. Flutter 3.44 does that even under built-in Kotlin, which breaks AGP 9's
+//     default build; 3.47 and later only when built-in Kotlin is off;
+//   - with one, Flutter warns "Your app uses the following plugins that apply Kotlin Gradle Plugin
+//     (KGP)" and says future versions will fail the build. It is a text match, not a report of
+//     what ran: the line is guarded below.
+// With neither line, Flutter skips this file, and Kotlin is left to the guard below, which is right
+// for AGP 8 and 9 with built-in Kotlin on or off. Flutter before 3.44 doesn't read the file at all.
+//
+// Once the plugin requires AGP 9 and Flutter 3.47, drop the guard, the KGP classpath above and this
+// note, as Flutter's built-in Kotlin guide for plugin authors describes.
+pluginManager.apply("com.android.library")
 
 // AGP 9 ships "built-in Kotlin": AGP supplies the Kotlin toolchain itself, and applying
 // "kotlin-android" on top of it is a hard error ("The 'org.jetbrains.kotlin.android' plugin is no
@@ -31,16 +46,8 @@ apply plugin: "com.android.library"
 // then the Kotlin plugin *is* still required. So decide by asking whether AGP already registered
 // the `kotlin` extension rather than by parsing AGP version strings: that also covers AGP 8.10+,
 // where built-in Kotlin can be switched on explicitly on an AGP 8 major. See issue #78.
-//
-// Keep the `apply plugin: "kotlin-android"` line below verbatim and at the start of its own line.
-// Flutter greps plugin build files for exactly that line-anchored pattern, and on Flutter 3.44.x
-// it applies "kotlin-android" to this subproject itself whenever it does *not* find it — without
-// checking whether built-in Kotlin is on. That auto-apply then makes `com.android.library` fail
-// under built-in Kotlin. So hiding this line (moving it onto the `if`, or writing
-// `project.apply plugin:`) silences Flutter's "plugins that apply KGP" warning at the cost of
-// breaking the default AGP 9 build. The warning is a text match, not a report of what ran.
 if (project.extensions.findByName("kotlin") == null) {
-    apply plugin: "kotlin-android"
+    pluginManager.apply("kotlin-android")
 }
 
 // X-Wing decryption keys (DecryptionAlgorithm.xWing) run on C code that CMake
