@@ -383,7 +383,7 @@ To get started with Biometric Signature, follow these steps:
 
 ```yaml
 dependencies:
-  biometric_signature: ^14.1.0-dev.2
+  biometric_signature: ^14.1.0-dev.3
 ```
 
 |             | Android | iOS   | macOS  | Windows |
@@ -437,11 +437,10 @@ compile and target SDK 36 or 37 against this plugin without changes.
 
 #### Enabling X-Wing
 
-X-Wing decryption is in preview. The build settings below apply to the unreleased
-code on this branch. Published dev.1 and dev.2 packages include the portable
-provider by default.
+X-Wing decryption is in preview. Starting with `14.1.0-dev.3`, the plugin uses
+platform crypto by default. The portable engine was included by default in
+dev.1 and dev.2.
 
-By default the updated plugin uses only platform crypto for X-Wing.
 iOS 26+ and macOS 26+ support X-Wing with CryptoKit when built with Xcode 26 or
 later. Android and older Apple deployments need the **optional portable engine**.
 ML-DSA signing and `decryptBytes` with classical keys work independently of this setting.

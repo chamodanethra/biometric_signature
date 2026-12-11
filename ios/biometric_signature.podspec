@@ -4,7 +4,7 @@
 #
 Pod::Spec.new do |s|
   s.name             = 'biometric_signature'
-  s.version          = '14.1.0-dev.2'
+  s.version          = '14.1.0-dev.3'
   s.summary          = 'Hardware-backed biometric signatures for Flutter.'
   s.description      = <<-DESC
 Create cryptographic signatures using Secure Enclave, StrongBox, and Windows Hello.
@@ -12,7 +12,7 @@ Create cryptographic signatures using Secure Enclave, StrongBox, and Windows Hel
   s.homepage         = 'https://github.com/chamodanethra/biometric_signature'
   s.license          = { :type => 'MIT', :file => '../LICENSE' }
   s.author           = { 'Chamoda Nethra' => 'chamodananayakkara@gmail.com' }
-  s.source           = { :git => 'https://github.com/chamodanethra/biometric_signature.git', :tag => s.version.to_s }
+  s.source           = { :git => 'https://github.com/chamodanethra/biometric_signature.git', :tag => "#{s.name}-v#{s.version}" }
   # Set in the app's Podfile before installing pods. CryptoKit needs no C target.
   portable = ENV['BIOMETRIC_SIGNATURE_XWING'] == 'true'
   sources = ['biometric_signature/Sources/biometric_signature/**/*.swift']
