@@ -5,6 +5,8 @@ import java.io.IOException
 import java.security.InvalidKeyException
 import java.security.ProviderException
 import java.security.UnrecoverableKeyException
+import javax.crypto.AEADBadTagException
+import javax.crypto.BadPaddingException
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -40,8 +42,23 @@ class KeyFailureTest {
         assertFalse(isPermanentKeyFailure(busy))
         assertFalse(isPermanentKeyFailure(InvalidKeyException(ProviderException())))
         assertFalse(isPermanentKeyFailure(XWingAccessException(IOException())))
-        assertEquals(BiometricError.NOT_AVAILABLE, ErrorMapper.mapToBiometricError(busy))
+        assertEquals(BiometricError.UNKNOWN, ErrorMapper.mapToBiometricError(busy))
         // An invalid caller-supplied key is not evidence of key loss.
         assertEquals(BiometricError.UNKNOWN, ErrorMapper.mapToBiometricError(InvalidKeyException()))
+    }
+
+    @Test
+    fun `only key loss and missing authentication override an operation error`() {
+        // Only the X-Wing store reports an outage, even when it is wrapped.
+        assertEquals(BiometricError.NOT_AVAILABLE, ErrorMapper.mapToBiometricError(XWingAccessException(IOException())))
+        assertEquals(
+            BiometricError.NOT_AVAILABLE,
+            ErrorMapper.mapToBiometricError(IllegalStateException(XWingAccessException(IOException())))
+        )
+        assertEquals(BiometricError.UNKNOWN, ErrorMapper.mapToBiometricError(java.security.KeyStoreException()))
+        // A ciphertext the Keystore rejected. KeyTypesTest covers the
+        // KeyStoreException that Android 13+ attaches to these on a device.
+        assertEquals(BiometricError.UNKNOWN, ErrorMapper.mapToBiometricError(BadPaddingException()))
+        assertEquals(BiometricError.UNKNOWN, ErrorMapper.mapToBiometricError(AEADBadTagException()))
     }
 }

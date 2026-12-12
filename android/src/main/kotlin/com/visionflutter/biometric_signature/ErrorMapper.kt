@@ -17,11 +17,15 @@ internal fun isPermanentKeystoreError(code: Int, transient: Boolean): Boolean =
     !transient && (code == KeyStoreException.ERROR_KEY_CORRUPTED ||
         code == KeyStoreException.ERROR_KEY_DOES_NOT_EXIST)
 
+private fun Throwable.causeChain(): List<Throwable> = generateSequence(this) { it.cause }.take(10).toList()
+
 // Android often wraps the useful error in a JCA exception. A typed provider
 // error takes precedence over the generic wrapper. Before API 33 providers
 // may expose only an unrecoverable entry or an invalid key at initialization.
+// Its notAvailable answers describe key lookups; an operation can fail for
+// other reasons, so mapToBiometricError uses only the definite answers.
 private fun keyFailureCode(error: Throwable, storedKey: Boolean): BiometricError? {
-    val causes = generateSequence(error) { it.cause }.take(10).toList()
+    val causes = error.causeChain()
     if (causes.any { it is XWingAccessException }) return BiometricError.NOT_AVAILABLE
     if (causes.any { it is KeyPermanentlyInvalidatedException }) return BiometricError.KEY_INVALIDATED
     if (causes.any { it is UserNotAuthenticatedException }) return BiometricError.AUTHENTICATION_FAILED
@@ -103,9 +107,15 @@ object ErrorMapper {
         val msg = e.message ?: ""
         val causeCode = e.cause?.message?.toIntOrNull()
 
-        keyFailureCode(e, storedKey = false)?.let { return it }
+        // Only a definite answer about the key overrides the mapping below.
+        // Android also wraps a rejected operation, such as a ciphertext with
+        // bad padding or a bad tag, in a KeyStoreException: no sign of an outage.
+        keyFailureCode(e, storedKey = false)
+            ?.takeIf { it == BiometricError.KEY_INVALIDATED || it == BiometricError.AUTHENTICATION_FAILED }
+            ?.let { return it }
         return when {
             e is InvalidXWingKey -> BiometricError.KEY_INVALIDATED
+            e.causeChain().any { it is XWingAccessException } -> BiometricError.NOT_AVAILABLE
             e is XWingUnavailableException -> BiometricError.NOT_SUPPORTED
             e is PromptNotInteractiveException -> BiometricError.NOT_INTERACTIVE
             msg.contains("BIOMETRIC_ERROR_NONE_ENROLLED") -> BiometricError.NOT_ENROLLED
