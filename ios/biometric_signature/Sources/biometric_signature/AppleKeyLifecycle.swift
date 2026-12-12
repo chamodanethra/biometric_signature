@@ -46,14 +46,36 @@ enum AppleKeychain {
         return query
     }
 
+    /// Only an existence probe can count a protected item as present.
+    /// A failed data or reference read must never look like a missing key.
+    static func found(_ status: OSStatus, probing: Bool = false) throws -> Bool {
+        switch status {
+        case errSecItemNotFound: return false
+        case errSecSuccess: return true
+        case errSecInteractionNotAllowed where probing: return true
+        default: throw Failure(status: status)
+        }
+    }
+
+    static func keyReference(_ query: [String: Any]) throws -> SecKey? {
+        var read = query
+        let context = LAContext()
+        context.interactionNotAllowed = true
+        read[kSecUseAuthenticationContext as String] = context
+        read[kSecReturnRef as String] = true
+        var result: CFTypeRef?
+        guard try found(SecItemCopyMatching(read as CFDictionary, &result)) else { return nil }
+        guard let result, CFGetTypeID(result) == SecKeyGetTypeID() else { throw Failure(status: errSecDecode) }
+        return (result as! SecKey)
+    }
+
     static func data(_ query: [String: Any]) throws -> Data? {
         var read = query
         read[kSecReturnData as String] = true
         read[kSecMatchLimit as String] = kSecMatchLimitOne
         var result: CFTypeRef?
         let status = SecItemCopyMatching(read as CFDictionary, &result)
-        if status == errSecItemNotFound { return nil }
-        guard status == errSecSuccess else { throw Failure(status: status) }
+        guard try found(status) else { return nil }
         guard let data = result as? Data else { throw Failure(status: errSecDecode) }
         return data
     }
@@ -67,8 +89,7 @@ enum AppleKeychain {
         read[kSecMatchLimit as String] = kSecMatchLimitAll
         var result: CFTypeRef?
         let status = SecItemCopyMatching(read as CFDictionary, &result)
-        if status == errSecItemNotFound { return [] }
-        guard status == errSecSuccess else { throw Failure(status: status) }
+        guard try found(status) else { return [] }
         guard let records = result as? [[String: Any]] else { throw Failure(status: errSecDecode) }
         return records
     }
@@ -82,19 +103,23 @@ enum AppleKeychain {
         read[kSecReturnAttributes as String] = true
         var result: CFTypeRef?
         let status = SecItemCopyMatching(read as CFDictionary, &result)
-        switch status {
-        case errSecItemNotFound: return false
-        case errSecSuccess, errSecInteractionNotAllowed: return true
-        default: throw Failure(status: status)
-        }
+        return try found(status, probing: true)
+    }
+
+    static func delete(_ query: [String: Any]) throws {
+        let status = SecItemDelete(query as CFDictionary)
+        guard status == errSecSuccess || status == errSecItemNotFound else { throw Failure(status: status) }
     }
 
     /// For a single account or key tag only. The file-based macOS keychain
     /// may delete just the first match of an unrestricted service query.
     static func remove(_ query: [String: Any]) -> Bool {
-        let status = SecItemDelete(query as CFDictionary)
-        guard status == errSecSuccess || status == errSecItemNotFound else { return false }
-        return (try? contains(query)) == false
+        do {
+            try delete(query)
+            return try !contains(query)
+        } catch {
+            return false
+        }
     }
 
     static func aliases(_ query: [String: Any]) throws -> [String?] {
@@ -103,6 +128,64 @@ enum AppleKeychain {
             if account == "default" { return .some(nil) }
             guard account.hasPrefix("alias:") else { return nil }
             return .some(String(account.dropFirst("alias:".count)))
+        }
+    }
+}
+
+/// Old builds shared one metadata record between the unnamed key and a
+/// key literally called "default". Resolve both owners before changing any
+/// record. A failed lookup must leave the decision for a later retry.
+enum LegacyMetadataOwner {
+    case neither, unnamed, named, ambiguous
+
+    init(hasSigner: (String?) throws -> Bool) throws {
+        switch (try hasSigner(nil), try hasSigner("default")) {
+        case (false, false): self = .neither
+        case (true, false): self = .unnamed
+        case (false, true): self = .named
+        case (true, true): self = .ambiguous
+        }
+    }
+
+    /// On rollback an older release may have written the shared record
+    /// again. Its value is the newer one. Keep it until the destination
+    /// has been updated, so interruption or a write failure is retryable.
+    func separate(move: () -> OSStatus, refresh: () throws -> Void, removeOld: () throws -> Void) throws {
+        if self == .neither {
+            try removeOld()
+            return
+        }
+        let status = move()
+        switch status {
+        case errSecSuccess, errSecItemNotFound: return
+        case errSecDuplicateItem:
+            // One quarantine marker is enough. Never infer an owner here.
+            if self != .ambiguous { try refresh() }
+            try removeOld()
+        default: throw AppleKeychain.Failure(status: status)
+        }
+    }
+}
+
+enum AppleKeyPolicy {
+    /// Missing metadata can be a legacy key. Malformed or unreadable metadata
+    /// must never be interpreted as a stored "false" or as a legacy key.
+    static func flag(_ data: Data?) throws -> Bool? {
+        guard let data else { return nil }
+        guard data.count == 1, let value = data.first, value <= 1 else {
+            throw AppleKeychain.Failure(status: errSecDecode)
+        }
+        return value == 1
+    }
+
+    /// Only a positive absence of all newer markers allows PKCS#1 v1.5.
+    static func mayHoldPkcs1Ciphertext(
+        hasPadding: () throws -> Bool, hasCredentials: () throws -> Bool, ambiguous: () throws -> Bool
+    ) -> Bool {
+        do {
+            return try !hasPadding() && !hasCredentials() && !ambiguous()
+        } catch {
+            return false
         }
     }
 }

@@ -5,7 +5,104 @@ import Security
 
 @main
 struct AppleKeyLifecycleTests {
-    static func main() {
+    private static func checkReadsAndMigration() throws {
+        let failure = AppleKeychain.Failure(status: errSecNotAvailable)
+        for probing in [true, false] {
+            precondition((try? AppleKeychain.found(errSecSuccess, probing: probing)) == true)
+            precondition((try? AppleKeychain.found(errSecItemNotFound, probing: probing)) == false)
+            precondition((try? AppleKeychain.found(errSecNotAvailable, probing: probing)) == nil)
+        }
+        // Locked items exist. Reading their records must still throw.
+        precondition((try? AppleKeychain.found(errSecInteractionNotAllowed, probing: true)) == true)
+        precondition((try? AppleKeychain.found(errSecInteractionNotAllowed)) == nil)
+
+        for failingAlias: String? in [nil, "default"] {
+            let owner = try? LegacyMetadataOwner { alias in
+                if failingAlias == alias { throw failure }
+                return true
+            }
+            precondition(owner == nil)
+        }
+        for alias: String? in [nil, "default"] {
+            let owner = try LegacyMetadataOwner { $0 == alias }
+            precondition(owner == (alias == nil ? .unnamed : .named))
+            // The rollback record describes the newer key. A failed update
+            // or interrupted deletion must leave it available for retry.
+            var old: Data? = Data([1])
+            var separated = Data([0])
+            for step in 0..<3 {
+                do {
+                    try owner.separate(move: { errSecDuplicateItem }, refresh: {
+                        if step == 0 { throw failure }
+                        separated = old!
+                    }, removeOld: {
+                        if step == 1 { throw failure }
+                        old = nil
+                    })
+                    precondition(step == 2)
+                } catch {
+                    precondition(step < 2 && old == Data([1]))
+                }
+                precondition(separated == Data([step == 0 ? 0 : 1]))
+            }
+            precondition(old == nil)
+            try owner.separate(move: { errSecSuccess }, refresh: { fatalError() }, removeOld: { fatalError() })
+            do {
+                try owner.separate(move: { errSecNotAvailable }, refresh: { fatalError() }, removeOld: { fatalError() })
+                fatalError("A failed move must abort migration")
+            } catch let error as AppleKeychain.Failure {
+                precondition(error.status == errSecNotAvailable)
+            }
+        }
+
+        let both = try LegacyMetadataOwner { _ in true }
+        let neither = try LegacyMetadataOwner { _ in false }
+        precondition(both == .ambiguous && neither == .neither)
+        var removed = 0
+        try both.separate(move: { errSecDuplicateItem }, refresh: { fatalError() }, removeOld: { removed += 1 })
+        try neither.separate(move: { fatalError() }, refresh: { fatalError() }, removeOld: { removed += 1 })
+        precondition(removed == 2)
+    }
+
+    private static func checkPolicy() throws {
+        let failure = AppleKeychain.Failure(status: errSecNotAvailable)
+        // A v2.x key has no newer records. Either marker, a quarantine
+        // marker, or a failed lookup must keep the OAEP-only restriction.
+        for index in 0..<3 {
+            for unreadable in [false, true] {
+                func marker(_ i: Int) throws -> Bool {
+                    if i == index && unreadable { throw failure }
+                    return i == index
+                }
+                precondition(!AppleKeyPolicy.mayHoldPkcs1Ciphertext(
+                    hasPadding: { try marker(0) }, hasCredentials: { try marker(1) },
+                    ambiguous: { try marker(2) }))
+            }
+        }
+        precondition(AppleKeyPolicy.mayHoldPkcs1Ciphertext(
+            hasPadding: { false }, hasCredentials: { false }, ambiguous: { false }))
+
+        // A missing or malformed flag must never be taken as evidence
+        // that the key performed an interactive authentication.
+        let absent = try AppleKeyPolicy.flag(nil)
+        precondition(absent == nil)
+        for value: UInt8 in [0, 1] {
+            let required = try AppleKeyPolicy.flag(Data([value]))
+            precondition(required == (value == 1))
+        }
+        for invalid in [Data(), Data([2]), Data([0, 1])] {
+            do {
+                _ = try AppleKeyPolicy.flag(invalid)
+                preconditionFailure("Malformed policy flag accepted")
+            } catch let failure as AppleKeychain.Failure {
+                precondition(failure.status == errSecDecode)
+            }
+        }
+    }
+
+    static func main() throws {
+        try checkReadsAndMigration()
+        try checkPolicy()
         let key = Data(repeating: 3, count: 1216)
         let signer = Data([4, 5, 6])
         let binding = XWingBindingStore.binding(alias: nil, signer: signer, publicKey: key)

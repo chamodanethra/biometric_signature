@@ -118,12 +118,8 @@ enum MLDSAKeyStore {
         return record
     }
 
-    static func load(_ keyAlias: String?) -> MLDSAKeyRecord? {
-        try? record(keyAlias)
-    }
-
-    static func exists(_ keyAlias: String?) -> Bool {
-        (try? AppleKeychain.contains(query(keyAlias))) ?? true
+    static func exists(_ keyAlias: String?) throws -> Bool {
+        try AppleKeychain.contains(query(keyAlias))
     }
 
     static func delete(_ keyAlias: String?) -> Bool {
