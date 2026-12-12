@@ -81,6 +81,71 @@ void main() {
     await tapKey(tester, 'sign-in');
   }
 
+  Future<void> leaveUploadPending(
+      WidgetTester tester, AppServices services) async {
+    services.transport.failNext(ApiRoutes.registerFinish);
+    await tapKey(tester, 'create-account');
+    await tester.enterText(find.byKey(const Key('username')), 'carol');
+    await tapKey(tester, 'register-submit');
+    expect(find.text('Upload failed — the key is safe'), findsOneWidget);
+    await tester.pageBack();
+    await tester.pumpAndSettle();
+    expect(services.accounts.pending?.username, 'carol');
+  }
+
+  testWidgets('unavailable key checks on both account screens can be retried',
+      (tester) async {
+    final services = await pumpApp(tester);
+    await register(tester, 'alice');
+    final account = services.accounts.accounts.single;
+
+    void expectUnavailable() {
+      final status = services.accounts.statusOf(account.alias);
+      expect(status.state, AccountState.unknown);
+      expect(status.health?.status, KeyHealthStatus.unavailable);
+      expect(status.needsRebind, isFalse);
+      expect(find.text('Key information is unavailable. Try again.'),
+          findsOneWidget);
+      expect(find.byType(LinearProgressIndicator), findsNothing);
+    }
+
+    fake.storeUnavailable = true;
+    await tester.tap(find.byTooltip('Re-check keys'));
+    await tester.pumpAndSettle();
+    expectUnavailable();
+    await tapKey(tester, 'account-alice');
+    expectUnavailable();
+    expect(find.text('exists / isValid'), findsNothing);
+
+    fake.storeUnavailable = false;
+    await tester.tap(find.byTooltip('Check again'));
+    await tester.pumpAndSettle();
+    expect(services.accounts.statusOf(account.alias).state, AccountState.ready);
+    expect(find.text('exists / isValid'), findsOneWidget);
+    await tester.pageBack();
+    await tester.pumpAndSettle();
+    expect(find.text('Ready'), findsOneWidget);
+    expect(services.accounts.accounts.single, same(account));
+    expect(fake.aliases, [account.alias]);
+  });
+
+  testWidgets('a failed signing probe offers retry before re-binding',
+      (tester) async {
+    final services = await pumpApp(tester);
+    await register(tester, 'alice');
+    final account = services.accounts.accounts.single;
+    fake.storeUnavailable = true;
+    fake.enqueueResult(FakeOperation.sign, BiometricError.keyNotFound);
+    await signIn(tester, 'alice');
+    expect(find.textContaining('Key information unavailable'), findsOneWidget);
+    expect(find.byKey(const Key('rebind')), findsNothing);
+    expect(
+        services.accounts.statusOf(account.alias).state, AccountState.unknown);
+    fake.storeUnavailable = false;
+    await tapText(tester, 'Try again');
+    expect(find.text('ACCEPTED'), findsOneWidget);
+  });
+
   testWidgets(
       'register → sign in → key invalidated → re-bind with the recovery code',
       (tester) async {
@@ -194,6 +259,36 @@ void main() {
         DeviceKeyStatus.active);
   });
 
+  testWidgets('an unreadable pending upgrade keeps both keys until settled',
+      (tester) async {
+    final services = await pumpApp(tester);
+    await register(tester, 'alice');
+    final account = services.accounts.accounts.single;
+    services.transport.failNext(ApiRoutes.rotateFinish);
+    final outcome = await tester.runAsync(() => services.client
+        .upgradeKey(account: account, keyType: KeyType.ecdsaP384));
+    expect(outcome, isA<Retryable<Registration>>());
+    final pending = services.accounts.pending!;
+    expect(pending.kind, UploadKind.rotation);
+
+    fake.storeUnavailable = true;
+    await services.client.reconcile();
+    await services.client.discardPending();
+    final retry = await services.client.retryUpload();
+    expect((retry as Retryable<Registration>).retry, RetryKind.checkUpgrade);
+    expect(services.accounts.pending, same(pending));
+    expect(fake.aliases, unorderedEquals([account.alias, pending.alias]));
+    expect(services.accounts.accounts.single, same(account));
+    expect(fake.calls.where((c) => c.method == 'deleteKeys'), isEmpty);
+
+    // This mock failure occurred before the server received the new key.
+    fake.storeUnavailable = false;
+    await services.client.reconcile();
+    expect(services.accounts.pending, isNull);
+    expect(fake.aliases, [account.alias]);
+    expect(services.accounts.statusOf(account.alias).state, AccountState.ready);
+  });
+
   testWidgets('a device without ML-DSA is not offered it, nor sends anything',
       (tester) async {
     final services = await pumpApp(tester);
@@ -254,7 +349,13 @@ void main() {
 
     await tapKey(tester, 'restore-account');
     await tester.enterText(find.byKey(const Key('login-username')), 'erin');
+    fake.storeUnavailable = true;
     await tapKey(tester, 'sign-in');
+    expect(find.textContaining('Key information unavailable'), findsOneWidget);
+    expect(find.text('This device needs a new key'), findsNothing);
+    expect(services.accounts.accounts, isEmpty);
+    fake.storeUnavailable = false;
+    await tapText(tester, 'Try again');
     expect(find.text('Signed in — account restored on this device'),
         findsOneWidget);
     expect(services.accounts.accounts.single.alias, alias);
@@ -296,6 +397,124 @@ void main() {
     expect(fake.calls.where((c) => c.method == 'getKeyInfo'), isNotEmpty);
     expect(services.accounts.pending, isNull);
     expect(services.server.users.single.username, 'carol');
+  });
+
+  testWidgets('an unreadable pending registration can retry the same key',
+      (tester) async {
+    final services = await pumpApp(tester);
+    await leaveUploadPending(tester, services);
+    final pending = services.accounts.pending!;
+    final requests = services.transport.log.entries;
+    fake.storeUnavailable = true;
+    await tapKey(tester, 'retry-upload');
+    expect(find.textContaining('Key information unavailable'), findsOneWidget);
+    expect(services.accounts.pending, same(pending));
+    expect(services.transport.log.entries, requests);
+    expect(fake.aliases, [pending.alias]);
+
+    fake.storeUnavailable = false;
+    await tapKey(tester, 'retry-upload');
+    expect(find.text('Account created'), findsOneWidget);
+    expect(services.accounts.pending, isNull);
+    expect(services.accounts.accounts.single.alias, pending.alias);
+    expect(fake.calls.where((c) => c.method == 'createKeys'), hasLength(1));
+  });
+
+  for (final reset in [false, true]) {
+    final action = reset ? 'Reset' : 'Wipe';
+    testWidgets(
+        '$action keeps records and pending uploads until deletion succeeds',
+        (tester) async {
+      final services = await pumpApp(tester);
+      await register(tester, 'alice');
+      final account = services.accounts.accounts.single;
+      await leaveUploadPending(tester, services);
+      final pending = services.accounts.pending!;
+      final wire = services.transport.log.entries;
+      final audit = services.server.audit.entries;
+      final fault = services.transport.failNext(ApiRoutes.loginBegin);
+      fake.storeUnavailable = true;
+      await tapKey(tester, 'retry-upload');
+      final retry = find.textContaining('Key information unavailable');
+      expect(retry, findsOneWidget);
+
+      Future<void> confirm() async {
+        await tester.tap(find.byTooltip('Show menu'));
+        await tester.pumpAndSettle();
+        await tapText(tester, reset ? 'Reset demo' : 'Wipe device keys');
+        await tapText(tester, action);
+      }
+
+      // Exercise both ways deleteAllKeys can fail.
+      fake.deleteAllFails = !reset;
+      fake.storeUnavailable = reset;
+      await confirm();
+      expect(find.text(AppServices.deletionFailed), findsOneWidget);
+      expect(retry, findsOneWidget);
+      expect(fake.aliases, unorderedEquals([account.alias, pending.alias]));
+      expect(services.accounts.accounts.single, same(account));
+      expect(services.accounts.pending, same(pending));
+      await services.accounts.load();
+      expect(
+          services.accounts.accounts.single.deviceKeyId, account.deviceKeyId);
+      expect(services.accounts.pending?.challengeId, pending.challengeId);
+      expect(services.server.deviceKey(account.deviceKeyId)?.isActive, isTrue);
+      expect(services.server.audit.entries, audit);
+      expect(services.transport.log.entries, wire);
+      expect(services.transport.pendingFaults, [fault]);
+
+      fake.deleteAllFails = false;
+      fake.storeUnavailable = false;
+      await tester.pump(const Duration(seconds: 5));
+      await tester.pumpAndSettle();
+      await confirm();
+      expect(
+          find.text(reset ? 'Demo reset' : 'All keys deleted'), findsOneWidget);
+      expect(fake.aliases, isEmpty);
+      expect(services.accounts.accounts, isEmpty);
+      expect(services.accounts.pending, isNull);
+      expect(retry, findsNothing);
+      if (reset) {
+        expect(services.server.users, isEmpty);
+        expect(services.server.deviceKeys, isEmpty);
+        expect(services.transport.log.entries, isEmpty);
+        expect(services.transport.pendingFaults, isEmpty);
+      } else {
+        expect(
+            services.server.deviceKey(account.deviceKeyId)?.isActive, isTrue);
+        expect(services.transport.pendingFaults, [fault]);
+      }
+    });
+  }
+
+  testWidgets('console reset shows a retry message inside the open sheet',
+      (tester) async {
+    final services = await pumpApp(tester);
+    await register(tester, 'alice');
+    await tester.tap(find.byTooltip('Server console'));
+    await tester.pumpAndSettle();
+    await tapText(tester, 'Faults');
+
+    Future<void> confirmReset() async {
+      await tapText(tester, 'Reset demo');
+      await tester.tap(find.widgetWithText(FilledButton, 'Reset'));
+      await tester.pumpAndSettle();
+    }
+
+    fake.deleteAllFails = true;
+    await confirmReset();
+    expect(
+        find.descendant(
+            of: find.byType(BottomSheet),
+            matching: find.text(AppServices.deletionFailed)),
+        findsOneWidget);
+    expect(services.accounts.accounts.single.username, 'alice');
+    expect(services.server.users.single.username, 'alice');
+    fake.deleteAllFails = false;
+    await confirmReset();
+    expect(find.byType(BottomSheet), findsNothing);
+    expect(services.accounts.accounts, isEmpty);
+    expect(services.server.users, isEmpty);
   });
 
   testWidgets('lockedOutPermanent → unlock with the device credential',

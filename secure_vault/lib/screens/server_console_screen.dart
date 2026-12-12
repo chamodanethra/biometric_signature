@@ -294,15 +294,27 @@ class _FaultsTab extends StatelessWidget {
 
   Future<void> _reset(BuildContext context) async {
     final navigator = Navigator.of(context);
-    final ok = await confirmAction(
+    var confirmed = await confirmAction(
       context,
       title: 'Reset the demo?',
       message: 'Deletes the vault key (deleteAllKeys), every stored item and '
           'the server records. This cannot be undone.',
       confirmLabel: 'Reset',
     );
-    if (!ok) return;
-    navigator.popUntil((route) => route.isFirst);
-    await controller.resetDemo();
+    while (confirmed) {
+      if (await controller.resetDemo()) {
+        if (navigator.mounted) navigator.popUntil((route) => route.isFirst);
+        return;
+      }
+      if (!context.mounted) return;
+      confirmed = await confirmAction(
+        context,
+        title: 'Reset incomplete',
+        message: 'The device could not confirm deletion of every key. Some '
+            'keys may already be gone. Stored items and server records were '
+            'kept. Retry to finish deleting all demo data.',
+        confirmLabel: 'Retry reset',
+      );
+    }
   }
 }

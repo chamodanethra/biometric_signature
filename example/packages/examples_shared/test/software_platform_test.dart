@@ -1250,16 +1250,31 @@ void main() {
       });
     });
 
-    test('a passcode key on iOS is never invalidated by enrollment', () async {
-      install(DevicePlatform.ios);
-      await api.createKeys(
-        config: CreateKeysConfig(useDeviceCredentials: true),
-      );
-      final info = await api.getKeyInfo();
-      expect(info.requiresAuthentication, isTrue);
-      expect(info.invalidatedByBiometricEnrollment, isFalse);
-      expect(info.allowsDeviceCredentials, isTrue);
-    });
+    for (final platform in [
+      DevicePlatform.android,
+      DevicePlatform.ios,
+      DevicePlatform.macos,
+    ]) {
+      test('${platform.label} credential policy matches enrollment behavior',
+          () async {
+        install(platform);
+        for (final credentials in [false, true]) {
+          await api.createKeys(
+            config: CreateKeysConfig(
+              decryptionAlgorithms: [DecryptionAlgorithm.xWing],
+              setInvalidatedByBiometricEnrollment: true,
+              useDeviceCredentials: credentials,
+            ),
+          );
+          fake.simulateBiometricEnrollmentChange();
+          final info = await api.getKeyInfo(checkValidity: true);
+          expect(info.requiresAuthentication, isTrue);
+          expect(info.invalidatedByBiometricEnrollment, !credentials);
+          expect(info.allowsDeviceCredentials, credentials);
+          expect(info.isValid, credentials);
+        }
+      });
+    }
 
     test('a silent key has no enrollment or credential policy', () async {
       install(DevicePlatform.android);

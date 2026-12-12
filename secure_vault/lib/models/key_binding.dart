@@ -1,5 +1,8 @@
 import 'package:examples_shared/crypto.dart';
 
+/// A single-use server challenge for the next registration of a device.
+typedef VaultKeyChallenge = ({String id, String nonce, int generation});
+
 /// The statement a vault's signing key signs to vouch for its X-Wing
 /// decryption key at registration.
 ///
@@ -16,17 +19,22 @@ import 'package:examples_shared/crypto.dart';
 /// signing key arrives in the same unauthenticated request, so the binding
 /// shows the mechanism rather than adding security on its own.
 ///
-/// Both sides build the statement from the keys they hold, as canonical
-/// JSON, so only the signature travels.
+/// Both sides reconstruct the canonical JSON. The server supplies its
+/// stored nonce and the next generation it expects for this device.
 String vaultKeyBindingStatement({
   required String deviceId,
+  required VaultKeyChallenge challenge,
   required String signingKeyFingerprint,
   required String decryptionKeyFingerprint,
 }) =>
     canonicalJson({
       'type': 'secure-vault/key-binding',
-      'v': 1,
+      'v': 2,
       'deviceId': deviceId,
+      'challengeId': challenge.id,
+      'challenge': challenge.nonce,
+      'generation': challenge.generation,
+      'decryptionAlgorithm': 'xWing',
       'signingKey': signingKeyFingerprint,
       'decryptionKey': decryptionKeyFingerprint,
     });
@@ -35,6 +43,7 @@ String vaultKeyBindingStatement({
 /// `null` if either key is missing or malformed.
 String? vaultKeyBindingStatementFor({
   required String deviceId,
+  required VaultKeyChallenge challenge,
   required String? publicKey,
   required String? decryptingPublicKey,
 }) {
@@ -42,6 +51,7 @@ String? vaultKeyBindingStatementFor({
   try {
     return vaultKeyBindingStatement(
       deviceId: deviceId,
+      challenge: challenge,
       signingKeyFingerprint: ParsedPublicKey.parse(publicKey).fingerprint,
       decryptionKeyFingerprint:
           ParsedPublicKey.parse(decryptingPublicKey).fingerprint,

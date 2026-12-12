@@ -378,6 +378,7 @@ class _FaultsTab extends StatefulWidget {
 
 class _FaultsTabState extends State<_FaultsTab> {
   String? _replayResult;
+  bool _resetFailed = false;
 
   AppServices get _s => widget.services;
 
@@ -417,8 +418,13 @@ class _FaultsTabState extends State<_FaultsTab> {
       ),
     );
     if (ok != true) return;
-    await _s.resetDemo();
-    navigator.pop();
+    final cleared = await _s.resetDemo();
+    if (!mounted) return;
+    if (cleared) {
+      navigator.pop();
+    } else {
+      setState(() => _resetFailed = true);
+    }
   }
 
   @override
@@ -537,6 +543,9 @@ class _FaultsTabState extends State<_FaultsTab> {
               ),
             ),
             const Divider(),
+            if (_resetFailed)
+              Text(AppServices.deletionFailed,
+                  style: TextStyle(color: Theme.of(context).colorScheme.error)),
             OutlinedButton.icon(
               onPressed: _reset,
               icon: const Icon(Icons.restart_alt),

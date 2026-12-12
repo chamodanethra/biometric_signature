@@ -141,8 +141,8 @@ Tap the terminal icon in any app bar to open the console. It has five tabs:
 - **Policy** — tier limits, the tier C attestation toggle, the timestamp
   window (±30 s / ±60 s / ±5 min) and the approval window.
 - **Faults** — see the table below, plus **Reset demo**, which calls
-  `deleteAllKeys()`, clears the client and server stores and reseeds the
-  accounts.
+  `deleteAllKeys()`. The demo clears both stores and reseeds the accounts
+  only after deletion succeeds. If some keys remain, retry the reset.
 
 | Fault | Who | What stops it |
 |---|---|---|
@@ -173,6 +173,7 @@ Tap the terminal icon in any app bar to open the console. It has five tabs:
 | `keyAlreadyExists` | Onboarding offers to replace the leftover key. The bank has no record of it, and `failIfExists` refused to overwrite it silently. |
 | `notSupported` (with `attestationChallenge`) | Android keystores that cannot attest: the key is created again unattested and capped at tier B. |
 | `notAvailable` (with `attestationChallenge`) | Transient. Retry with a fresh challenge, or continue unattested. |
+| `notAvailable` during a key check | The app keeps the binding and any existing approval lock. Retry the check from the home screen. |
 | `keyInvalidated` / `keyNotFound` on `txn_approval` | Approvals lock; re-verify. |
 | `keyNotFound` on `device_binding` | The binding is lost; bind the device again. The bank retires the old record. |
 | `userCanceled` / `systemCanceled` | "Not approved"; nothing is sent. |

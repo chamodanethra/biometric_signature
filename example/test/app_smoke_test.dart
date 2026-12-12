@@ -522,6 +522,32 @@ void main() {
     expect(fake.calls.last.method, 'deleteAllKeys');
   });
 
+  testWidgets('Inventory recovers from failed reads and incomplete deletion',
+      (tester) async {
+    final fake = await _pumpExplorer(tester, DevicePlatform.android);
+    await _go(tester, ExplorerDestination.keys);
+    await _tapKey(tester, 'keys.create');
+    await _go(tester, ExplorerDestination.inventory);
+    fake.storeUnavailable = true;
+    for (final op in ['listAliases', 'refreshAll', 'exists.explorer_a']) {
+      await _tapKey(tester, 'inventory.$op');
+      expect(find.textContaining('notAvailable'), findsWidgets);
+    }
+    fake.storeUnavailable = false;
+    await _tapKey(tester, 'inventory.refreshAll');
+    expect(find.text('key present'), findsOneWidget);
+    fake.deleteAllFails = true;
+    await _tapKey(tester, 'inventory.deleteAll');
+    await _tapKey(tester, 'inventory.deleteAll.confirm');
+    expect(
+        find.textContaining('Some keys could not be deleted'), findsOneWidget);
+    expect(find.textContaining('Created in this session'), findsOneWidget);
+    fake.deleteAllFails = false;
+    await _tapKey(tester, 'inventory.deleteAll');
+    await _tapKey(tester, 'inventory.deleteAll.confirm');
+    expect(find.textContaining('Created in this session'), findsNothing);
+  });
+
   testWidgets('Call log copies a call as Dart', (tester) async {
     String? copied;
     tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(

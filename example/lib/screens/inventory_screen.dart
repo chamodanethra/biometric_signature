@@ -126,6 +126,9 @@ class InventoryScreen extends StatelessWidget {
                       value: '${c.deleteAllResult}',
                       copyable: false,
                     ),
+                  if (c.deleteAllResult == false)
+                    const Text('Some keys could not be deleted. Refresh the '
+                        'inventory and retry deletion.'),
                   Align(
                     alignment: Alignment.centerLeft,
                     child: RunButton(

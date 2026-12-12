@@ -1,8 +1,10 @@
 import 'package:examples_shared/ui.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart' show PlatformException;
 
 import '../app.dart';
 import '../client/sharing.dart';
+import '../client/vault_controller.dart';
 import '../models/sealed_item.dart';
 import '../widgets/common.dart';
 
@@ -74,7 +76,15 @@ class _AddressTabState extends State<_AddressTab> {
             'Anyone with it can seal a secret that only this vault can open. '
             'It is built from getKeyInfo(keyFormat: KeyFormat.pem).',
           ),
-          if (snapshot.hasError)
+          if (snapshot.hasError &&
+              (snapshot.error is PlatformException ||
+                  AppScope.read(context).keyState == VaultKeyState.unavailable))
+            KeyUnavailableBanner(onRetry: () {
+              setState(() {
+                _address = AppScope.read(context).myAddress();
+              });
+            })
+          else if (snapshot.hasError)
             CapabilityBanner(
               kind: StatusKind.danger,
               title: 'No address',
@@ -302,7 +312,7 @@ class _ImportTabState extends State<_ImportTab> {
   Widget build(BuildContext context) {
     return PageBody(children: [
       const Text('Paste a sealed item someone made with your vault address. '
-          'It is stored as is; revealing it needs your biometrics.'),
+          'It stays sealed until you authenticate to reveal it.'),
       TextField(
         controller: _text,
         decoration: const InputDecoration(

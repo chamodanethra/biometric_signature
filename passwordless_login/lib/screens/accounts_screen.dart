@@ -30,7 +30,7 @@ class _AccountsScreenState extends State<AccountsScreen> {
   PreflightResult? _preflight;
   bool _checking = false;
   bool _uploading = false;
-  AuthOutcome<Registration>? _uploadOutcome;
+  ({String? challengeId, AuthOutcome<Registration> outcome})? _uploadFailure;
 
   @override
   void initState() {
@@ -41,13 +41,13 @@ class _AccountsScreenState extends State<AccountsScreen> {
   Future<void> _refresh() async {
     final services = AppScope.of(context);
     setState(() => _checking = true);
-    final preflight = await services.client.preflight();
-    await services.client.reconcile();
-    if (!mounted) return;
-    setState(() {
-      _preflight = preflight;
-      _checking = false;
-    });
+    try {
+      final preflight = await services.client.preflight();
+      await services.client.reconcile();
+      if (mounted) _preflight = preflight;
+    } finally {
+      if (mounted) setState(() => _checking = false);
+    }
   }
 
   Future<void> _push(Widget screen) async {
@@ -60,18 +60,25 @@ class _AccountsScreenState extends State<AccountsScreen> {
     final services = AppScope.of(context);
     setState(() {
       _uploading = true;
-      _uploadOutcome = null;
+      _uploadFailure = null;
     });
-    final outcome = await services.client.retryUpload();
+    final AuthOutcome<Registration> outcome;
+    try {
+      outcome = await services.client.retryUpload();
+    } finally {
+      if (mounted) setState(() => _uploading = false);
+    }
     if (!mounted) return;
-    setState(() {
-      _uploading = false;
-      _uploadOutcome = outcome;
-    });
     if (outcome case Success(:final value)) {
-      setState(() => _uploadOutcome = null);
       await _push(
           AttestationReportScreen(report: value.report, registration: value));
+    } else {
+      // A retry belongs to this upload only. A reset from the console or a
+      // new registration can clear or replace it while this page stays open.
+      setState(() => _uploadFailure = (
+            challengeId: services.accounts.pending?.challengeId,
+            outcome: outcome,
+          ));
     }
   }
 
@@ -89,7 +96,10 @@ class _AccountsScreenState extends State<AccountsScreen> {
           'Wipe',
         );
         if (!ok) return;
-        await services.client.wipeDevice();
+        if (!await services.client.wipeDevice()) {
+          _snack(AppServices.deletionFailed);
+          return;
+        }
         _snack('All keys deleted');
       case _Menu.reset:
         final ok = await _confirm(
@@ -99,7 +109,10 @@ class _AccountsScreenState extends State<AccountsScreen> {
           'Reset',
         );
         if (!ok) return;
-        await services.resetDemo();
+        if (!await services.resetDemo()) {
+          _snack(AppServices.deletionFailed);
+          return;
+        }
         _snack('Demo reset');
     }
     if (mounted) await _refresh();
@@ -157,6 +170,7 @@ class _AccountsScreenState extends State<AccountsScreen> {
         builder: (context, _) {
           final accounts = services.accounts.accounts;
           final pending = services.accounts.pending;
+          final failure = _uploadFailure;
           return PageList(children: [
             if (_checking) const LinearProgressIndicator(),
             const SectionCard(
@@ -213,14 +227,17 @@ class _AccountsScreenState extends State<AccountsScreen> {
                         ? null
                         : () async {
                             await services.client.discardPending();
-                            if (mounted) setState(() => _uploadOutcome = null);
+                            if (mounted) setState(() => _uploadFailure = null);
                           },
                     child: const Text('Discard key'),
                   ),
                 ]),
               ),
-            if (_uploadOutcome != null)
-              OutcomeView(outcome: _uploadOutcome!, onRetry: _retryUpload),
+            if (failure != null && failure.challengeId == pending?.challengeId)
+              OutcomeView(
+                outcome: failure.outcome,
+                onRetry: pending == null ? null : _retryUpload,
+              ),
             Text('On this device (${accounts.length})',
                 style: Theme.of(context).textTheme.titleMedium),
             if (accounts.isEmpty)
@@ -373,7 +390,8 @@ class _AccountCard extends StatelessWidget {
                     showIcon: false,
                   ),
               ]),
-              if (status.needsRebind) ...[
+              if (status.needsRebind ||
+                  status.health?.status == KeyHealthStatus.unavailable) ...[
                 const SizedBox(height: 8),
                 Text(status.message, style: theme.textTheme.bodySmall),
               ],

@@ -41,10 +41,11 @@ class _AddNoteScreenState extends State<AddNoteScreen> {
       showSnack(
           messenger,
           'Sealed "${item.title}" without a prompt. Reading it back will '
-          'need your biometrics.');
+          'require authentication.');
     } on StateError catch (e) {
-      if (mounted) setState(() => _saving = false);
       showSnack(messenger, e.message);
+    } finally {
+      if (mounted) setState(() => _saving = false);
     }
   }
 
@@ -61,9 +62,8 @@ class _AddNoteScreenState extends State<AddNoteScreen> {
         const CapabilityBanner(
           icon: Icons.edit_note,
           title: 'Write-only without authentication',
-          message: "Sealing needs only the vault's public key, so saving "
-              'never prompts and never touches the private key. Reading the '
-              'note back needs decrypt() and your biometrics.',
+          message: 'Saving silently checks the vault key and seals the note '
+              'with its public key. Reading it back requires authentication.',
         ),
         TextField(
           controller: _title,

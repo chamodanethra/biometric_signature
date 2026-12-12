@@ -141,9 +141,10 @@ class KeysScreen extends StatelessWidget {
                     name: 'useDeviceCredentials',
                     platforms: mobileAndMac,
                     value: c.useDeviceCredentials,
-                    description: 'Allow the device PIN, pattern or passcode '
-                        'instead of a biometric when the key is used. On '
-                        'iOS/macOS such a key survives enrollment changes.',
+                    description: 'Allow a device PIN, pattern or passcode. '
+                        'Keys accepting it on Android 11+, iOS and macOS can '
+                        'survive enrollment changes. Older Android versions '
+                        'ignore this option.',
                     onChanged: busy
                         ? null
                         : (v) => c.update(() => c.useDeviceCredentials = v),
@@ -154,9 +155,9 @@ class KeysScreen extends StatelessWidget {
                     name: 'setInvalidatedByBiometricEnrollment',
                     platforms: mobileAndMac,
                     value: c.setInvalidatedByBiometricEnrollment,
-                    description: 'Adding or removing a fingerprint or face '
-                        'permanently invalidates the key (keyInvalidated). '
-                        'Defaults to true.',
+                    description: 'Bind biometric-only keys to enrollment. '
+                        'Android invalidates on new enrollment or removal of '
+                        'all biometrics. Android 6 always applies this policy.',
                     onChanged: busy
                         ? null
                         : (v) => c.update(

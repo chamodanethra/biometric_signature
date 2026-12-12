@@ -1,13 +1,17 @@
 package com.visionflutter.biometric_signature_example
 
 import android.app.Activity
+import android.app.KeyguardManager
+import android.os.Build
 import android.util.Base64
+import androidx.lifecycle.Lifecycle
 import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.visionflutter.biometric_signature.BiometricError
 import com.visionflutter.biometric_signature.BiometricSignaturePlugin
 import com.visionflutter.biometric_signature.CreateKeysConfig
+import com.visionflutter.biometric_signature.CreateSignatureConfig
 import com.visionflutter.biometric_signature.DecryptConfig
 import com.visionflutter.biometric_signature.DecryptResult
 import com.visionflutter.biometric_signature.DecryptionAlgorithm
@@ -45,7 +49,9 @@ import org.junit.runner.RunWith
 /**
  * Signing and decrypting with a key that needs no user authentication from an
  * engine with no activity attached, as a background engine is (for example one
- * handling a notification action while the app is closed).
+ * handling a notification action while the app is closed). Also a prompting
+ * call while the activity is stopped or destroyed, which must answer: the
+ * plugin holds one lock for every key operation in the process across a prompt.
  */
 @RunWith(AndroidJUnit4::class)
 class BackgroundSigningTest {
@@ -191,6 +197,87 @@ class BackgroundSigningTest {
             assertEquals("byte $index", BiometricError.INVALID_INPUT, refused.code)
             assertNull(refused.decryptedBytes)
         }
+    }
+
+    /**
+     * androidx drops a prompt requested after the activity saved its state,
+     * without calling back. The plugin refuses it instead, and the next key
+     * operation, from any engine, still answers.
+     */
+    @Test
+    fun aPromptRequestedWhileTheActivityIsStoppedAnswersNotInteractive() {
+        assumeCredentialPrompts()
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            val foreground = newEngine()
+            scenario.onActivity { activity -> attach(foreground, activity) }
+            createInteractiveKey(foreground)
+            scenario.moveToState(Lifecycle.State.CREATED)
+
+            val signed = signWithPrompt(foreground)
+            assertEquals(signed.error, BiometricError.NOT_INTERACTIVE, signed.code)
+            assertKeyLockIsFree()
+            // Closing a stopped activity's scenario waits about 45 seconds.
+            scenario.moveToState(Lifecycle.State.RESUMED)
+        }
+    }
+
+    /**
+     * A destroyed activity can't show a prompt or deliver its result. One
+     * still attached, as an engine read before the lock was free can be, gets
+     * the same answer.
+     */
+    @Test
+    fun aPromptForADestroyedActivityAnswersNotInteractive() {
+        assumeCredentialPrompts()
+        val foreground = newEngine()
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            scenario.onActivity { activity -> attach(foreground, activity) }
+            createInteractiveKey(foreground)
+        }
+
+        val signed = signWithPrompt(foreground)
+        assertEquals(signed.error, BiometricError.NOT_INTERACTIVE, signed.code)
+        assertKeyLockIsFree()
+    }
+
+    /** A key that needs a credential prompt needs a screen lock to exist. */
+    private fun assumeCredentialPrompts() {
+        val keyguard = instrumentation.targetContext.getSystemService(KeyguardManager::class.java)
+        assumeTrue("Needs a screen lock", keyguard.isDeviceSecure)
+        assumeTrue("Needs device credentials in BiometricPrompt", Build.VERSION.SDK_INT >= Build.VERSION_CODES.R)
+    }
+
+    /** Creates a key under [ALIAS] that only a PIN, pattern or password unlocks. */
+    private fun createInteractiveKey(engine: FlutterEngine) {
+        val created = await<KeyCreationResult> { done ->
+            plugin(engine).createKeys(
+                ALIAS,
+                CreateKeysConfig(keyTypes = listOf(KeyType.ECDSA_P256), useDeviceCredentials = true),
+                KeyFormat.BASE64,
+                null,
+            ) { done(it.getOrThrow()) }
+        }
+        assertEquals(created.error, BiometricError.SUCCESS, created.code)
+    }
+
+    private fun signWithPrompt(engine: FlutterEngine): SignatureResult = await { done ->
+        plugin(engine).createSignatureFromBytes(
+            "payload".toByteArray(),
+            ALIAS,
+            CreateSignatureConfig(allowDeviceCredentials = true),
+            SignatureFormat.BASE64,
+            KeyFormat.BASE64,
+            null,
+        ) { done(it.getOrThrow()) }
+    }
+
+    /** A key operation from another engine answers, so no prompt holds the lock. */
+    private fun assertKeyLockIsFree() {
+        val other = newEngine()
+        val aliases = await<List<String?>> { done ->
+            plugin(other).listKeyAliases { done(it.getOrThrow()) }
+        }
+        assertTrue("$ALIAS missing from $aliases", aliases.contains(ALIAS))
     }
 
     /**

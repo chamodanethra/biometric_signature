@@ -9,7 +9,7 @@ internal class XWingUnavailableException : Exception(X_WING_UNSUPPORTED_MESSAGE)
  *
  * The library is loaded on first use, never at plugin registration, so an
  * app that doesn't use X-Wing keys never maps it. A library that is absent
- * (the app set `biometricSignature.xwing=false`, or left out this device's
+ * (the app did not enable `biometricSignature.xwing`, or left out this device's
  * ABI) or that fails its own known-answer test makes [isAvailable] false; it
  * doesn't crash anything.
  *

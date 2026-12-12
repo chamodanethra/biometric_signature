@@ -78,7 +78,7 @@ class KeyDescriptionTest {
             null, true, true,
             KeyProperties.AUTH_BIOMETRIC_STRONG or KeyProperties.AUTH_DEVICE_CREDENTIAL
         )
-        assertEquals(KeyDescription(null, true, true, true), withCredential)
+        assertEquals(KeyDescription(null, true, false, true), withCredential)
     }
 
     @Test

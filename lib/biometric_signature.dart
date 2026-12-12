@@ -204,10 +204,10 @@ class BiometricSignature {
   /// Send [KeyCreationResult.decryptionAlgorithm] to your server with the
   /// public key, so it knows how to encrypt.
   ///
-  /// - **Android**: [DecryptionAlgorithm.classical] always;
-  ///   [DecryptionAlgorithm.xWing] unless the app's build left out the
-  ///   plugin's native library.
-  /// - **iOS/macOS**: both need a Secure Enclave.
+  /// - Android always supports [DecryptionAlgorithm.classical].
+  ///   [DecryptionAlgorithm.xWing] needs the opt-in native library.
+  /// - Apple requires a Secure Enclave. X-Wing also needs the Data Protection
+  ///   Keychain and a working CryptoKit or portable provider.
   /// - **Windows**: none. Windows Hello keys can't decrypt.
   Future<Set<DecryptionAlgorithm>> supportedDecryptionAlgorithms([
     Set<DecryptionAlgorithm>? algorithmsToCheck,
@@ -231,7 +231,8 @@ class BiometricSignature {
   /// This is a destructive operation. Use [deleteKeys] with a specific
   /// alias for targeted deletion.
   ///
-  /// Returns `true` if all keys were deleted.
+  /// Returns `true` if all keys were deleted. A failed attempt may delete
+  /// some keys. Keep your records until you can confirm cleanup.
   Future<bool> deleteAllKeys() async {
     return BiometricSignaturePlatform.instance.deleteAllKeys();
   }
@@ -242,6 +243,13 @@ class BiometricSignature {
   /// `null`. Use this to find keys your app's own records have lost track
   /// of, e.g. on iOS/macOS, where keychain keys survive an uninstall that
   /// clears the app's preferences.
+  ///
+  /// On Android, an X-Wing alias can still be listed after losing its
+  /// signer. Older digest-only remnants without an alias index cannot be
+  /// enumerated. Use [deleteKeys] with the original alias if known.
+  ///
+  /// Temporary store errors can throw a `PlatformException` with code
+  /// `notAvailable`. Retry before treating the inventory as empty.
   ///
   /// On Windows, the plugin tracks aliases in the app's local settings,
   /// which are deleted on uninstall while Windows Hello keys are not. After a
@@ -273,7 +281,14 @@ class BiometricSignature {
   /// [checkValidity] whether to verify key hasn't been invalidated.
   /// [keyFormat] output format for the public key.
   ///
-  /// Returns a [KeyInfo] with key metadata.
+  /// Returns a [KeyInfo] with key metadata. On Android and Apple a damaged
+  /// X-Wing pair still occupies its alias and withholds public keys.
+  /// On Android, a build without X-Wing support still reports the stored
+  /// algorithm but withholds the decryption public key. Restore the provider
+  /// before using this pair.
+  ///
+  /// A temporary store error can throw a `PlatformException` with code
+  /// `notAvailable`. Retry before deciding to rotate or delete a key.
   Future<KeyInfo> getKeyInfo({
     String? keyAlias,
     bool checkValidity = false,
@@ -289,7 +304,9 @@ class BiometricSignature {
   /// Checks whether a hardware-backed signing key currently exists.
   ///
   /// [keyAlias] specifies which key to check. Defaults to the default alias.
-  /// This is a convenience wrapper around [getKeyInfo].
+  /// This is a convenience wrapper around [getKeyInfo]. A temporary store
+  /// error can throw a `PlatformException` with code `notAvailable`. Retry
+  /// before treating the key as missing.
   Future<bool> biometricKeyExists({
     String? keyAlias,
     bool checkValidity = false,

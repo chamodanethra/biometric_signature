@@ -187,6 +187,16 @@ class HomeScreen extends StatelessWidget {
             child: const Text('Re-verify'),
           ),
         ),
+      if (session.keyStoreUnavailable)
+        CapabilityBanner(
+          kind: StatusKind.warning,
+          title: 'Key information is unavailable',
+          message:
+              'Your device is still registered. Try checking the keys again.',
+          action: FilledButton.tonal(
+              onPressed: session.refreshing ? null : session.refresh,
+              child: const Text('Retry')),
+        ),
       if (session.silentKeysPrompt)
         const CapabilityBanner(
           kind: StatusKind.warning,

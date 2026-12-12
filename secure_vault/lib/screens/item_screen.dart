@@ -4,6 +4,7 @@ import 'dart:convert';
 import 'package:biometric_signature/biometric_signature.dart';
 import 'package:examples_shared/ui.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart' show PlatformException;
 
 import '../app.dart';
 import '../client/reveal_service.dart';
@@ -88,17 +89,22 @@ class _ItemScreenState extends State<ItemScreen> with WidgetsBindingObserver {
       _failure = null;
       _revealing = true;
     });
-    final outcome = await controller.reveal(item, format: _format);
-    if (!mounted) return;
-    setState(() {
-      _revealing = false;
+    try {
+      final outcome = await controller.reveal(item, format: _format);
+      if (!mounted) return;
       if (outcome is Revealed) {
         _revealed = outcome;
         _startCountdown();
-      } else {
+      } else if (controller.keyState != VaultKeyState.unavailable) {
+        // An unavailable key already has a retry action in the access banner.
         _failure = outcome;
       }
-    });
+    } on PlatformException catch (e) {
+      _failure =
+          RevealFailed(code: BiometricError.notAvailable, message: e.message);
+    } finally {
+      if (mounted) setState(() => _revealing = false);
+    }
   }
 
   Future<void> _delete(SealedItem item) async {
@@ -174,6 +180,11 @@ class _ItemScreenState extends State<ItemScreen> with WidgetsBindingObserver {
 
   Widget _accessBanner(
       VaultController controller, SealedItem item, ItemAccess access) {
+    if (access == ItemAccess.unavailable) {
+      return KeyUnavailableBanner(
+        onRetry: controller.busy == null ? controller.retryKeyCheck : null,
+      );
+    }
     if (access == ItemAccess.awaitingReseal) {
       final keyUsable = controller.keyState == VaultKeyState.healthy;
       return CapabilityBanner(
@@ -261,17 +272,14 @@ class _ItemScreenState extends State<ItemScreen> with WidgetsBindingObserver {
         Text(switch (item.format) {
           SealFormat.envelope =>
             'decrypt(payloadFormat: ${_format.name}) unwraps the data key '
-                'inside secure hardware after the biometric check; the app '
-                'then opens the AES-GCM content.',
+                'after authentication. The app then opens the AES-GCM content.',
           SealFormat.direct =>
-            'decrypt(payloadFormat: ${_format.name}) decrypts inside '
-                'secure hardware after the biometric check. The private key '
-                'never leaves it.',
+            'decrypt(payloadFormat: ${_format.name}) decrypts the item '
+                'after authentication.',
           SealFormat.hpke =>
             'decryptBytes(config: DecryptConfig(info: …)) opens the HPKE '
-                'payload after the biometric check. Secure hardware releases '
-                'the X-Wing key for that one operation; the plugin clears '
-                'it again afterwards.',
+                'payload after authentication. The software X-Wing key '
+                'is used in the app process.',
         }),
         const SizedBox(height: 12),
         Align(

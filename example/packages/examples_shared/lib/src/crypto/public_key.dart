@@ -127,6 +127,10 @@ sealed class ParsedPublicKey {
     }
     final oid = algId[0].asOid();
     final keyBits = fields[1].asBitString();
+    // Every public key format supported here encodes whole octets.
+    if (keyBits.unusedBits != 0) {
+      throw const FormatException('Public key BIT STRING must be byte-aligned');
+    }
     switch (oid) {
       case KeyOids.rsaEncryption:
         final rsa = DerObject.parse(keyBits.bytes).asSequence();

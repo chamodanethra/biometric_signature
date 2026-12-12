@@ -92,7 +92,7 @@ class InventoryController extends ExplorerController {
         deviceAliases = null;
         infos.remove(alias);
         existsResults.remove(alias);
-        state.forget(alias);
+        if (deleteResults[alias] == true) state.forget(alias);
       });
 
   /// Calls `deleteAllKeys`.
@@ -102,6 +102,6 @@ class InventoryController extends ExplorerController {
         infos.clear();
         existsResults.clear();
         deleteResults.clear();
-        state.forgetAll();
+        if (deleteAllResult == true) state.forgetAll();
       });
 }

@@ -225,6 +225,44 @@ class KeyTypesTest {
         assertEquals("secret", decrypted.decryptedData)
     }
 
+    /**
+     * Android 13+ attaches a KeyStoreException to a ciphertext the Keystore
+     * rejects. That is neither an outage, which apps retry, nor a lost key,
+     * which apps replace.
+     */
+    @Test
+    fun aTamperedRsaCiphertextIsAnUnknownErrorAndLeavesTheKeyValid() {
+        val created = create(
+            CreateKeysConfig(
+                keyTypes = listOf(KeyType.RSA2048),
+                requireAuthentication = false,
+                decryptionAlgorithms = listOf(DecryptionAlgorithm.CLASSICAL),
+            )
+        )
+        assertEquals(created.error, BiometricError.SUCCESS, created.code)
+
+        val publicKey = KeyFactory.getInstance("RSA").generatePublic(X509EncodedKeySpec(created.publicKeyBytes!!))
+        val ciphertext = javax.crypto.Cipher.getInstance("RSA/ECB/OAEPPadding").run {
+            init(
+                javax.crypto.Cipher.ENCRYPT_MODE,
+                publicKey,
+                javax.crypto.spec.OAEPParameterSpec(
+                    "SHA-256",
+                    "MGF1",
+                    java.security.spec.MGF1ParameterSpec.SHA1,
+                    javax.crypto.spec.PSource.PSpecified.DEFAULT,
+                ),
+            )
+            doFinal("secret".toByteArray())
+        }
+        val middle = ciphertext.size / 2
+        ciphertext[middle] = (ciphertext[middle].toInt() xor 1).toByte()
+
+        val rejected = decrypt(ciphertext)
+        assertEquals(rejected.error, BiometricError.UNKNOWN, rejected.code)
+        assertEquals(true, keyInfo(checkValidity = true).isValid)
+    }
+
     @Test
     fun anMlDsaKeyCannotDecrypt() {
         assumeTrue("ML-DSA is not supported on this device", isSupported(KeyType.ML_DSA65))

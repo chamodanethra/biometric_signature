@@ -69,11 +69,11 @@ Expect three prompts: one to create the key and one signature from each key. The
 | `createKeys` | `client/auth_client.dart` `_createKey` | `keyAlias: acct_<random>` gives one key per account. It also passes `keyTypes: [ecdsaP256, rsa2048]` (P-256 wherever the device has it, RSA-2048 on Windows), `failIfExists: true`, `enforceBiometric: true`, the user's `useDeviceCredentials` (default off) and `setInvalidatedByBiometricEnrollment` (default on), `promptSubtitle` / `promptDescription` / `cancelButtonText`, and `attestationChallenge` on Android only. |
 | `KeyCreationResult.attestationCertificateChain` | registration upload | DER certificates, leaf first, verified by `AttestationVerifier` from `examples_shared`. |
 | `getKeyInfo(keyAlias)` | retry upload | Reads the public key **and the same attestation chain** back after a failed upload, with no second prompt. |
-| `getKeyInfo(checkValidity: true)` (via `probeKey`) | `client/reconcile.dart`, after sign-in failures | Detects missing and invalidated keys on launch and after errors. |
+| `getKeyInfo(checkValidity: true)` (via `probeKey`) | `client/reconcile.dart`, after sign-in failures | Distinguishes missing and invalidated keys from a temporary failure to query the key store. |
 | `createSignatureFromBytes` + `CreateSignatureConfig` | sign-in, signed unbind | Signs the exact canonical-JSON bytes. The prompt texts are set, and `allowDeviceCredentials` is set per account. |
 | `simplePrompt(allowDeviceCredentials: true)` | after `lockedOutPermanent` | Unlocks biometrics with the device PIN, then retries sign-in. |
 | `deleteKeys(keyAlias)` | server rejection, removal, re-bind | Deletes one account's key without touching the others. |
-| `deleteAllKeys()` | Wipe device keys, Reset demo | Deletes every key on the device. The server's records remain, and the console shows them as orphaned. |
+| `deleteAllKeys()` | Wipe device keys, Reset demo | Deletes the app's keys. A successful wipe clears local accounts and leaves server records orphaned. A successful reset clears both stores. |
 
 **Error codes and what the app does**
 
@@ -81,13 +81,15 @@ Expect three prompts: one to create the key and one signature from each key. The
 |---|---|
 | `keyAlreadyExists` | A key is still stored under the alias, for example an invalidated key during re-bind, and `failIfExists` kept it. The app asks before running "Delete the old key and continue". |
 | `notSupported` (with a challenge) | This keystore cannot attest. If the policy allows unattested keys, the app retries without the challenge. Otherwise it explains that the server will reject the device. |
-| `notAvailable` | Retry later, with a fresh challenge. |
+| `notAvailable` | Retry key creation with a fresh challenge. If a key lookup fails, retry the lookup. Pending uploads keep their original challenge until it expires. |
 | `passcodeNotSet`, `notEnrolled` | The app links to the Device check screen. |
 | `keyInvalidated`, `keyNotFound`, or any unexpected error | The app runs `probeKey`. If the key is gone or invalid, the result is **NeedsRebind**, which offers the recovery code, or a new account instead. |
 | `lockedOutPermanent` | The user unlocks with the device PIN through `simplePrompt`, then the sign-in retries. |
 | `lockedOut`, `userCanceled`, `systemCanceled`, `authenticationFailed`, `notInteractive`, `promptError` | Try again. |
 
-Errors always arrive in `result.code`; the plugin never throws them. The client maps every code and every server rejection to one of five outcomes: `Success`, `NeedsRebind`, `Retryable`, `Blocked` or `Rejected`, defined in `client/outcome.dart`.
+Key creation and signing report errors in `result.code`. A temporary key store failure can make `getKeyInfo` throw a `PlatformException`. The account then shows **Unchecked** and offers another check. Pending upgrades retain both keys until the client can determine which one the server accepts. The client maps authentication results to `Success`, `NeedsRebind`, `Retryable`, `Blocked` or `Rejected` in `client/outcome.dart`.
+
+If `deleteAllKeys` returns `false` or throws a `PlatformException`, the app keeps the account records, pending uploads and server data for another attempt. Some keys may already have been deleted. Retry the wipe or reset when the key store is available.
 
 ## Platform differences
 

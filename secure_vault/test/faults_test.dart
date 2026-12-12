@@ -128,6 +128,87 @@ void main() {
     expect((await d.controller.reveal(item) as Revealed).plaintext, '1234#');
   });
 
+  test('sync checks the live alias before contacting the server', () async {
+    final d = await TestDevice.start(DevicePlatform.android);
+    await d.provision(VaultKeyChoice.xWing);
+    final saved = d.services.repository.items;
+    final calls = d.services.transport.log.entries.length;
+    d.fake.xWingSupported = false;
+    expect((await d.controller.syncServerItems()).ok, isFalse);
+    expect(d.controller.keyState, VaultKeyState.unavailable);
+    d.fake.xWingSupported = true;
+    d.fake.simulateBiometricEnrollmentChange();
+    expect((await d.controller.syncServerItems()).ok, isFalse);
+    expect(d.controller.keyState, VaultKeyState.invalidated);
+    expect(d.services.transport.log.entries, hasLength(calls));
+    expect(d.services.repository.items, saved);
+  });
+
+  test('sync keeps the old ciphertext if the key becomes invalid in flight',
+      () async {
+    final d = await TestDevice.start(DevicePlatform.ios);
+    await d.provision(VaultKeyChoice.xWing);
+    final saved = d.services.repository.items;
+    d.services.transport.register(ProvisioningServer.syncRoute,
+        (request) async {
+      d.fake.simulateBiometricEnrollmentChange();
+      return {'ok': true, 'generation': request['generation'], 'items': []};
+    });
+
+    expect((await d.controller.syncServerItems()).ok, isFalse);
+    expect(d.controller.keyState, VaultKeyState.invalidated);
+    expect(d.services.repository.items, saved);
+  });
+
+  test('a pending sync cannot overwrite items after re-registration', () async {
+    final d = await TestDevice.start(DevicePlatform.android);
+    await d.provision(VaultKeyChoice.xWing);
+    final saved = d.services.repository.items;
+    final original = d.controller.record!;
+    d.services.transport.register(ProvisioningServer.syncRoute,
+        (request) async {
+      // Even a registration using the same key supersedes the outstanding one.
+      await d.services.repository.saveKeyRecord(VaultKeyRecord.fromJson({
+        ...original.toJson(),
+        'generation': original.generation + 1,
+      }));
+      return {'ok': true, 'generation': original.generation, 'items': []};
+    });
+
+    expect((await d.controller.syncServerItems()).ok, isFalse);
+    expect(d.controller.keyState, VaultKeyState.healthy);
+    expect(d.controller.record!.generation, original.generation + 1);
+    expect(d.services.repository.items, saved);
+  });
+
+  test('stale generations and mismatched recipients leave the cache intact',
+      () async {
+    final d = await TestDevice.start(DevicePlatform.android);
+    await d.provision(VaultKeyChoice.ec);
+    final saved = d.services.repository.items;
+    final generation = d.controller.record!.generation;
+    final transport = d.services.transport;
+    transport.tamper(
+        ProvisioningServer.syncRoute, 'generation', (_) => generation - 1);
+    expect((await d.controller.syncServerItems()).ok, isFalse);
+    expect(transport.log.entries.last.response!['error'], 'stale_generation');
+    for (final response in [
+      {'ok': true, 'generation': generation - 1, 'items': []},
+      {'ok': true, 'generation': generation},
+      {
+        'ok': true,
+        'generation': generation,
+        'items': [
+          {...saved.first.toJson(), 'recipientKey': 'another key'},
+        ]
+      },
+    ]) {
+      transport.register(ProvisioningServer.syncRoute, (_) async => response);
+      expect((await d.controller.syncServerItems()).ok, isFalse);
+      expect(d.services.repository.items, saved);
+    }
+  });
+
   test('reset demo deletes every key and both sides\' data', () async {
     final d = await TestDevice.start(DevicePlatform.ios);
     await d.provision(VaultKeyChoice.ec);

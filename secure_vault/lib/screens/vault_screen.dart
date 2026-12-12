@@ -176,16 +176,26 @@ class _ShreddedBanner extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    if (controller.keyState == VaultKeyState.legacyRsa) {
+      return const CapabilityBanner(
+        kind: StatusKind.warning,
+        title: 'Legacy RSA key',
+        message: 'Reveal an existing item to restore the public key. '
+            'The vault can then check it before sealing new notes.',
+      );
+    }
+    if (controller.keyState == VaultKeyState.unavailable) {
+      return KeyUnavailableBanner(
+        onRetry: controller.busy == null ? controller.retryKeyCheck : null,
+      );
+    }
     final (title, message) = switch (controller.keyState) {
       VaultKeyState.invalidated => (
-          'Vault key invalidated: everything sealed to it is shredded',
-          'A fingerprint or face was added or removed, so the platform '
-              'permanently disabled the vault key '
-              '(setInvalidatedByBiometricEnrollment: true). Nobody can '
-              'decrypt what was sealed to it: not you, and not someone who '
-              'just enrolled their own biometrics. That is deliberate. '
-              'Re-provision to get a new key; the server re-seals its '
-              'secrets, but notes that existed only here are gone.'
+          'Vault key invalidated',
+          'The platform reports an invalid key. A damaged key pair or a '
+              'biometric enrollment change can cause this. Re-provisioning replaces '
+              'the key and restores server secrets. It permanently loses '
+              'notes that existed only here.'
         ),
       VaultKeyState.missing => (
           'Vault key missing',
@@ -199,7 +209,10 @@ class _ShreddedBanner extends StatelessWidget {
           'The key under "vault" is not the one registered with the server. '
               'Re-provision to register a fresh key.'
         ),
-      VaultKeyState.healthy => ('', ''),
+      VaultKeyState.healthy ||
+      VaultKeyState.unavailable ||
+      VaultKeyState.legacyRsa =>
+        ('', ''),
     };
     return CapabilityBanner(
       kind: StatusKind.danger,
@@ -300,9 +313,8 @@ class _GatesCard extends StatelessWidget {
             ],
           ),
           const SizedBox(height: 4),
-          const Caption('decrypt() runs with the private key inside secure '
-              'hardware, after the biometric check. Without it the '
-              'ciphertext stays ciphertext, whatever the app shows.'),
+          const Caption('Revealing an item requires an authenticated '
+              'decryption. Showing the titles alone leaves the secrets sealed.'),
         ],
       ),
     );
@@ -363,6 +375,7 @@ class _ItemTile extends StatelessWidget {
       contentPadding: EdgeInsets.zero,
       leading: Icon(switch (access) {
         ItemAccess.readable => Icons.lock_outline,
+        ItemAccess.unavailable => Icons.lock_clock_outlined,
         ItemAccess.awaitingReseal => Icons.lock_clock_outlined,
         ItemAccess.lost => Icons.no_encryption_outlined,
       }),

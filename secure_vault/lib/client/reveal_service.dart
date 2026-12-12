@@ -52,7 +52,8 @@ final class RevealFailed extends RevealOutcome {
   bool get keyUnusable =>
       code == BiometricError.keyInvalidated ||
       code == BiometricError.keyNotFound ||
-      (health != null && !health!.isHealthy);
+      health?.status == KeyHealthStatus.missing ||
+      health?.status == KeyHealthStatus.invalidated;
 
   /// The key is fine, so the ciphertext itself could not be decrypted.
   bool get ciphertextRejected => health?.isHealthy == true;
@@ -117,14 +118,9 @@ class RevealService {
       promptSubtitle: promptTitle ?? 'Secure Vault',
       promptDescription: switch (item.format) {
         SealFormat.envelope =>
-          "Unwraps this item's data key with your vault key. The key "
-              'never leaves secure hardware.',
-        SealFormat.direct =>
-          'Decrypts this item with your vault key. The key never leaves '
-              'secure hardware.',
-        SealFormat.hpke =>
-          'Opens this item with your post-quantum vault key, which secure '
-              'hardware releases only for this.',
+          "Unwraps this item's data key with your vault key.",
+        SealFormat.direct => 'Decrypts this item with your vault key.',
+        SealFormat.hpke => 'Opens this item with your post-quantum vault key.',
       },
       cancelButtonText: 'Keep hidden',
       allowDeviceCredentials: allowDeviceCredentials,

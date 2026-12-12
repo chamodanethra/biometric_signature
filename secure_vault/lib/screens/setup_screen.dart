@@ -114,15 +114,26 @@ class _SetupScreenState extends State<SetupScreen> {
       builder: (context, _) {
         final supported = controller.capabilities.supportsDecrypt;
         final busy = controller.busy;
+        final unavailable = controller.keyState == VaultKeyState.unavailable;
         return DevConsoleScaffold(
           title: const Text('Secure Vault'),
           consoleTabs: serverConsoleTabs(controller),
           body: PageBody(children: [
             const _Intro(),
             if (!supported) _unsupportedBanner(controller.platform),
+            if (supported && unavailable)
+              KeyUnavailableBanner(
+                onRetry: busy == null
+                    ? () {
+                        setState(() => _outcome = null);
+                        unawaited(controller.retryKeyCheck());
+                      }
+                    : null,
+              ),
             _PreflightCard(future: _preflight, onRecheck: _recheck),
             if (supported) _keyChoiceCard(controller.platform),
             if (supported &&
+                !unavailable &&
                 controller.existingKeyOnDevice &&
                 _outcome == null &&
                 busy == null)
@@ -134,12 +145,12 @@ class _SetupScreenState extends State<SetupScreen> {
                     'existing key or replace it.',
                 action: _existingKeyActions(),
               ),
-            if (_outcome != null) _outcomeView(_outcome!),
+            if (_outcome != null && !unavailable) _outcomeView(_outcome!),
             if (supported)
               Align(
                 alignment: Alignment.centerLeft,
                 child: FilledButton.icon(
-                  onPressed: busy == null ? _create : null,
+                  onPressed: busy == null && !unavailable ? _create : null,
                   icon: const Icon(Icons.enhanced_encryption_outlined),
                   label: const Text('Create vault key'),
                 ),
@@ -213,18 +224,17 @@ class _SetupScreenState extends State<SetupScreen> {
               contentPadding: EdgeInsets.zero,
               title: const Text('Accept the device PIN / passcode too'),
               subtitle: Text(platform.isApple
-                  ? 'useDeviceCredentials. On iOS and macOS such a key is '
-                      'not invalidated by new biometrics (the passcode can '
-                      'always unlock it), so leave this off to see '
-                      'crypto-shredding.'
-                  : 'useDeviceCredentials, and allowDeviceCredentials on '
-                      'each reveal. Off: biometrics only.'),
+                  ? 'Allow the device passcode as well as biometrics.'
+                  : 'Android 11 and later can also accept a PIN, pattern '
+                      'or password. Older versions use biometrics only.'),
               value: _useDeviceCredentials,
               onChanged: (v) => setState(() => _useDeviceCredentials = v),
             ),
-            const Caption('setInvalidatedByBiometricEnrollment: true — '
-                'enrolling a new fingerprint or face permanently disables '
-                'the key, and with it everything sealed to it.'),
+            Caption(_useDeviceCredentials
+                ? 'Keys that accept device credentials survive biometric '
+                    'enrollment changes. Check the effective policy in Key status.'
+                : 'Biometrics only. The vault requests permanent key '
+                    'invalidation when biometric enrollment changes.'),
           ],
         ),
       );
@@ -273,9 +283,9 @@ class _SetupScreenState extends State<SetupScreen> {
           message: 'The vault key exists on this device, but its signing key '
               'did not sign the statement that binds the X-Wing key to it '
               '(${guidanceFor(code).title}, ${code.name}'
-              '${message == null ? '' : ': $message'}). Nothing was sent to '
-              'the server. Confirming again reads the keys back with '
-              'getKeyInfo and shows the prompt once more.',
+              '${message == null ? '' : ': $message'}). The key was not '
+              'registered. Confirming again reads the keys back, gets a '
+              'fresh challenge and shows the prompt once more.',
           action: FilledButton.tonal(
             onPressed: _registerExisting,
             child: const Text('Confirm the key'),
@@ -289,16 +299,12 @@ class _SetupScreenState extends State<SetupScreen> {
               : 'Registration did not reach the server',
           message: rejected
               ? message
-              : '$message. The key was created on this device, but the '
-                  'server never received it. Retrying reads the public key '
-                  'back with getKeyInfo and sends it again; no new key, and '
-                  'no prompt unless an X-Wing key has to be confirmed again.',
-          action: rejected
-              ? null
-              : FilledButton.tonal(
-                  onPressed: _registerExisting,
-                  child: const Text('Retry registration'),
-                ),
+              : '$message. Retry with the existing key. X-Wing registration '
+                  'requires a fresh challenge and confirmation prompt.',
+          action: FilledButton.tonal(
+            onPressed: _registerExisting,
+            child: const Text('Retry registration'),
+          ),
         );
     }
   }
@@ -313,14 +319,14 @@ class _Intro extends StatelessWidget {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        Text('Secrets only your biometrics can open',
+        Text('Authenticate to reveal a secret',
             style: theme.textTheme.headlineSmall),
         const SizedBox(height: 8),
         const Text(
-          'A provisioning server seals secrets to a key that lives in secure '
-          'hardware on this device. The device stores only ciphertext. A '
-          'secret becomes readable only inside decrypt(), after a successful '
-          'biometric check, and only for as long as you look at it.',
+          'The demo server seals secrets to your public key. The vault '
+          'stores the ciphertext and prompts for authentication to open it. '
+          'The simulated server also stores its own plaintext on this device. '
+          'Use sample data only.',
         ),
       ],
     );
@@ -379,7 +385,7 @@ class _PreflightCard extends StatelessWidget {
                 detail: windows
                     ? 'On Windows, isDeviceLockSet() reports Windows Hello '
                         'availability.'
-                    : 'Hardware-backed keys require a PIN, pattern, password '
+                    : 'This vault requires a PIN, pattern, password '
                         'or passcode.',
               ),
               if (blocker != null) ...[
@@ -400,13 +406,13 @@ class _HowItWorks extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     const steps = [
-      'createKeys(keyAlias: "vault", decryptionAlgorithms: [DecryptionAlgorithm.classical], '
-          'setInvalidatedByBiometricEnrollment: true, failIfExists: true).',
+      'createKeys creates the selected vault key with failIfExists enabled.',
+      'For X-Wing, the signing key signs both public key fingerprints '
+          'and a fresh server challenge for this registration.',
       'The public key goes to the provisioning server, which resolves the '
           'encryption scheme from the platform and the key (EncryptionTarget).',
-      'The server seals its secrets; the device stores the ciphertext.',
-      'Reveal = decrypt() behind a biometric prompt. The private key never '
-          'leaves secure hardware.',
+      'The server seals its secrets. The vault stores the ciphertext.',
+      'Reveal uses decrypt() or decryptBytes() after authentication.',
     ];
     return SectionCard(
       title: 'What happens',

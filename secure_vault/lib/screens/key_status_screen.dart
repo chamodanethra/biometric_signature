@@ -2,9 +2,11 @@ import 'package:biometric_signature/biometric_signature.dart';
 import 'package:examples_shared/crypto.dart';
 import 'package:examples_shared/ui.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart' show PlatformException;
 
 import '../app.dart';
 import '../client/vault_controller.dart';
+import '../client/vault_key_manager.dart';
 import '../models/sealed_item.dart';
 import '../models/vault_key_record.dart';
 import '../widgets/common.dart';
@@ -28,7 +30,7 @@ class KeyStatusScreen extends StatefulWidget {
 }
 
 class _KeyStatusScreenState extends State<KeyStatusScreen> {
-  Future<_KeyStatus>? _status;
+  Future<_KeyStatus?>? _status;
 
   @override
   void didChangeDependencies() {
@@ -36,9 +38,10 @@ class _KeyStatusScreenState extends State<KeyStatusScreen> {
     _status ??= _load();
   }
 
-  Future<_KeyStatus> _load() async {
+  Future<_KeyStatus?> _load() async {
     final controller = AppScope.read(context);
     final health = await controller.refreshKeyHealth();
+    if (controller.keyState == VaultKeyState.unavailable) return null;
     final existsAndValid = await controller.keys.existsAndValid();
     final xWingSupported = await controller.keys.isXWingSupported();
     return _KeyStatus(health, existsAndValid, xWingSupported);
@@ -117,28 +120,44 @@ class _KeyStatusScreenState extends State<KeyStatusScreen> {
       ),
       body: ListenableBuilder(
         listenable: controller,
-        builder: (context, _) => FutureBuilder<_KeyStatus>(
+        builder: (context, _) => FutureBuilder<_KeyStatus?>(
           future: _status,
           builder: (context, snapshot) {
+            if (snapshot.connectionState != ConnectionState.done) {
+              return const Center(child: CircularProgressIndicator());
+            }
+            if (snapshot.hasError && snapshot.error is! PlatformException) {
+              return Center(child: Text('${snapshot.error}'));
+            }
             final status = snapshot.data;
-            if (status == null) {
-              return Center(
-                child: snapshot.hasError
-                    ? Text('${snapshot.error}')
-                    : const CircularProgressIndicator(),
-              );
+            if (status == null ||
+                controller.keyState == VaultKeyState.unavailable) {
+              return PageBody(children: [
+                KeyUnavailableBanner(onRetry: _refresh),
+                _registrationCard(controller),
+              ]);
             }
             return PageBody(children: [
               _healthCard(controller, status),
               _infoCard(status.health.info),
               _registrationCard(controller),
-              _platformCard(controller),
+              if (controller.record != null)
+                SectionCard(
+                  title: 'On ${controller.platform.label}',
+                  child: Text(VaultKeyManager.expectedSchemeSummary(
+                      controller.platform, controller.record!.choice)),
+                ),
               Wrap(
                 spacing: 8,
                 runSpacing: 8,
                 children: [
                   FilledButton.icon(
-                    onPressed: controller.busy == null ? _reprovision : null,
+                    onPressed: controller.busy == null &&
+                            (status.xWingSupported ||
+                                controller.record?.choice !=
+                                    VaultKeyChoice.xWing)
+                        ? _reprovision
+                        : null,
                     icon: const Icon(Icons.autorenew),
                     label: Text(controller.busy ?? 'Re-provision vault key'),
                   ),
@@ -171,13 +190,14 @@ class _KeyStatusScreenState extends State<KeyStatusScreen> {
 
   Widget _healthCard(VaultController controller, _KeyStatus status) {
     final health = status.health;
-    final kind = switch (health.status) {
-      KeyHealthStatus.healthy => StatusKind.success,
-      KeyHealthStatus.invalidated ||
-      KeyHealthStatus.missing =>
-        StatusKind.danger,
+    final kind = switch (controller.keyState) {
+      VaultKeyState.healthy => StatusKind.success,
+      VaultKeyState.replaced ||
+      VaultKeyState.unavailable ||
+      VaultKeyState.legacyRsa =>
+        StatusKind.warning,
+      VaultKeyState.invalidated || VaultKeyState.missing => StatusKind.danger,
     };
-    final replaced = controller.keyState == VaultKeyState.replaced;
     return SectionCard(
       title: 'Health',
       trailing: keyStateChip(controller.keyState),
@@ -186,7 +206,15 @@ class _KeyStatusScreenState extends State<KeyStatusScreen> {
         children: [
           CheckRow(
             kind: kind,
-            title: health.summary,
+            title: switch (controller.keyState) {
+              VaultKeyState.unavailable => 'Cannot verify the complete key',
+              VaultKeyState.legacyRsa =>
+                'Reveal an item to recover the public key',
+              VaultKeyState.replaced => 'The registered key has changed',
+              VaultKeyState.invalidated =>
+                'The platform reports an invalid key',
+              _ => health.summary,
+            },
             detail: 'probeKey → getKeyInfo(keyAlias: "vault", '
                 'checkValidity: true)',
           ),
@@ -196,21 +224,19 @@ class _KeyStatusScreenState extends State<KeyStatusScreen> {
             title: 'biometricKeyExists(checkValidity: true) → '
                 '${status.existsAndValid}',
           ),
-          if (health.status == KeyHealthStatus.healthy)
-            CheckRow(
-              kind: replaced ? StatusKind.warning : StatusKind.success,
-              title: replaced
-                  ? 'Not the key registered with the server'
-                  : 'Matches the key registered with the server',
+          if (controller.keyState == VaultKeyState.healthy)
+            const CheckRow(
+              kind: StatusKind.success,
+              title: 'Matches the key registered with the server',
             ),
-          if (health.status == KeyHealthStatus.invalidated) ...[
+          if (controller.keyState == VaultKeyState.invalidated) ...[
             const SizedBox(height: 8),
             const CapabilityBanner(
               kind: StatusKind.danger,
-              title: 'Invalidated keys never come back',
-              message: 'Adding or removing a fingerprint or face disabled '
-                  'this key (setInvalidatedByBiometricEnrollment: true). '
-                  'decrypt() now returns keyInvalidated. Re-provision below.',
+              title: 'Check the key before replacing it',
+              message: 'A damaged pair or a biometric enrollment change '
+                  'can invalidate a key. Replacing it permanently loses '
+                  'access to device-only items.',
             ),
           ],
         ],
@@ -252,6 +278,26 @@ class _KeyStatusScreenState extends State<KeyStatusScreen> {
               value: show(info.isHybridMode),
               copyable: false),
           KeyValueRow(
+              label: 'Signing key security level',
+              value: info.securityLevel?.name ?? 'Unknown',
+              copyable: false),
+          KeyValueRow(
+              label: 'Device PIN / passcode',
+              value: switch (info.allowsDeviceCredentials) {
+                true => 'Accepted',
+                false => 'Biometrics only',
+                null => 'Unknown',
+              },
+              copyable: false),
+          KeyValueRow(
+              label: 'Enrollment change invalidates key',
+              value: switch (info.invalidatedByBiometricEnrollment) {
+                true => 'Yes',
+                false => 'No',
+                null => 'Unknown',
+              },
+              copyable: false),
+          KeyValueRow(
             label: 'publicKey fingerprint',
             value: fingerprintOf(info.publicKey),
             monospace: true,
@@ -267,16 +313,12 @@ class _KeyStatusScreenState extends State<KeyStatusScreen> {
           ],
           if (info.isHybridMode == true)
             Caption(info.decryptionAlgorithm == DecryptionAlgorithm.xWing
-                ? 'A second key: the hardware key signs; the X-Wing key '
-                    '(a software key whose seed secure hardware releases '
-                    'only after authentication) decrypts, and nothing else '
-                    'does. Only the signing key could be covered by key '
-                    'attestation, which is why it signs for the X-Wing key '
-                    'at registration.'
-                : 'Hybrid mode: the hardware EC key signs; the separate '
-                    'software EC key (wrapped by a biometric-bound keystore '
-                    'AES key) decrypts. Only the signing key could be '
-                    'covered by key attestation.'),
+                ? 'The signing key confirms the software X-Wing key during '
+                    'registration. Its security level and any attestation '
+                    'apply only to signing. X-Wing uses the seed in app memory.'
+                : 'The separate software EC decryption key is wrapped by '
+                    'an Android Keystore AES key. The reported security '
+                    'level applies only to the signing key.'),
         ],
       ),
     );
@@ -306,37 +348,7 @@ class _KeyStatusScreenState extends State<KeyStatusScreen> {
             monospace: true,
             copyable: false,
           ),
-          KeyValueRow(
-            label: 'Device PIN / passcode',
-            value: record.useDeviceCredentials
-                ? 'Accepted (useDeviceCredentials)'
-                : 'Biometrics only',
-            copyable: false,
-          ),
           KeyValueRow(label: 'Device id', value: record.deviceId),
-        ],
-      ),
-    );
-  }
-
-  Widget _platformCard(VaultController controller) {
-    final caps = controller.capabilities;
-    return SectionCard(
-      title: 'On ${controller.platform.label}',
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          for (final note in caps.notes)
-            Padding(
-              padding: const EdgeInsets.symmetric(vertical: 2),
-              child: Text('• $note'),
-            ),
-          if (caps.supportsEnrollmentInvalidation)
-            const Padding(
-              padding: EdgeInsets.only(top: 4),
-              child: Caption('To see crypto-shredding: add a fingerprint or '
-                  'face in system settings, come back and reveal an item.'),
-            ),
         ],
       ),
     );

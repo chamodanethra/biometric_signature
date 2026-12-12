@@ -5,6 +5,7 @@ library;
 import 'package:biometric_signature/biometric_signature.dart';
 import 'package:examples_shared/server.dart';
 import 'package:examples_shared/ui.dart';
+import 'package:flutter/services.dart' show PlatformException;
 import 'package:flutter/widgets.dart';
 
 import 'client/approval_service.dart';
@@ -124,8 +125,13 @@ class AppServices {
 
   /// Deletes every key (`deleteAllKeys`), clears both stores and reseeds
   /// the bank.
-  Future<void> resetDemo() async {
-    await api.deleteAllKeys();
+  /// Returns false and keeps both stores if deletion is incomplete.
+  Future<bool> resetDemo() async {
+    try {
+      if (!await api.deleteAllKeys()) return false;
+    } on PlatformException {
+      return false;
+    }
     transport
       ..clearFaults()
       ..log.clear();
@@ -137,6 +143,7 @@ class AppServices {
         reason: 'Demo reset: every key was deleted with deleteAllKeys() and '
             'the bank forgot this device.');
     navigatorKey.currentState?.popUntil((route) => route.isFirst);
+    return true;
   }
 
   /// Revokes this device at the bank, then deletes both keys.

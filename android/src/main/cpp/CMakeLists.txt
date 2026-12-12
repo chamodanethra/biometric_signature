@@ -1,9 +1,8 @@
 # Builds the plugin's X-Wing core (DecryptionAlgorithm.xWing) for Android, as
 # libbiometric_signature_xwing.so. XWingNative.kt loads it on first use.
 #
-# An app that doesn't want native code built sets
-# `biometricSignature.xwing=false` in its gradle.properties (see
-# ../../../build.gradle); X-Wing keys are then reported as unsupported.
+# An app that wants portable X-Wing sets
+# `biometricSignature.xwing=true` in its gradle.properties (see ../../../build.gradle).
 
 cmake_minimum_required(VERSION 3.10)
 project(biometric_signature_xwing LANGUAGES C)

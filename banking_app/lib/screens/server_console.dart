@@ -349,7 +349,10 @@ class _FaultsTabState extends State<_FaultsTab> {
         ],
       ),
     );
-    if (ok ?? false) await _s.resetDemo();
+    if (ok == true && !await _s.resetDemo() && mounted) {
+      _note('Some keys could not be deleted. Device and bank records were '
+          'kept. Try again.');
+    }
   }
 
   @override

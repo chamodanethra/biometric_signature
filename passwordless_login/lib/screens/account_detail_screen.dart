@@ -44,15 +44,17 @@ class _AccountDetailScreenState extends State<AccountDetailScreen> {
     final account = services.accounts.byAlias(widget.alias);
     if (account == null) return;
     setState(() => _loading = true);
-    final status = await reconcileAccount(
-        api: services.api, transport: services.transport, account: account);
-    services.accounts.setStatus(account.alias, status);
-    final record = await services.client.fetchDeviceRecord(account);
-    if (!mounted) return;
-    setState(() {
-      _loading = false;
-      _record = record is Success<DeviceKeyRecord> ? record.value : null;
-    });
+    try {
+      final status = await reconcileAccount(
+          api: services.api, transport: services.transport, account: account);
+      services.accounts.setStatus(account.alias, status);
+      final record = await services.client.fetchDeviceRecord(account);
+      if (mounted) {
+        _record = record is Success<DeviceKeyRecord> ? record.value : null;
+      }
+    } finally {
+      if (mounted) setState(() => _loading = false);
+    }
   }
 
   void _open(Widget screen) => Navigator.of(context)
@@ -139,18 +141,19 @@ class _AccountDetailScreenState extends State<AccountDetailScreen> {
                   const SizedBox(height: 8),
                   KeyValueRow(
                       label: 'keyAlias', value: account.alias, monospace: true),
-                  KeyValueRow(
-                    label: 'exists / isValid',
-                    value: info == null
-                        ? ''
-                        : '${info.exists} / ${info.isValid ?? 'not reported'}',
-                    copyable: false,
-                  ),
-                  KeyValueRow(
-                    label: 'Algorithm',
-                    value: info?.keyType?.label ?? '',
-                    copyable: false,
-                  ),
+                  if (info != null && info.exists != null)
+                    KeyValueRow(
+                      label: 'exists / isValid',
+                      value:
+                          '${info.exists} / ${info.isValid ?? 'not reported'}',
+                      copyable: false,
+                    ),
+                  if (info?.keyType case final type?)
+                    KeyValueRow(
+                      label: 'Algorithm',
+                      value: type.label,
+                      copyable: false,
+                    ),
                   KeyValueRow(
                     label: 'Registered key SHA-256',
                     value: formatFingerprint(account.publicKeyFingerprint,
