@@ -185,6 +185,10 @@ class ApprovalService {
     // Defence in depth: an unexpected error may hide an unusable key.
     if (alias == KeyAliases.approval) {
       final health = await probeKey(api, alias: alias);
+      if (health.status == KeyHealthStatus.unavailable) {
+        return ApprovalFailed(health.summary,
+            code: BiometricError.notAvailable);
+      }
       if (!health.isHealthy) {
         return ApprovalNeedsReverification(code, health.summary);
       }

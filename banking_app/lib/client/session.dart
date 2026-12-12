@@ -145,6 +145,11 @@ class BankSession extends ChangeNotifier {
   /// `txn_approval` health from the last probe.
   KeyHealth? approvalKeyHealth;
 
+  /// A transient read failure leaves the enrollment and lock state intact.
+  bool get keyStoreUnavailable =>
+      deviceKeyHealth?.status == KeyHealthStatus.unavailable ||
+      approvalKeyHealth?.status == KeyHealthStatus.unavailable;
+
   /// The last key registration (onboarding or rotation), shown once.
   KeyRegistrationResult? lastRegistration;
 
@@ -163,7 +168,9 @@ class BankSession extends ChangeNotifier {
         _enrollment = ClientEnrollment.fromJson(json);
         client.deviceId = _enrollment!.deviceId;
         await _reconcileKeys();
-        if (isEnrolled && !silentKeysPrompt) await refresh();
+        if (isEnrolled && !silentKeysPrompt && !keyStoreUnavailable) {
+          await refresh();
+        }
       }
     } catch (e) {
       startupError = e;
@@ -177,6 +184,7 @@ class BankSession extends ChangeNotifier {
     if (enrollment == null) return;
     final device = await probeKey(api, alias: KeyAliases.deviceBinding);
     deviceKeyHealth = device;
+    if (device.status == KeyHealthStatus.unavailable) return;
     if (device.status != KeyHealthStatus.healthy) {
       await _loseBinding('The device-binding key is missing on this device '
           '(${device.summary.toLowerCase()}), so the app can no longer '
@@ -192,6 +200,8 @@ class BankSession extends ChangeNotifier {
     final approval = await probeKey(api, alias: KeyAliases.approval);
     approvalKeyHealth = approval;
     switch (approval.status) {
+      case KeyHealthStatus.unavailable:
+        return;
       case KeyHealthStatus.missing:
         _approvalsLockedReason = 'Your approval key is missing on this device.';
       case KeyHealthStatus.invalidated:
@@ -229,6 +239,10 @@ class BankSession extends ChangeNotifier {
     _refreshing = true;
     notifyListeners();
     try {
+      if (keyStoreUnavailable) {
+        await _reconcileKeys();
+        if (!isEnrolled || keyStoreUnavailable) return;
+      }
       final snapshot = await client.fetchAccounts();
       _snapshot = snapshot;
       refreshError = null;
@@ -287,7 +301,7 @@ class BankSession extends ChangeNotifier {
     lastRegistration = result;
     await _reconcileKeys();
     notifyListeners();
-    if (!silentKeysPrompt) await refresh();
+    if (!silentKeysPrompt && !keyStoreUnavailable) await refresh();
   }
 
   /// Stores a rotated approval key.

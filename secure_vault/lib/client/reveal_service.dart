@@ -52,7 +52,8 @@ final class RevealFailed extends RevealOutcome {
   bool get keyUnusable =>
       code == BiometricError.keyInvalidated ||
       code == BiometricError.keyNotFound ||
-      (health != null && !health!.isHealthy);
+      health?.status == KeyHealthStatus.missing ||
+      health?.status == KeyHealthStatus.invalidated;
 
   /// The key is fine, so the ciphertext itself could not be decrypted.
   bool get ciphertextRejected => health?.isHealthy == true;

@@ -60,6 +60,29 @@ StatusChip keyStateChip(VaultKeyState state) => switch (state) {
         const StatusChip(label: 'Legacy RSA', kind: StatusKind.warning),
     };
 
+/// A failed key check should offer another read before any destructive action.
+class KeyUnavailableBanner extends StatelessWidget {
+  /// Creates a warning with a retry action.
+  const KeyUnavailableBanner({super.key, required this.onRetry});
+
+  /// Retries the key check. Null while a check is in progress.
+  final VoidCallback? onRetry;
+
+  @override
+  Widget build(BuildContext context) => CapabilityBanner(
+        kind: StatusKind.warning,
+        title: 'Key information unavailable',
+        message: 'Unlock the device and try again. If the problem persists, '
+            'check that this build supports your key. Keep the existing key '
+            'and any sealed items while you investigate.',
+        action: OutlinedButton.icon(
+          icon: const Icon(Icons.refresh),
+          label: const Text('Retry key check'),
+          onPressed: onRetry,
+        ),
+      );
+}
+
 /// A chip for an item that cannot be opened now, or `null`.
 StatusChip? itemAccessChip(ItemAccess access) => switch (access) {
       ItemAccess.readable => null,

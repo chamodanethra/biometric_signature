@@ -94,15 +94,20 @@ class AppServices {
   /// What the platform can do.
   PlatformCapabilities get capabilities => PlatformCapabilities.of(platform);
 
+  /// Shown on incomplete deletion, including after a partial wipe.
+  static const deletionFailed =
+      'Some keys could not be deleted. Account records were kept. Try again.';
+
   /// Deletes every key (`deleteAllKeys`) and clears both the server's and
   /// the client's stores, the wire log and pending faults.
-  Future<void> resetDemo() async {
-    await api.deleteAllKeys();
+  /// Returns false if the device could not finish deleting keys.
+  Future<bool> resetDemo() async {
+    if (!await client.wipeDevice()) return false;
     await server.reset();
-    await accounts.clearAll();
     transport
       ..clearFaults()
       ..log.clear();
+    return true;
   }
 }
 

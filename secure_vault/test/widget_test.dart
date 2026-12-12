@@ -1,3 +1,4 @@
+import 'package:biometric_signature/biometric_signature.dart';
 import 'package:biometric_signature/biometric_signature_platform_interface.dart'
     show BiometricSignaturePlatform;
 import 'package:examples_shared/crypto.dart';
@@ -7,6 +8,7 @@ import 'package:flutter/services.dart' show PlatformException;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:secure_vault_example/app.dart';
 import 'package:secure_vault_example/client/vault_controller.dart';
+import 'package:secure_vault_example/models/vault_key_record.dart';
 
 import 'support/test_device.dart';
 
@@ -32,6 +34,97 @@ void main() {
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.reset);
   }
+
+  testWidgets('a first-launch key error can be retried from setup',
+      (tester) async {
+    tallView(tester);
+    final d = TestDevice(DevicePlatform.android)..use();
+    d.fake.alter = (_) => throw PlatformException(code: 'notAvailable');
+    await tester.pumpWidget(SecureVaultApp(services: d.services));
+    await tester.pumpAndSettle();
+    final controller = AppScope.read(tester.element(find.byType(MaterialApp)));
+    expect(controller.phase, VaultPhase.setup);
+    expect(controller.existingKeyOnDevice, isFalse);
+    expect(controller.keyState, VaultKeyState.unavailable);
+    expect(find.text('Key information unavailable'), findsOneWidget);
+    expect(find.text('Replace it'), findsNothing);
+    final deviceId = controller.repo.deviceId;
+    await tester.tap(find.text('Retry key check'));
+    await tester.pumpAndSettle();
+    expect(controller.busy, isNull);
+    expect(controller.existingKeyOnDevice, isFalse);
+    expect(find.text('Retry key check'), findsOneWidget);
+
+    d.fake.alter = null;
+    await tester.tap(find.text('Retry key check'));
+    await tester.pumpAndSettle();
+    expect(controller.repo.deviceId, deviceId);
+    expect(controller.keyState, VaultKeyState.missing);
+    expect(d.callCount('createKeys'), 0);
+    expect(d.callCount('deleteKeys'), 0);
+    expect(find.text('Retry key check'), findsNothing);
+    await tester.tap(find.text('Create vault key'));
+    await tester.pumpAndSettle();
+    expect(controller.phase, VaultPhase.ready);
+  });
+
+  testWidgets('a failed reveal probe clears the spinner and allows a retry',
+      (tester) async {
+    tallView(tester);
+    final d = await TestDevice.start(DevicePlatform.android);
+    await d.provision(VaultKeyChoice.xWing);
+    await tester.pumpWidget(SecureVaultApp(services: d.services));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Office Wi-Fi password'));
+    await tester.pumpAndSettle();
+
+    d.fake.enqueueResult(FakeOperation.decrypt, BiometricError.unknown);
+    d.fake.alter = (_) => throw PlatformException(code: 'notAvailable');
+    final reveal = find.byKey(const ValueKey('reveal-button'));
+    await tester.tap(reveal);
+    await tester.pumpAndSettle();
+    expect(find.text('Waiting for authentication…'), findsNothing);
+    expect(find.text('Key information unavailable'), findsOneWidget);
+    expect(find.text('Sync a fresh copy'), findsNothing);
+    expect(find.text('Unrecoverable'), findsNothing);
+    expect(d.callCount('decryptBytes'), 1);
+    d.fake.alter = null;
+    await tester.tap(find.text('Retry key check'));
+    await tester.pumpAndSettle();
+    expect(find.text('Key information unavailable'), findsNothing);
+    expect(d.callCount('decryptBytes'), 1);
+    await tester.tap(reveal);
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('plaintext')), findsOneWidget);
+    await tester.pump(const Duration(seconds: 31));
+  });
+
+  testWidgets('key status offers retry for an outage and recovery for damage',
+      (tester) async {
+    tallView(tester);
+    final d = await TestDevice.start(DevicePlatform.ios);
+    await d.provision(VaultKeyChoice.xWing);
+    await tester.pumpWidget(SecureVaultApp(services: d.services));
+    await tester.pumpAndSettle();
+    d.fake.alter = (_) => throw PlatformException(code: 'notAvailable');
+    await tester.tap(find.byTooltip('Key status'));
+    await tester.pumpAndSettle();
+    expect(find.text('Retry key check'), findsOneWidget);
+    expect(find.text('Re-provision vault key'), findsNothing);
+    d.fake.alter = (info) {
+      info.isValid = false;
+      info.publicKey = null;
+      info.decryptingPublicKey = null;
+    };
+    await tester.tap(find.text('Retry key check'));
+    await tester.pumpAndSettle();
+    expect(find.text('Re-provision vault key'), findsOneWidget);
+    await tester.pageBack();
+    await tester.pumpAndSettle();
+    expect(find.text('Vault key invalidated'), findsOneWidget);
+    expect(find.text('Re-provision'), findsOneWidget);
+    expect(d.callCount('deleteKeys'), 0);
+  });
 
   testWidgets('setup → vault → reveal → auto-hide', (tester) async {
     tallView(tester);

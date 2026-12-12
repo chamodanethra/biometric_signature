@@ -221,11 +221,17 @@ class VaultController extends ChangeNotifier {
       return;
     }
     _phase = record == null ? VaultPhase.setup : VaultPhase.ready;
+    await refreshKeyHealth();
+  }
+
+  /// Retry just the key check, keeping the current stores and registration.
+  Future<void> retryKeyCheck() async {
+    if (_busy != null) return;
+    _setBusy('Checking the vault key…');
     try {
-      await refreshKeyHealth();
-    } on PlatformException {
-      // The existing vault can show the unavailable state and retry.
-      if (record == null) rethrow;
+      await reconcile();
+    } finally {
+      _setBusy(null);
     }
   }
 
@@ -233,13 +239,27 @@ class VaultController extends ChangeNotifier {
   Future<KeyHealth> refreshKeyHealth() async {
     try {
       final health = await keys.probe();
-      _existingKeyOnDevice = health.status != KeyHealthStatus.missing;
+      // A failed read cannot establish whether the alias is occupied.
+      if (health.status != KeyHealthStatus.unavailable) {
+        _existingKeyOnDevice = health.info.exists == true;
+      }
       final record = repo.keyRecord;
-      if (record != null) _keyState = await _stateFor(health, record);
+      _keyState = record == null
+          ? switch (health.status) {
+              KeyHealthStatus.missing => VaultKeyState.missing,
+              KeyHealthStatus.invalidated => VaultKeyState.invalidated,
+              KeyHealthStatus.healthy => VaultKeyState.healthy,
+              KeyHealthStatus.unavailable => VaultKeyState.unavailable,
+            }
+          : await _stateFor(health, record);
       return health;
     } on PlatformException {
+      // The capability check can also be temporarily unavailable.
       _keyState = VaultKeyState.unavailable;
-      rethrow;
+      return KeyHealth(
+          status: KeyHealthStatus.unavailable,
+          info: KeyInfo(),
+          alias: VaultKeyManager.alias);
     } finally {
       _notify();
     }
@@ -263,12 +283,21 @@ class VaultController extends ChangeNotifier {
 
   Future<VaultKeyState> _stateFor(
       KeyHealth health, VaultKeyRecord record) async {
-    if (record.scheme is HpkeXWingScheme && !await keys.isXWingSupported()) {
-      // A build without X-Wing support cannot establish key loss.
+    if (health.status == KeyHealthStatus.unavailable ||
+        (record.scheme is HpkeXWingScheme && !await keys.isXWingSupported())) {
+      // An inaccessible store or missing provider cannot establish key loss.
       return VaultKeyState.unavailable;
     }
     if (health.status == KeyHealthStatus.missing) return VaultKeyState.missing;
     final info = health.info;
+    // A damaged X-Wing pair withholds its public keys. An explicit negative
+    // validity result still permits recovery when this build supports X-Wing.
+    if (record.scheme is HpkeXWingScheme &&
+        info.exists == true &&
+        info.isValid == false &&
+        info.decryptionAlgorithm == DecryptionAlgorithm.xWing) {
+      return VaultKeyState.invalidated;
+    }
     if (platform.isApple &&
         record.scheme is RsaOaepScheme &&
         info.keyType == KeyType.rsa2048 &&
@@ -340,10 +369,11 @@ class VaultController extends ChangeNotifier {
   }) async {
     _setBusy('Reading the existing key…');
     try {
-      final health = await keys.probe();
+      final health = await refreshKeyHealth();
       switch (health.status) {
+        case KeyHealthStatus.unavailable:
+          return KeyCreationFailed(BiometricError.notAvailable, health.summary);
         case KeyHealthStatus.missing:
-          _existingKeyOnDevice = false;
           return const KeyCreationFailed(BiometricError.keyNotFound,
               'There is no vault key on this device.');
         case KeyHealthStatus.invalidated:
@@ -357,7 +387,7 @@ class VaultController extends ChangeNotifier {
       final material = VaultKeyManager.materialFromInfo(health.info);
       return await _register(
         material,
-        info: health.info,
+        health: health,
         choice: VaultKeyChoice.fromKey(
           keyType: material.keyType,
           decryptionAlgorithm: material.decryptionAlgorithm,
@@ -426,12 +456,16 @@ class VaultController extends ChangeNotifier {
 
   Future<ProvisionOutcome> _register(
     KeyMaterial material, {
-    KeyInfo? info,
+    KeyHealth? health,
     required VaultKeyChoice choice,
     required bool useDeviceCredentials,
   }) async {
     final scheme = keys.resolveScheme(material);
-    final current = info ?? await keys.keyInfo(checkValidity: true);
+    final checked = health ?? await refreshKeyHealth();
+    if (checked.status == KeyHealthStatus.unavailable) {
+      return KeyCreationFailed(BiometricError.notAvailable, checked.summary);
+    }
+    final current = checked.info;
     if (!_complete(current, scheme) ||
         current.isValid != true ||
         current.publicKey != material.publicKey ||
@@ -591,12 +625,7 @@ class VaultController extends ChangeNotifier {
   }) async {
     final record = repo.keyRecord;
     if (_busy != null) throw StateError('Please wait for setup to finish.');
-    try {
-      await refreshKeyHealth();
-    } on PlatformException {
-      throw StateError(
-          'The vault key is unavailable. Check key status and retry.');
-    }
+    await refreshKeyHealth();
     if (record == null ||
         record != repo.keyRecord ||
         _busy != null ||
@@ -629,7 +658,11 @@ class VaultController extends ChangeNotifier {
       allowDeviceCredentials: record?.useDeviceCredentials ?? false,
       promptTitle: titlesVisible ? item.title : null,
     );
-    if ((outcome is Revealed && _keyState == VaultKeyState.legacyRsa) ||
+    if (outcome is RevealFailed &&
+        outcome.health?.status == KeyHealthStatus.unavailable) {
+      _keyState = VaultKeyState.unavailable;
+      _notify();
+    } else if ((outcome is Revealed && _keyState == VaultKeyState.legacyRsa) ||
         (outcome is RevealFailed && outcome.keyUnusable)) {
       await reconcile();
     }

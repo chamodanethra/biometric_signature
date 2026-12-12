@@ -111,7 +111,7 @@ class LocalAccount {
 
 /// Whether an account can sign in from this device.
 enum AccountState {
-  /// Not checked yet.
+  /// Not checked yet, or the key store could not be queried.
   unknown,
 
   /// Key present and valid, and the server accepts it.

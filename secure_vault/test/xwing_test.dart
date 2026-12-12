@@ -223,6 +223,31 @@ void main() {
     });
   });
 
+  test(
+      'a confirmed damaged pair is invalid even with both public keys withheld',
+      () async {
+    final d = await TestDevice.start(DevicePlatform.android);
+    await d.provision(VaultKeyChoice.xWing);
+    final saved = d.controller.repo.items;
+    d.fake.alter = (info) {
+      info.isValid = false;
+      info.publicKey = null;
+      info.decryptingPublicKey = null;
+      info.requiresAuthentication = null;
+      info.keyType = null;
+    };
+    d.fake.xWingSupported = false;
+    await d.controller.reconcile();
+    expect(d.controller.keyState, VaultKeyState.unavailable);
+    d.fake.xWingSupported = true;
+    final health = await d.controller.refreshKeyHealth();
+    expect(health.info.exists, isTrue);
+    expect(health.info.decryptionAlgorithm, DecryptionAlgorithm.xWing);
+    expect(d.controller.keyState, VaultKeyState.invalidated);
+    expect(d.controller.repo.items, saved);
+    expect(d.callCount('deleteKeys'), 0);
+  });
+
   test('a device without X-Wing is told so before anything is created',
       () async {
     final d = TestDevice(DevicePlatform.android);

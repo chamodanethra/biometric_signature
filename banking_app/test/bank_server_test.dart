@@ -414,6 +414,64 @@ void main() {
       expect(h.services.session.isEnrolled, isFalse);
     });
 
+    test('a temporary key read failure keeps the binding and retries',
+        () async {
+      final h = Harness();
+      await h.enroll();
+      final session = h.services.session;
+      final id = session.enrollment!.deviceId;
+      h.fake.storeUnavailable = true;
+      await session.bootstrap();
+      expect(session.startupError, isNull);
+      expect(session.keyStoreUnavailable, isTrue);
+      expect(session.enrollment!.deviceId, id);
+      expect(session.approvalsLocked, isFalse);
+      await session.refresh();
+      expect(session.refreshing, isFalse);
+      expect(session.keyStoreUnavailable, isTrue);
+      h.fake.storeUnavailable = false;
+      await session.refresh();
+      expect(session.keyStoreUnavailable, isFalse);
+      expect(session.enrollment!.deviceId, id);
+      expect(session.refreshError, isNull);
+    });
+
+    test('a failed approval probe does not force reverification', () async {
+      final h = Harness();
+      await h.enroll();
+      final transfer = await h.prepare(125000);
+      h.fake.storeUnavailable = true;
+      h.fake.enqueueResult(FakeOperation.sign, BiometricError.unknown);
+      final outcome = await h.approve(transfer);
+      expect(outcome, isA<ApprovalFailed>());
+      expect((outcome as ApprovalFailed).code, BiometricError.notAvailable);
+      expect(h.services.session.approvalsLocked, isFalse);
+    });
+
+    for (final throws in [false, true]) {
+      test('incomplete reset keeps both stores (throws = $throws)', () async {
+        final h = Harness();
+        await h.enroll();
+        await h.transfer(4500);
+        final id = h.services.session.enrollment!.deviceId;
+        final balance = h.checkingBalance;
+        h.fake.deleteAllFails = !throws;
+        h.fake.storeUnavailable = throws;
+        expect(await h.services.resetDemo(), isFalse);
+        expect(h.fake.calls.last.method, 'deleteAllKeys');
+        expect(h.server.device(id), isNotNull);
+        expect(h.server.transfers, isNotEmpty);
+        expect(h.checkingBalance, balance);
+        expect(h.services.session.isEnrolled, isTrue);
+        expect(await h.services.clientStore.readMap('enrollment'), isNotNull);
+        h.fake.deleteAllFails = false;
+        h.fake.storeUnavailable = false;
+        expect(await h.services.resetDemo(), isTrue);
+        expect(h.server.devices, isEmpty);
+        expect(h.services.session.isEnrolled, isFalse);
+      });
+    }
+
     test('reset demo deletes all keys and forgets everything', () async {
       final h = Harness();
       await h.enroll();

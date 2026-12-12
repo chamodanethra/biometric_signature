@@ -185,19 +185,15 @@ class _ShreddedBanner extends StatelessWidget {
       );
     }
     if (controller.keyState == VaultKeyState.unavailable) {
-      return const CapabilityBanner(
-        kind: StatusKind.warning,
-        title: 'Cannot verify the complete vault key',
-        message: 'Check that this build supports the registered algorithm '
-            'and check key status again. Keep the sealed items and the '
-            'existing key while you investigate.',
+      return KeyUnavailableBanner(
+        onRetry: controller.busy == null ? controller.retryKeyCheck : null,
       );
     }
     final (title, message) = switch (controller.keyState) {
       VaultKeyState.invalidated => (
           'Vault key invalidated',
-          'The platform reports an invalid key. Enrollment changes can '
-              'cause this for biometric-only keys. Re-provisioning replaces '
+          'The platform reports an invalid key. A damaged key pair or a '
+              'biometric enrollment change can cause this. Re-provisioning replaces '
               'the key and restores server secrets. It permanently loses '
               'notes that existed only here.'
         ),

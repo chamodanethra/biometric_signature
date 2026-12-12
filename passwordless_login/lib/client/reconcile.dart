@@ -3,6 +3,7 @@ import 'package:examples_shared/attestation.dart';
 import 'package:examples_shared/crypto.dart';
 import 'package:examples_shared/server.dart';
 import 'package:examples_shared/ui.dart';
+import 'package:flutter/services.dart' show PlatformException;
 
 import '../server/models.dart';
 import 'accounts.dart';
@@ -31,6 +32,9 @@ Future<AccountStatus> reconcileAccount({
 }) async {
   final health = await probeKey(api, alias: account.alias);
   switch (health.status) {
+    case KeyHealthStatus.unavailable:
+      return AccountStatus(AccountState.unknown, health.summary,
+          health: health);
     case KeyHealthStatus.missing:
       return AccountStatus(
         AccountState.keyMissing,
@@ -115,7 +119,8 @@ Future<AccountStatus> reconcileAccount({
 ///
 /// Returns the upgraded account and the new key's attestation report, or
 /// `null` when the old key stays. Throws [TransportException] when the
-/// server cannot be reached; both keys and [pending] are kept then.
+/// server cannot be reached or [PlatformException] if the key store cannot
+/// be read. Both keys and [pending] are kept in either case.
 Future<(LocalAccount, AttestationReport)?> settleRotation({
   required BiometricSignature api,
   required MockTransport transport,
@@ -183,6 +188,8 @@ Future<void> reconcileAll({
     try {
       await settleRotation(
           api: api, transport: transport, accounts: accounts, pending: pending);
+    } on PlatformException {
+      // An unavailable store says nothing about which key the server accepts.
     } on TransportException {
       // The server cannot be reached: keep both keys and ask again later.
     }

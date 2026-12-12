@@ -176,9 +176,23 @@ nothing to reveal. You can still use **Seal a secret for another vault**.
 
 Error codes handled: `keyInvalidated` (crypto-shredding), `keyNotFound` (key
 lost), `keyAlreadyExists` (register or replace), `passcodeNotSet`,
-`notEnrolled`, `notAvailable` (Windows), `notSupported` (no X-Wing here),
+`notEnrolled`, `notAvailable` (including temporary key-store failures),
+`notSupported` (no X-Wing here),
 `userCanceled`, and `unknown` and `invalidInput` (both with a key health
 check). Every other code gets the shared `guidanceFor` message.
+
+### Retrying a vault key check
+
+If a key-store read throws a `PlatformException`, the vault keeps its
+registration and ciphertext. **Retry key check** reads the alias again
+without deleting keys or restarting the demo. This works on first launch
+and after a failed reveal. A build without X-Wing also shows the unavailable
+state. Restore X-Wing support before retrying.
+
+When X-Wing is available and the platform explicitly reports an invalid
+pair, the vault offers **Re-provision** even if both public keys are
+withheld. Re-provisioning replaces the key and restores server secrets.
+Device-only notes and shared items sealed to the old key cannot be recovered.
 
 Prompt texts: `promptSubtitle`, `promptDescription`, `cancelButtonText` and
 `allowDeviceCredentials` apply on Android only. iOS and macOS show only

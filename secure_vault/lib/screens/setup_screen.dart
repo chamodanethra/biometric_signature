@@ -114,15 +114,26 @@ class _SetupScreenState extends State<SetupScreen> {
       builder: (context, _) {
         final supported = controller.capabilities.supportsDecrypt;
         final busy = controller.busy;
+        final unavailable = controller.keyState == VaultKeyState.unavailable;
         return DevConsoleScaffold(
           title: const Text('Secure Vault'),
           consoleTabs: serverConsoleTabs(controller),
           body: PageBody(children: [
             const _Intro(),
             if (!supported) _unsupportedBanner(controller.platform),
+            if (supported && unavailable)
+              KeyUnavailableBanner(
+                onRetry: busy == null
+                    ? () {
+                        setState(() => _outcome = null);
+                        unawaited(controller.retryKeyCheck());
+                      }
+                    : null,
+              ),
             _PreflightCard(future: _preflight, onRecheck: _recheck),
             if (supported) _keyChoiceCard(controller.platform),
             if (supported &&
+                !unavailable &&
                 controller.existingKeyOnDevice &&
                 _outcome == null &&
                 busy == null)
@@ -134,12 +145,12 @@ class _SetupScreenState extends State<SetupScreen> {
                     'existing key or replace it.',
                 action: _existingKeyActions(),
               ),
-            if (_outcome != null) _outcomeView(_outcome!),
+            if (_outcome != null && !unavailable) _outcomeView(_outcome!),
             if (supported)
               Align(
                 alignment: Alignment.centerLeft,
                 child: FilledButton.icon(
-                  onPressed: busy == null ? _create : null,
+                  onPressed: busy == null && !unavailable ? _create : null,
                   icon: const Icon(Icons.enhanced_encryption_outlined),
                   label: const Text('Create vault key'),
                 ),

@@ -140,7 +140,7 @@ class VaultKeyManager {
       api.getKeyInfo(
           keyAlias: alias, keyFormat: format, checkValidity: checkValidity);
 
-  /// `getKeyInfo(checkValidity: true)`: missing, invalidated or healthy.
+  /// Checks the alias and distinguishes an unavailable store from a lost key.
   Future<KeyHealth> probe() => probeKey(api, alias: alias);
 
   /// `biometricKeyExists(checkValidity: true)`.

@@ -1,6 +1,4 @@
 import 'package:biometric_signature/biometric_signature.dart';
-import 'package:biometric_signature/biometric_signature_platform_interface.dart'
-    show BiometricSignaturePlatform;
 import 'package:examples_shared/testing.dart';
 import 'package:examples_shared/ui.dart';
 import 'package:flutter/services.dart' show PlatformException;
@@ -13,22 +11,6 @@ import 'package:secure_vault_example/models/vault_key_record.dart';
 import 'package:secure_vault_example/server/provisioning_server.dart';
 
 import 'support/test_device.dart';
-
-/// Simulates missing fields or temporary errors in native key metadata.
-class _PartialPlatform extends SoftwareBiometricPlatform {
-  _PartialPlatform(DevicePlatform platform)
-      : super(simulatedPlatform: platform);
-
-  void Function(KeyInfo)? alter;
-
-  @override
-  Future<KeyInfo> getKeyInfo(
-      String? keyAlias, bool checkValidity, KeyFormat keyFormat) async {
-    final info = await super.getKeyInfo(keyAlias, checkValidity, keyFormat);
-    alter?.call(info);
-    return info;
-  }
-}
 
 void main() {
   restorePluginPlatformAfterEachTest();
@@ -123,14 +105,9 @@ void main() {
   test(
       'losing the X-Wing public key blocks new notes and preserves existing data',
       () async {
-    final d = TestDevice(DevicePlatform.android);
-    final fake = _PartialPlatform(d.platform);
-    BiometricSignaturePlatform.instance = fake;
-    await d.controller.start();
-    expect(
-        await d.controller.provision(
-            choice: VaultKeyChoice.xWing, useDeviceCredentials: false),
-        isA<Provisioned>());
+    final d = await TestDevice.start(DevicePlatform.android);
+    final fake = d.fake;
+    await d.provision(VaultKeyChoice.xWing);
     final note = await d.controller.addNote(title: 'Keep', body: 'secret');
     final count = d.services.repository.items.length;
     fake.alter = (info) => info.decryptingPublicKey = null;
@@ -144,14 +121,6 @@ void main() {
     expect(await d.controller.deleteLostItems(), 0);
     expect(await d.controller.registerExistingKey(useDeviceCredentials: false),
         isA<KeyCreationFailed>());
-    fake.alter = (info) {
-      info.publicKey = null;
-      info.decryptingPublicKey = null;
-      info.isValid = false;
-    };
-    await d.controller.reconcile();
-    expect(d.controller.keyState, VaultKeyState.unavailable);
-    expect(await d.controller.deleteLostItems(), 0);
     fake.alter = (_) => throw PlatformException(code: 'notAvailable');
     await d.controller.reconcile();
     expect(d.controller.keyState, VaultKeyState.unavailable);
@@ -165,16 +134,37 @@ void main() {
     expect(await d.controller.reveal(note), isA<Revealed>());
   });
 
+  test('an unavailable post-decryption probe preserves the registered key',
+      () async {
+    final d = await TestDevice.start(DevicePlatform.ios);
+    await d.provision(VaultKeyChoice.xWing);
+    final note = await d.controller.addNote(title: 'Keep', body: 'secret');
+    final record = d.controller.record;
+    d.fake.enqueueResult(FakeOperation.decrypt, BiometricError.invalidInput);
+    d.fake.alter = (_) => throw PlatformException(code: 'notAvailable');
+    final failure = await d.controller.reveal(note) as RevealFailed;
+    expect(failure.health!.status, KeyHealthStatus.unavailable);
+    expect(failure.keyUnusable, isFalse);
+    expect(failure.ciphertextRejected, isFalse);
+    expect(d.controller.keyState, VaultKeyState.unavailable);
+    expect(d.controller.accessFor(note), ItemAccess.unavailable);
+    expect(await d.controller.deleteLostItems(), 0);
+    final retry =
+        await d.controller.registerExistingKey(useDeviceCredentials: false);
+    expect((retry as KeyCreationFailed).code, BiometricError.notAvailable);
+    expect(d.controller.busy, isNull);
+    expect(d.controller.record, same(record));
+    d.fake.alter = null;
+    await d.controller.retryKeyCheck();
+    expect(d.controller.keyState, VaultKeyState.healthy);
+    expect(await d.controller.reveal(note), isA<Revealed>());
+  });
+
   test('an old Apple RSA key allows a reveal before its SPKI is cached',
       () async {
-    final d = TestDevice(DevicePlatform.ios);
-    final fake = _PartialPlatform(d.platform);
-    BiometricSignaturePlatform.instance = fake;
-    await d.controller.start();
-    expect(
-        await d.controller
-            .provision(choice: VaultKeyChoice.rsa, useDeviceCredentials: false),
-        isA<Provisioned>());
+    final d = await TestDevice.start(DevicePlatform.ios);
+    final fake = d.fake;
+    await d.provision(VaultKeyChoice.rsa);
     final note = await d.controller.addNote(title: 'Keep', body: 'secret');
     fake.alter = (info) => info.publicKey = null;
     await d.controller.reconcile();

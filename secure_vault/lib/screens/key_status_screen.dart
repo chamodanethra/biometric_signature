@@ -2,6 +2,7 @@ import 'package:biometric_signature/biometric_signature.dart';
 import 'package:examples_shared/crypto.dart';
 import 'package:examples_shared/ui.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart' show PlatformException;
 
 import '../app.dart';
 import '../client/vault_controller.dart';
@@ -29,7 +30,7 @@ class KeyStatusScreen extends StatefulWidget {
 }
 
 class _KeyStatusScreenState extends State<KeyStatusScreen> {
-  Future<_KeyStatus>? _status;
+  Future<_KeyStatus?>? _status;
 
   @override
   void didChangeDependencies() {
@@ -37,9 +38,10 @@ class _KeyStatusScreenState extends State<KeyStatusScreen> {
     _status ??= _load();
   }
 
-  Future<_KeyStatus> _load() async {
+  Future<_KeyStatus?> _load() async {
     final controller = AppScope.read(context);
     final health = await controller.refreshKeyHealth();
+    if (controller.keyState == VaultKeyState.unavailable) return null;
     final existsAndValid = await controller.keys.existsAndValid();
     final xWingSupported = await controller.keys.isXWingSupported();
     return _KeyStatus(health, existsAndValid, xWingSupported);
@@ -118,16 +120,22 @@ class _KeyStatusScreenState extends State<KeyStatusScreen> {
       ),
       body: ListenableBuilder(
         listenable: controller,
-        builder: (context, _) => FutureBuilder<_KeyStatus>(
+        builder: (context, _) => FutureBuilder<_KeyStatus?>(
           future: _status,
           builder: (context, snapshot) {
+            if (snapshot.connectionState != ConnectionState.done) {
+              return const Center(child: CircularProgressIndicator());
+            }
+            if (snapshot.hasError && snapshot.error is! PlatformException) {
+              return Center(child: Text('${snapshot.error}'));
+            }
             final status = snapshot.data;
-            if (status == null) {
-              return Center(
-                child: snapshot.hasError
-                    ? Text('${snapshot.error}')
-                    : const CircularProgressIndicator(),
-              );
+            if (status == null ||
+                controller.keyState == VaultKeyState.unavailable) {
+              return PageBody(children: [
+                KeyUnavailableBanner(onRetry: _refresh),
+                _registrationCard(controller),
+              ]);
             }
             return PageBody(children: [
               _healthCard(controller, status),
@@ -226,8 +234,8 @@ class _KeyStatusScreenState extends State<KeyStatusScreen> {
             const CapabilityBanner(
               kind: StatusKind.danger,
               title: 'Check the key before replacing it',
-              message: 'Biometric enrollment changes can invalidate '
-                  'biometric-only keys. Replacing a key permanently loses '
+              message: 'A damaged pair or a biometric enrollment change '
+                  'can invalidate a key. Replacing it permanently loses '
                   'access to device-only items.',
             ),
           ],

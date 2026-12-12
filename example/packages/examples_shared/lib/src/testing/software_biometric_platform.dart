@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:biometric_signature/biometric_signature_platform_interface.dart';
+import 'package:flutter/services.dart' show PlatformException;
 import 'package:pointycastle/api.dart' show SecureRandom;
 
 import '../crypto/ecies.dart';
@@ -248,6 +249,12 @@ class SoftwareBiometricPlatform extends BiometricSignaturePlatform {
   /// decryption keys. Set it to `false` to mirror an app built without the
   /// plugin's native library, or a device where its self-test fails.
   bool xWingSupported;
+
+  /// Simulate unavailable key inventory and bulk deletion.
+  bool storeUnavailable = false;
+
+  /// Report incomplete bulk deletion, leaving the keys for a retry.
+  bool deleteAllFails = false;
 
   /// The strength of the last `biometricAuthAvailable` check.
   BiometricStrength? lastBiometricStrength;
@@ -993,6 +1000,8 @@ class SoftwareBiometricPlatform extends BiometricSignaturePlatform {
   @override
   Future<bool> deleteAllKeys() async {
     calls.add(const FakeCall('deleteAllKeys'));
+    if (storeUnavailable) throw PlatformException(code: 'notAvailable');
+    if (deleteAllFails) return false;
     _keys.clear();
     return true;
   }
@@ -1000,6 +1009,7 @@ class SoftwareBiometricPlatform extends BiometricSignaturePlatform {
   @override
   Future<List<String?>> listKeyAliases() async {
     calls.add(const FakeCall('listKeyAliases'));
+    if (storeUnavailable) throw PlatformException(code: 'notAvailable');
     final named = [
       for (final k in _keys.keys)
         if (k.isNotEmpty) k,
@@ -1018,6 +1028,7 @@ class SoftwareBiometricPlatform extends BiometricSignaturePlatform {
       'keyFormat': keyFormat,
     }));
     final key = _keys[_k(keyAlias)];
+    if (storeUnavailable) throw PlatformException(code: 'notAvailable');
     if (key == null) return KeyInfo(exists: false);
     final secondSpki = key.xWingKey?.spki ?? key.decryptingKey?.spki;
     // The effective policy each platform reports: Windows always
@@ -1032,7 +1043,9 @@ class SoftwareBiometricPlatform extends BiometricSignaturePlatform {
       isHybridMode: secondSpki != null,
       publicKey: _formatKey(key.signingSpki, keyFormat),
       decryptingPublicKey:
-          secondSpki == null ? null : _formatKey(secondSpki, keyFormat),
+          secondSpki == null || (key.xWingKey != null && !xWingSupported)
+              ? null
+              : _formatKey(secondSpki, keyFormat),
       decryptionAlgorithm: key.decryptionAlgorithm,
       attestationCertificateChain: key.attestationChain,
       securityLevel: _securityLevelFor(key),

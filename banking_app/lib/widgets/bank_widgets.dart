@@ -105,6 +105,8 @@ class KeyHealthChip extends StatelessWidget {
     final h = health;
     if (h == null) return const StatusChip(label: 'Not checked');
     return switch (h.status) {
+      KeyHealthStatus.unavailable =>
+        const StatusChip(label: 'Unavailable', kind: StatusKind.warning),
       KeyHealthStatus.healthy =>
         const StatusChip(label: 'Present, valid', kind: StatusKind.success),
       KeyHealthStatus.invalidated =>

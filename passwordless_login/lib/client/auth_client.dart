@@ -6,6 +6,7 @@ import 'package:examples_shared/crypto.dart';
 import 'package:examples_shared/server.dart';
 import 'package:examples_shared/ui.dart';
 import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart' show PlatformException;
 
 import '../server/models.dart';
 import '../server/policy.dart' show keyStrengthRank;
@@ -492,6 +493,8 @@ class AuthClient {
             transport: transport,
             accounts: accounts,
             pending: pending);
+      } on PlatformException {
+        return Retryable(_keyReadUnavailable, retry: RetryKind.checkUpgrade);
       } on TransportException catch (e) {
         return Retryable(null,
             rawMessage: e.message, retry: RetryKind.checkUpgrade);
@@ -517,7 +520,12 @@ class AuthClient {
     }
     onProgress?.call('Reading the public key and attestation chain back '
         'with getKeyInfo…');
-    final info = await api.getKeyInfo(keyAlias: pending.alias);
+    final KeyInfo info;
+    try {
+      info = await api.getKeyInfo(keyAlias: pending.alias);
+    } on PlatformException {
+      return Retryable(_keyReadUnavailable, retry: RetryKind.reupload);
+    }
     final publicKey = info.publicKey;
     if (info.exists != true || publicKey == null) {
       await accounts.setPending(null);
@@ -550,6 +558,8 @@ class AuthClient {
             transport: transport,
             accounts: accounts,
             pending: pending);
+      } on PlatformException {
+        // Retry the key lookup before deciding which key can be discarded.
       } on TransportException {
         // Still unknown: keep both keys.
       }
@@ -567,8 +577,7 @@ class AuthClient {
     await discardPending();
     if (accounts.pending == null) return null;
     return Retryable<T>(null,
-        rawMessage: 'An earlier key upgrade is still waiting for the '
-            'server’s answer, and the server could not be reached.',
+        rawMessage: 'An earlier key upgrade is still pending. Try again.',
         retry: RetryKind.checkUpgrade);
   }
 
@@ -788,15 +797,19 @@ class AuthClient {
             local, 'The server no longer lists this key for "$name".');
       }
     } else {
+      var unavailable = false;
       for (final d in devices) {
         final alias = d['alias'] as String;
         if (!isValidAlias(alias)) continue;
-        if ((await probeKey(api, alias: alias)).isHealthy) {
+        final health = await probeKey(api, alias: alias);
+        if (health.status == KeyHealthStatus.unavailable) unavailable = true;
+        if (health.isHealthy) {
           device = d;
           break;
         }
       }
       if (device == null) {
+        if (unavailable) return Retryable(_keyReadUnavailable);
         return NeedsRebind(
             'None of the keys registered for "$name" is on this device. Use '
             'the recovery code to bind this device.');
@@ -917,6 +930,15 @@ class AuthClient {
         code == BiometricError.securityUpdateRequired;
     if (expected) return _pluginFailure(code, raw);
     final health = await probeKey(api, alias: alias);
+    if (health.status == KeyHealthStatus.unavailable) {
+      if (account != null) {
+        accounts.setStatus(
+            account.alias,
+            AccountStatus(AccountState.unknown, health.summary,
+                health: health));
+      }
+      return Retryable(_keyReadUnavailable);
+    }
     final keyGone = code == BiometricError.keyInvalidated ||
         code == BiometricError.keyNotFound ||
         !health.isHealthy;
@@ -1034,9 +1056,15 @@ class AuthClient {
 
   /// Deletes every key of this app (`deleteAllKeys`) and all local
   /// accounts. The server's records remain and show up as orphaned.
-  Future<void> wipeDevice() async {
-    await api.deleteAllKeys();
+  /// Returns false on incomplete deletion, retaining local records for retry.
+  Future<bool> wipeDevice() async {
+    try {
+      if (!await api.deleteAllKeys()) return false;
+    } on PlatformException {
+      return false;
+    }
     await accounts.clearAll();
+    return true;
   }
 
   // ---------------------------------------------------------------------
@@ -1067,6 +1095,17 @@ class AuthClient {
           for (final c in json)
             AttestationCheck.fromJson(c as Map<String, dynamic>),
       ];
+
+  // A key lookup can fail before any network request. Retry the lookup
+  // without discarding a pending registration or asking for a new key.
+  static final _keyReadUnavailable = ErrorGuidance(
+    code: BiometricError.notAvailable,
+    title: 'Key information unavailable',
+    message: 'The device could not read the key. Try again.',
+    action: RecoveryAction.retryLater,
+    isTransient: true,
+    emittedOn: guidanceFor(BiometricError.notAvailable).emittedOn,
+  );
 
   static AuthOutcome<T> _pluginFailure<T>(
     BiometricError? code,

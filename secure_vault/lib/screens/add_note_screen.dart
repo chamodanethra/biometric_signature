@@ -43,8 +43,9 @@ class _AddNoteScreenState extends State<AddNoteScreen> {
           'Sealed "${item.title}" without a prompt. Reading it back will '
           'require authentication.');
     } on StateError catch (e) {
-      if (mounted) setState(() => _saving = false);
       showSnack(messenger, e.message);
+    } finally {
+      if (mounted) setState(() => _saving = false);
     }
   }
 

@@ -4,6 +4,7 @@ import 'dart:convert';
 import 'package:biometric_signature/biometric_signature.dart';
 import 'package:examples_shared/ui.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart' show PlatformException;
 
 import '../app.dart';
 import '../client/reveal_service.dart';
@@ -88,17 +89,22 @@ class _ItemScreenState extends State<ItemScreen> with WidgetsBindingObserver {
       _failure = null;
       _revealing = true;
     });
-    final outcome = await controller.reveal(item, format: _format);
-    if (!mounted) return;
-    setState(() {
-      _revealing = false;
+    try {
+      final outcome = await controller.reveal(item, format: _format);
+      if (!mounted) return;
       if (outcome is Revealed) {
         _revealed = outcome;
         _startCountdown();
-      } else {
+      } else if (controller.keyState != VaultKeyState.unavailable) {
+        // An unavailable key already has a retry action in the access banner.
         _failure = outcome;
       }
-    });
+    } on PlatformException catch (e) {
+      _failure =
+          RevealFailed(code: BiometricError.notAvailable, message: e.message);
+    } finally {
+      if (mounted) setState(() => _revealing = false);
+    }
   }
 
   Future<void> _delete(SealedItem item) async {
@@ -175,11 +181,8 @@ class _ItemScreenState extends State<ItemScreen> with WidgetsBindingObserver {
   Widget _accessBanner(
       VaultController controller, SealedItem item, ItemAccess access) {
     if (access == ItemAccess.unavailable) {
-      return const CapabilityBanner(
-        kind: StatusKind.warning,
-        title: 'Key unavailable',
-        message: 'Keep this item and check key status again in a build '
-            'that supports the registered algorithm.',
+      return KeyUnavailableBanner(
+        onRetry: controller.busy == null ? controller.retryKeyCheck : null,
       );
     }
     if (access == ItemAccess.awaitingReseal) {
