@@ -8,6 +8,8 @@ import androidx.biometric.BiometricManager
 import androidx.biometric.BiometricPrompt
 import androidx.core.content.ContextCompat
 import androidx.fragment.app.FragmentActivity
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlin.coroutines.resume
@@ -141,10 +143,38 @@ class BiometricPromptHelper(private val appContext: Context) {
         allowDeviceCredentials: Boolean,
         cryptoObject: BiometricPrompt.CryptoObject?
     ): AuthenticationOutcome.Success = suspendCancellableCoroutine { cont ->
+        // Key operations hold one lock for the whole process across this call
+        // (KeyLifecycle), so it must always answer. androidx drops a request
+        // made after the activity saved its state, without calling back, and a
+        // prompt's result is lost with its activity. Refuse the first and stop
+        // waiting on the second; both work again once the app is in front.
+        val fragmentManager = activity.supportFragmentManager
+        if (activity.isFinishing || activity.isDestroyed || fragmentManager.isStateSaved) {
+            cont.resumeWithException(PromptNotInteractiveException())
+            return@suspendCancellableCoroutine
+        }
+        val mainExecutor = ContextCompat.getMainExecutor(activity)
+        val lifecycle = activity.lifecycle
+        lateinit var hostDestroyed: LifecycleEventObserver
+        fun settle(answer: () -> Unit) {
+            lifecycle.removeObserver(hostDestroyed)
+            if (cont.isActive) answer()
+        }
+        // A configuration change keeps the prompt and its view model, and the
+        // result still arrives. Any other destruction takes both.
+        hostDestroyed = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_DESTROY && !activity.isChangingConfigurations) {
+                // Answer outside the lifecycle dispatch, as androidx does.
+                mainExecutor.execute { settle { cont.resumeWithException(PromptNotInteractiveException()) } }
+            }
+        }
+        lifecycle.addObserver(hostDestroyed)
+        cont.invokeOnCancellation { mainExecutor.execute { lifecycle.removeObserver(hostDestroyed) } }
+
         val authenticators = getAuthenticators(allowDeviceCredentials)
         val callback = object : BiometricPrompt.AuthenticationCallback() {
-            override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult) {
-                if (cont.isActive) cont.resume(
+            override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult) = settle {
+                cont.resume(
                     AuthenticationOutcome.Success(
                         cryptoObject = result.cryptoObject,
                         authenticationType = mapAuthenticationType(result.authenticationType)
@@ -152,15 +182,13 @@ class BiometricPromptHelper(private val appContext: Context) {
                 )
             }
 
-            override fun onAuthenticationError(errorCode: Int, errString: CharSequence) {
-                if (cont.isActive) {
-                    cont.resumeWithException(
-                        SecurityException(
-                            "$errString [src=prompt cred=$allowDeviceCredentials]",
-                            Throwable(errorCode.toString())
-                        )
+            override fun onAuthenticationError(errorCode: Int, errString: CharSequence) = settle {
+                cont.resumeWithException(
+                    SecurityException(
+                        "$errString [src=prompt cred=$allowDeviceCredentials]",
+                        Throwable(errorCode.toString())
                     )
-                }
+                )
             }
 
             override fun onAuthenticationFailed() { /* Retry */ }
@@ -178,13 +206,18 @@ class BiometricPromptHelper(private val appContext: Context) {
             }
             .build()
 
+        // The prompt that answered last is removed from the activity by a
+        // transaction that may still be pending. Run it first, or androidx
+        // starts this prompt on that departing fragment and loses its result.
+        runCatching { fragmentManager.executePendingTransactions() }
+
         runCatching {
             activity.setTheme(androidx.appcompat.R.style.Theme_AppCompat_Light_DarkActionBar)
-            val prompt = BiometricPrompt(activity, ContextCompat.getMainExecutor(activity), callback)
+            val prompt = BiometricPrompt(activity, mainExecutor, callback)
             if (cryptoObject != null) prompt.authenticate(promptInfo, cryptoObject)
             else prompt.authenticate(promptInfo)
         }.onFailure { e ->
-            if (cont.isActive) {
+            settle {
                 // Setup/launch failure (e.g. host is not a FragmentActivity) carries
                 // no BiometricPrompt error code. Tag the source so it isn't mistaken
                 // for a prompt/signing failure. Preserve CancellationException as-is

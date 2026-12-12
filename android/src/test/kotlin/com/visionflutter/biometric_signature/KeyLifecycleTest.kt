@@ -31,4 +31,13 @@ class KeyLifecycleTest {
         second.join()
         assertEquals(listOf("create", "rollback", "delete"), events)
     }
+
+    // The lock is held across prompts, so a prompt the app can't show must
+    // answer at once, with an error that tells the caller to retry later.
+    @Test
+    fun `a prompt refused while the app is in the background reads as notInteractive`() {
+        val refused = PromptNotInteractiveException()
+        assertEquals(BiometricError.NOT_INTERACTIVE, ErrorMapper.mapToBiometricError(refused))
+        assertEquals("Biometric prompt could not be shown right now", ErrorMapper.safeErrorMessage(refused))
+    }
 }

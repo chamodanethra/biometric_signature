@@ -2450,7 +2450,8 @@ extension BiometricSignaturePlugin {
     /// Include the encrypted signing material as well as the exported key.
     /// In RSA mode the EC key wraps the RSA private key, so bind both. All
     /// of this can be checked without authenticating or reading the seed.
-    private func signerIdentity(_ alias: String?) throws -> (identity: Data, spki: Data)? {
+    /// `spki` is nil only for an RSA key whose public copy is missing.
+    private func signerIdentity(_ alias: String?) throws -> (identity: Data, spki: Data?)? {
         var q = ecQuery(alias)
         let context = LAContext()
         context.interactionNotAllowed = true
@@ -2471,10 +2472,12 @@ extension BiometricSignaturePlugin {
               let publicKey = SecKeyCopyPublicKey(ec),
               let ecSpki = subjectPublicKeyInfo(for: publicKey) else { return nil }
         if let rsa {
-            guard let rsaKey = RsaPublicKeyStore.load(alias), let spki = subjectPublicKeyInfo(for: rsaKey) else {
-                return nil
-            }
-            return (spki + ecSpki + Data(SHA256.hash(data: rsa)), spki)
+            // The wrapping key and the wrapped private key identify the RSA
+            // key on their own. Its public copy is metadata that an upgrade
+            // can set aside (see KeyMetadata); unwrapRsaKey restores it on the
+            // next use, which a pair that depended on it could never reach.
+            let spki = RsaPublicKeyStore.load(alias).flatMap { subjectPublicKeyInfo(for: $0) }
+            return (ecSpki + Data(SHA256.hash(data: rsa)), spki)
         }
         return (ecSpki, ecSpki)
     }
@@ -2500,8 +2503,8 @@ extension BiometricSignaturePlugin {
         _ alias: String?, seed: Data, publicKey: Data, protection: XWingSeedStore.Protection,
         created: KeyCreationResult, keyFormat: KeyFormat
     ) throws {
-        guard let signer = try signerIdentity(alias),
-              formatSpki(signer.spki, format: keyFormat) == created.publicKey else {
+        guard let signer = try signerIdentity(alias), let spki = signer.spki,
+              formatSpki(spki, format: keyFormat) == created.publicKey else {
             throw XWingError.storage("Signing key failed verification")
         }
         let binding = XWingBindingStore.binding(alias: alias, signer: signer.identity, publicKey: publicKey)
@@ -2627,7 +2630,10 @@ extension BiometricSignaturePlugin {
                 completion(result)
                 return
             }
-            guard info.exists == true, info.publicKey != nil else {
+            // A ready pair was verified without the signer's public copy. An
+            // older RSA signer whose copy was set aside reports none until its
+            // next signature restores it, like a classical key of that age.
+            guard info.exists == true else {
                 completion(.success(KeyInfo(exists: true, isValid: checkValidity ? false : nil,
                     isHybridMode: true, decryptionAlgorithm: .xWing)))
                 return

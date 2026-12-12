@@ -898,7 +898,7 @@ an attacker controlling the app process during either operation could recover th
   the alias and signer. [Hardware enforcement](https://developer.android.com/privacy-and-security/keystore#security-features)
   depends on the device and key. The plugin doesn't measure it for either symmetric key.
 - On Apple, the seed is a Data Protection Keychain item. A separate device-only record
-  binds the alias and both public keys. The seed and the Android AES key follow the
+  binds the alias, the signing key and the X-Wing public key. The seed and the Android AES key follow the
   configured authentication policy. With `requireAuthentication: false` either can be
   used without a prompt.
 - `securityLevel` and [attestation](#hardware-key-attestation) describe only the signer.
@@ -946,8 +946,9 @@ the new records and should not manage upgraded keys.
 
 On Apple, earlier builds shared some metadata between the unnamed alias and one
 literally named `default`. If both exist, the plugin sets aside ambiguous metadata
-instead of assigning it to either key. An old RSA pair can then lack a verifiable
-public key. Check both registrations and retain a recovery path before upgrading.
+instead of assigning it to either key. An old RSA signer then reports no `publicKey`
+until its next signature restores it from the private key. Its X-Wing key keeps working.
+Check both registrations and retain a recovery path before upgrading.
 5. **Mind the other copies.** Backups, logs and caches that hold ciphertext for the old key, or
    the plaintext, can be harvested like the network. The transport is your app's and server's
    choice; with X-Wing, the payload's confidentiality no longer depends on it.

@@ -114,20 +114,21 @@ class BiometricSignaturePlugin : FlutterPlugin, BiometricSignatureApi, ActivityA
         promptMessage: String?,
         callback: (Result<KeyCreationResult>) -> Unit
     ) {
-        val act = activity
-        if (act == null) {
-            callback(
-                Result.success(
-                    KeyCreationResult(
-                        code = BiometricError.UNKNOWN,
-                        error = "Foreground activity required"
+        pluginScope.launchKeyOperation {
+            // Read once the lock is held: an activity read before waiting for
+            // it may have been replaced or destroyed meanwhile.
+            val act = activity
+            if (act == null) {
+                callback(
+                    Result.success(
+                        KeyCreationResult(
+                            code = BiometricError.UNKNOWN,
+                            error = "Foreground activity required"
+                        )
                     )
                 )
-            )
-            return
-        }
-
-        pluginScope.launchKeyOperation {
+                return@launchKeyOperation
+            }
             try {
                 // Checked before the attestation pre-checks below so an existing
                 // key reports keyAlreadyExists rather than an attestation error.
@@ -1167,21 +1168,22 @@ class BiometricSignaturePlugin : FlutterPlugin, BiometricSignatureApi, ActivityA
         config: SimplePromptConfig?,
         callback: (Result<SimplePromptResult>) -> Unit
     ) {
-        val act = activity
-        if (act == null) {
-            callback(
-                Result.success(
-                    SimplePromptResult(
-                        success = false,
-                        error = "Foreground activity required",
-                        code = BiometricError.PROMPT_ERROR
+        // Under the key lock like every other prompt (see KeyLifecycle), with
+        // the activity read once the lock is held.
+        pluginScope.launchKeyOperation {
+            val act = activity
+            if (act == null) {
+                callback(
+                    Result.success(
+                        SimplePromptResult(
+                            success = false,
+                            error = "Foreground activity required",
+                            code = BiometricError.PROMPT_ERROR
+                        )
                     )
                 )
-            )
-            return
-        }
-
-        pluginScope.launch {
+                return@launchKeyOperation
+            }
             try {
                 val allowDeviceCredentials = config?.allowDeviceCredentials ?: false
                 val biometricStrength = config?.biometricStrength ?: BiometricStrength.STRONG
@@ -1192,7 +1194,7 @@ class BiometricSignaturePlugin : FlutterPlugin, BiometricSignatureApi, ActivityA
                 if (canAuth != androidx.biometric.BiometricManager.BIOMETRIC_SUCCESS) {
                     val (errorCode, errorMsg) = ErrorMapper.mapBiometricManagerError(canAuth, biometricStrength)
                     callback(Result.success(SimplePromptResult(success = false, error = errorMsg, code = errorCode)))
-                    return@launch
+                    return@launchKeyOperation
                 }
 
                 val cancelText = config?.cancelButtonText ?: "Cancel"

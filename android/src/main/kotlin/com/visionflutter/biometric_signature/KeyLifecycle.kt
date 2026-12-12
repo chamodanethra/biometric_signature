@@ -9,6 +9,10 @@ import kotlinx.coroutines.sync.withLock
 // Hold the same suspending lock across check, prompt, use and rollback. This
 // also makes deleteAll and background-engine calls atomic with respect to
 // individual aliases. Never block the main thread waiting for another engine.
+// simplePrompt takes it too: an activity's prompts share one androidx view
+// model, so a second prompt would take over the first one's result. Holding
+// the lock across a prompt relies on BiometricPromptHelper.authenticate always
+// answering, even when the activity is in the background or destroyed.
 internal object KeyLifecycle {
     private val lock = Mutex()
 

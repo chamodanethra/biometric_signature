@@ -12,6 +12,15 @@ import kotlinx.coroutines.CancellationException
  */
 class KeyNotFoundException(message: String) : IllegalStateException(message)
 
+/**
+ * Thrown when a BiometricPrompt can't be shown, or can't deliver its result,
+ * because its activity is in the background or gone. Mapped to
+ * [BiometricError.NOT_INTERACTIVE]: the same call works once the app is in
+ * the foreground again.
+ */
+class PromptNotInteractiveException :
+    SecurityException("The app is not in the foreground [src=lifecycle]")
+
 object ErrorMapper {
     fun safeErrorMessage(e: Throwable): String {
         return when (val code = mapToBiometricError(e)) {
@@ -54,6 +63,7 @@ object ErrorMapper {
             e is InvalidXWingKey -> BiometricError.KEY_INVALIDATED
             e is XWingAccessException -> BiometricError.NOT_AVAILABLE
             e is XWingUnavailableException -> BiometricError.NOT_SUPPORTED
+            e is PromptNotInteractiveException -> BiometricError.NOT_INTERACTIVE
             msg.contains("BIOMETRIC_ERROR_NONE_ENROLLED") -> BiometricError.NOT_ENROLLED
             msg.contains("BIOMETRIC_ERROR_NO_HARDWARE") -> BiometricError.NOT_AVAILABLE
             msg.contains("BIOMETRIC_ERROR_HW_UNAVAILABLE") -> BiometricError.NOT_AVAILABLE

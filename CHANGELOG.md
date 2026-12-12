@@ -12,7 +12,8 @@ This pre-release builds on 14.1.0-dev.2 and hardens X-Wing key storage, recovery
 
 * Android and Apple serialize key operations across Flutter engines in one process and check the signer and decryption records together. Detected incomplete X-Wing pairs keep the alias occupied, withhold public keys and block classical fallback. Unreadable key metadata can raise a `notAvailable` platform exception. Single and bulk deletion report cleanup failures.
 * Android stages sealed records under bounded filenames, authenticates them with a Keystore HMAC and reports effective enrollment behavior for credential-enabled keys.
-* Apple checks individual Keychain accounts during bulk removal, separates policy and RSA metadata for the unnamed alias and the literal `default`, and rejects HPKE info before legacy RSA migration. Ambiguous old settings cannot establish how a user authenticated.
+* Android prompts always answer, so a pending prompt can't stall other key operations. A prompt requested while the app is in the background fails with `notInteractive`, one whose activity is destroyed stops waiting, and `simplePrompt` waits for other prompts instead of taking over their result.
+* Apple checks individual Keychain accounts during bulk removal, separates policy and RSA metadata for the unnamed alias and the literal `default`, and rejects HPKE info before legacy RSA migration. Ambiguous old settings cannot establish how a user authenticated. An RSA signer whose public key was set aside keeps its X-Wing key, and its next signature restores the public key.
 * Both Apple podspecs now use the repository’s `biometric_signature-v<version>` Git tag format for their source.
 * The README senders validate the X-Wing SPKI before raw import, including Java with Bouncy Castle 1.86 and 1.87. Clarified software seed handling, enrollment limits, HPKE Base mode and the scope of signing-key attestation.
 

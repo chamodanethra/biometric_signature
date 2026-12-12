@@ -424,7 +424,7 @@ class _CodeTile extends StatelessWidget {
         BiometricError.authenticationFailed => 'Present an unrecognised '
             'finger or face until the platform stops retrying the attempt. '
             'The key stays valid.',
-        BiometricError.notInteractive => 'iOS/macOS: call a prompting API '
-            'while the app is in the background.',
+        BiometricError.notInteractive => 'Call a prompting API while the app '
+            'is in the background.',
       };
 }
