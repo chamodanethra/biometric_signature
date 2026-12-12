@@ -178,6 +178,7 @@ class XWingKeysTest {
             when (mask) {
                 0b000000, 0b100000 -> assertEquals(XWingState.ABSENT, state())
                 0b101010, 0b101110 -> assertEquals(XWingState.LEGACY, state())
+                0b101011 -> assertEquals(XWingState.RECOVERABLE, state())
                 0b110101, 0b101101, 0b101111 -> assertEquals(XWingState.BOUND, state())
                 else -> assertThrows("mask=$mask", InvalidXWingKey::class.java) { state() }
             }
@@ -208,13 +209,71 @@ class XWingKeysTest {
         }
         assertArrayEquals(old, target.readBytes())
         assertFalse(temp.exists())
-        target.stageXWingRecord(record) {
+        var directorySynced = false
+        target.stageXWingRecord(record, syncDirectory = { directory ->
+            assertEquals(scratch.root, directory)
+            assertArrayEquals(record.encode() + tag, target.readBytes())
+            assertFalse(temp.exists())
+            directorySynced = true
+        }) {
             assertArrayEquals(old, target.readBytes())
             assertArrayEquals(record.encode() + ByteArray(X_WING_TAG_BYTES), temp.readBytes())
             tag
         }
         assertArrayEquals(record.encode() + tag, target.readBytes())
         assertFalse(temp.exists())
+        assertTrue(directorySynced)
+    }
+
+    @Test
+    fun `a failed directory sync aborts the commit before the marker can be imported`() {
+        val target = File(scratch.root, "record.bin")
+        val record = XWingRecord(rawPublicKey, iv, sealedSeed)
+        val tag = ByteArray(X_WING_TAG_BYTES)
+        assertThrows(IOException::class.java) {
+            target.stageXWingRecord(record, syncDirectory = {
+                assertArrayEquals(record.encode() + tag, target.readBytes())
+                throw IOException("Directory sync failed")
+            }) { tag }
+            error("binding import reached")
+        }
+    }
+
+    @Test
+    fun `inventory lists actual X-Wing remnants and ignores stale or mismatched index entries`() {
+        val longAlias = "a/b" + "ä".repeat(512)
+        val files = mutableListOf<File>()
+        fun index(alias: String?, content: String? = alias) {
+            val name = xWingIndexFilename(alias)
+            assertTrue(safeKeyFilename(name))
+            assertTrue(isXWingIndexFile(name))
+            val file = scratch.newFile(name)
+            file.writeText(Constants.biometricKeyAlias(content))
+            files.add(file)
+        }
+        index(null)
+        index("")
+        index(longAlias)
+        index("known")
+        index("stale")
+        index("mismatch", "untrusted")
+        files.add(scratch.newFile(xWingRecordFilename(longAlias)))
+        files.add(scratch.newFile(legacyXWingRecordFilename("preview")!!))
+        files.add(scratch.newFile("${legacyXWingRecordFilename("tmp")}.tmp"))
+        val keys = listOf(
+            Constants.biometricKeyAlias("known"),
+            xWingBindingAlias("known"),
+            Constants.biometricKeyAlias("signer"),
+            legacyXWingWrapKeyAlias("legacy"),
+            xWingWrapKeyAlias(null),
+            xWingBindingAlias(""),
+            xWingBindingAlias("mismatch"),
+            xWingBindingAlias("untrusted")
+        )
+        assertEquals(listOf(null, "", longAlias, "known", "legacy", "preview", "signer"), userAliasesFrom(keys, files))
+        assertEquals(listOf(longAlias, "preview"), userAliasesFrom(emptyList(), files))
+        assertEquals(listOf(null), userAliasesFrom(listOf(legacyXWingWrapKeyAlias(null))))
+        assertEquals(listOf(null), userAliasesFrom(emptyList(), listOf(scratch.newFile(legacyXWingRecordFilename(null)!!))))
     }
 
     @Test

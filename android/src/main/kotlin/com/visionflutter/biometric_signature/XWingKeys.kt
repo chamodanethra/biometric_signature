@@ -1,5 +1,7 @@
 package com.visionflutter.biometric_signature
 
+import java.io.DataInputStream
+import java.io.File
 import java.security.MessageDigest
 import java.security.PublicKey
 import javax.crypto.Mac
@@ -50,6 +52,10 @@ private const val LEGACY_WRAP = "biometric_xwing_key"
 private const val WRAP_PREFIX = "biometric_xwing.wrap."
 private const val BINDING_PREFIX = "biometric_xwing.binding."
 internal const val X_WING_RECORD_FILE_PREFIX = "biometric_xwing"
+// Bound allocations even if an index has been damaged. Android Keystore
+// aliases already have to fit in a Binder transaction.
+internal const val MAX_X_WING_INDEX_BYTES = 1024 * 1024
+private val INDEX_NAME = Regex("""biometric_xwing\.[0-9a-f]{64}\.alias""")
 
 // A dot before the digest keeps new names disjoint from *every* old user
 // alias. Include the signing key's namespace to distinguish null from "".
@@ -62,6 +68,10 @@ internal fun xWingWrapKeyAlias(userAlias: String?) = WRAP_PREFIX + xWingAliasId(
 internal fun xWingBindingAlias(userAlias: String?) = BINDING_PREFIX + xWingAliasId(userAlias)
 internal fun xWingRecordFilename(userAlias: String?) =
     "$X_WING_RECORD_FILE_PREFIX.${xWingAliasId(userAlias)}.bin"
+internal fun xWingIndexFilename(userAlias: String?) =
+    "$X_WING_RECORD_FILE_PREFIX.${xWingAliasId(userAlias)}.alias"
+
+internal fun isXWingIndexFile(name: String): Boolean = INDEX_NAME.matches(name)
 
 internal fun legacyXWingWrapKeyAlias(userAlias: String?) =
     if (userAlias == null) LEGACY_WRAP else "${LEGACY_WRAP}_$userAlias"
@@ -82,6 +92,48 @@ internal fun isXWingRecordFile(name: String): Boolean {
     val base = name.removeSuffix(".tmp")
     return base.endsWith(".bin") && (base == "$X_WING_RECORD_FILE_PREFIX.bin" ||
         base.startsWith("${X_WING_RECORD_FILE_PREFIX}_") || base.startsWith("$X_WING_RECORD_FILE_PREFIX."))
+}
+
+internal fun hasXWingMaterial(alias: String?, keyNames: Set<String>, filenames: Set<String>): Boolean =
+    xWingRecordFilename(alias) in filenames || xWingWrapKeyAlias(alias) in keyNames ||
+        xWingBindingAlias(alias) in keyNames
+
+// The index is only a hint for enumeration. It must match its digest and
+// point at actual key material. It never establishes existence or validity.
+internal fun xWingAliasesFrom(keyNames: Set<String>, files: List<File>): Set<String?> {
+    val aliases = mutableSetOf<String?>()
+    val filenames = files.mapTo(mutableSetOf()) { it.name }
+    for (name in keyNames) {
+        when {
+            name == LEGACY_WRAP -> aliases.add(null)
+            name.startsWith("${LEGACY_WRAP}_") -> aliases.add(name.removePrefix("${LEGACY_WRAP}_"))
+        }
+    }
+    for (file in files) {
+        val name = file.name
+        when {
+            name == "$X_WING_RECORD_FILE_PREFIX.bin" -> aliases.add(null)
+            name.startsWith("${X_WING_RECORD_FILE_PREFIX}_") && name.endsWith(".bin") && safeKeyFilename(name) ->
+                aliases.add(name.removePrefix("${X_WING_RECORD_FILE_PREFIX}_").removeSuffix(".bin"))
+            isXWingIndexFile(name) && file.isFile -> {
+                val signer = file.inputStream().use { stream ->
+                    val length = stream.channel.size()
+                    if (length !in 1..MAX_X_WING_INDEX_BYTES.toLong()) return@use null
+                    val bytes = ByteArray(length.toInt())
+                    DataInputStream(stream).readFully(bytes)
+                    bytes.toString(Charsets.UTF_8)
+                } ?: continue
+                val alias = when {
+                    signer == Constants.biometricKeyAlias(null) -> null
+                    signer.startsWith(Constants.KEY_ALIAS_PREFIX) -> signer.removePrefix(Constants.KEY_ALIAS_PREFIX)
+                    else -> continue
+                }
+                if (name != xWingIndexFilename(alias)) continue
+                if (hasXWingMaterial(alias, keyNames, filenames)) aliases.add(alias)
+            }
+        }
+    }
+    return aliases
 }
 
 // ---- Public key encoding ------------------------------------------------------
@@ -258,7 +310,7 @@ internal fun requireXWingPayload(payload: ByteArray) {
     }
 }
 
-internal enum class XWingState { ABSENT, LEGACY, BOUND }
+internal enum class XWingState { ABSENT, LEGACY, RECOVERABLE, BOUND }
 
 internal fun xWingState(
     wrap: Boolean,
@@ -272,6 +324,9 @@ internal fun xWingState(
     if (!hasSigner() || wrap == legacyWrap) throw InvalidXWingKey()
     // A v2 file beside the original is possible after an interrupted upgrade.
     if (legacyWrap && legacyFile && !binding) return XWingState.LEGACY
+    // Older builds could persist the marker before the rename reached disk.
+    // A present v2 record must always pass verification, even beside a v1.
+    if (legacyWrap && legacyFile && !file) return XWingState.RECOVERABLE
     if (!file || !binding || (wrap && legacyFile)) throw InvalidXWingKey()
     return XWingState.BOUND
 }

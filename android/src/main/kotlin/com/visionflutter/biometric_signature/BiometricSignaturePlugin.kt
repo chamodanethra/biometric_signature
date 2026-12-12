@@ -2,7 +2,6 @@ package com.visionflutter.biometric_signature
 
 import android.content.Context
 import android.os.Build
-import android.security.keystore.KeyPermanentlyInvalidatedException
 import androidx.biometric.BiometricPrompt
 import io.flutter.embedding.android.FlutterFragmentActivity
 import io.flutter.embedding.engine.plugins.FlutterPlugin
@@ -1050,12 +1049,23 @@ class BiometricSignaturePlugin : FlutterPlugin, BiometricSignatureApi, ActivityA
                 val keyInfo = withContext(Dispatchers.IO) {
                     val keyStore = KeyStore.getInstance(Constants.KEYSTORE_PROVIDER).apply { load(null) }
                     val alias = Constants.biometricKeyAlias(keyAlias)
-                    val entry = keyStore.getEntry(alias, null) as? KeyStore.PrivateKeyEntry
+                    val entry = try {
+                        keyStore.getEntry(alias, null) as? KeyStore.PrivateKeyEntry
+                    } catch (e: Exception) {
+                        if (!isPermanentKeyFailure(e)) throw e
+                        // An unreadable private key still occupies the alias.
+                        // Preserve X-Wing intent even when the signer is gone.
+                        return@withContext invalidKeyInfo(checkValidity, xWingKeyStore.exists(keyAlias))
+                    }
                     val xWingKey = xWingKeyStore.load(keyAlias, entry?.certificate?.publicKey)
-                    if (entry == null) return@withContext KeyInfo(exists = false)
+                    if (entry == null) {
+                        return@withContext if (keyStore.containsAlias(alias)) {
+                            invalidKeyInfo(checkValidity, xWing = false)
+                        } else KeyInfo(exists = false)
+                    }
 
                     val publicKey = entry.certificate.publicKey
-                    val mode = keyManager.inferKeyModeFromKeystore(keyAlias)
+                    val mode = keyManager.modeForAlias(keyAlias, publicKey.algorithm)
 
                     val described = describePublicKey(publicKey)
 
@@ -1066,7 +1076,8 @@ class BiometricSignaturePlugin : FlutterPlugin, BiometricSignatureApi, ActivityA
                             probeKeyValidityAndRelease(entry.privateKey, jcaSignatureAlgorithmFor(described))
                             if (xWingKey != null) xWingKeyStore.probeAndRelease(xWingKey)
                             true
-                        } catch (_: KeyPermanentlyInvalidatedException) {
+                        } catch (e: Exception) {
+                            if (!isPermanentKeyFailure(e)) throw e
                             false
                         }
                     } else {
@@ -1077,7 +1088,11 @@ class BiometricSignaturePlugin : FlutterPlugin, BiometricSignatureApi, ActivityA
 
                     val isHybridMode = xWingKey != null || mode == KeyMode.HYBRID_EC
                     val decryptingInfo = if (xWingKey != null) {
-                        FormatUtils.formatOutput(xWingKey.record.spki, keyFormat).value
+                        // A missing native engine cannot open new ciphertext.
+                        // Keep the suite and the key's own validity intact.
+                        if (XWingNative.isAvailable) {
+                            FormatUtils.formatOutput(xWingKey.record.spki, keyFormat).value
+                        } else null
                     } else if (isHybridMode) {
                         val pubBytes = fileIOHelper.readFileIfExists(Constants.ecPubFilename(keyAlias))
                         if (pubBytes != null) {
@@ -1121,12 +1136,7 @@ class BiometricSignaturePlugin : FlutterPlugin, BiometricSignatureApi, ActivityA
             } catch (e: InvalidXWingKey) {
                 // The alias is occupied. Never publish the unverified record
                 // or describe the remaining signer as a classical fallback.
-                callback(Result.success(KeyInfo(
-                    exists = true,
-                    isValid = if (checkValidity) false else null,
-                    isHybridMode = true,
-                    decryptionAlgorithm = DecryptionAlgorithm.X_WING
-                )))
+                callback(Result.success(invalidKeyInfo(checkValidity, xWing = true)))
             } catch (_: Exception) {
                 // KeyInfo has no error code. An unreadable store must not be
                 // mistaken for permission to overwrite a key.
@@ -1134,6 +1144,13 @@ class BiometricSignaturePlugin : FlutterPlugin, BiometricSignatureApi, ActivityA
             }
         }
     }
+
+    private fun invalidKeyInfo(checkValidity: Boolean, xWing: Boolean) = KeyInfo(
+        exists = true,
+        isValid = if (checkValidity) false else null,
+        isHybridMode = if (xWing) true else null,
+        decryptionAlgorithm = if (xWing) DecryptionAlgorithm.X_WING else null
+    )
 
     /**
      * Probes whether [privateKey] is still usable (i.e. not invalidated by new
@@ -1155,7 +1172,8 @@ class BiometricSignaturePlugin : FlutterPlugin, BiometricSignatureApi, ActivityA
         try {
             signature.update(byteArrayOf(0))
             signature.sign()
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            if (isPermanentKeyFailure(e)) throw e
             // A user-authentication-bound key cannot be exercised without a
             // fresh prompt, so finish() fails here, but that failure still
             // finalizes (and frees) the operation. The key itself is valid: it

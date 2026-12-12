@@ -177,23 +177,21 @@ internal fun keyPolicyFor(
 }
 
 /**
- * The user aliases among [keystoreAliases]: `null` for the default signing
- * key, followed by the named ones in sorted order. Master (decryption) keys
- * and keys the plugin doesn't own are skipped.
+ * Signing aliases and orphaned X-Wing aliases, default first. Master
+ * (decryption) keys and keys the plugin doesn't own are skipped.
  */
-internal fun userAliasesFrom(keystoreAliases: Iterable<String>): List<String?> {
+internal fun userAliasesFrom(keystoreAliases: Iterable<String>, xWingFiles: List<File> = emptyList()): List<String?> {
+    val names = keystoreAliases.toSet()
     val defaultAlias = Constants.biometricKeyAlias(null)
-    var hasDefault = false
-    val named = mutableListOf<String>()
-    for (alias in keystoreAliases) {
+    val aliases = xWingAliasesFrom(names, xWingFiles).toMutableSet()
+    for (alias in names) {
         when {
-            alias == defaultAlias -> hasDefault = true
+            alias == defaultAlias -> aliases.add(null)
             alias.startsWith(Constants.KEY_ALIAS_PREFIX) ->
-                named += alias.removePrefix(Constants.KEY_ALIAS_PREFIX)
+                aliases.add(alias.removePrefix(Constants.KEY_ALIAS_PREFIX))
         }
     }
-    named.sort()
-    return if (hasDefault) listOf<String?>(null) + named else named
+    return aliases.sortedWith(nullsFirst(naturalOrder<String>()))
 }
 
 // Some older providers report deletion of an absent entry as a failure.
@@ -274,11 +272,10 @@ class KeyManager(private val appContext: Context, private val fileIO: FileIOHelp
      */
     fun isKeyTypeSupported(type: KeyType): Boolean {
         val spec = keyAlgorithmSpecFor(type)
-        val sdkInt = Build.VERSION.SDK_INT
-        if (sdkInt < spec.minSdk) return false
-        if (!spec.isMlDsa) return true
+        if (!spec.isMlDsa) return Build.VERSION.SDK_INT >= spec.minSdk
+        if (Build.VERSION.SDK_INT < ML_DSA_MIN_SDK) return false
         return mlDsaSupported(
-            sdkInt,
+            Build.VERSION.SDK_INT,
             keystoreFeatureOk = appContext.packageManager.hasSystemFeature(
                 PackageManager.FEATURE_HARDWARE_KEYSTORE,
                 ML_DSA_KEYSTORE_FEATURE_VERSION
@@ -485,13 +482,23 @@ class KeyManager(private val appContext: Context, private val fileIO: FileIOHelp
         keyGen.generateKey()
     }
 
+    // An early v2 pair may never have been opened by this version. Retain
+    // its only reversible name even if deletion stops after the signer.
+    private fun KeyStore.deleteSigner(keyAlias: String?) {
+        val signer = Constants.biometricKeyAlias(keyAlias)
+        if (!containsAlias(signer)) return
+        fileIO.backfillXWingIndex(keyAlias) {
+            fileIO.hasNoBackupFile(xWingRecordFilename(keyAlias)) ||
+                containsAlias(xWingWrapKeyAlias(keyAlias)) || containsAlias(xWingBindingAlias(keyAlias))
+        }
+        deleteIfPresent(signer)
+    }
+
     fun deleteKeysForAlias(keyAlias: String?, stagingXWing: Boolean = false) {
         val keyStore = KeyStore.getInstance(Constants.KEYSTORE_PROVIDER).apply { load(null) }
-        val biometricAlias = Constants.biometricKeyAlias(keyAlias)
-        val masterAlias = Constants.masterKeyAlias(keyAlias)
 
-        keyStore.deleteIfPresent(biometricAlias)
-        keyStore.deleteIfPresent(masterAlias)
+        keyStore.deleteSigner(keyAlias)
+        keyStore.deleteIfPresent(Constants.masterKeyAlias(keyAlias))
 
         listOf(
             Constants.ecWrappedFilename(keyAlias),
@@ -514,12 +521,12 @@ class KeyManager(private val appContext: Context, private val fileIO: FileIOHelp
         // Delete all plugin-managed keys from KeyStore
         val aliases = keyStore.aliases().toList()
         for (alias in aliases) {
-            if (alias.startsWith(Constants.KEY_ALIAS_PREFIX) ||
-                alias.startsWith(Constants.MASTER_KEY_ALIAS_PREFIX) ||
-                alias == "biometric_key" ||
-                alias == "biometric_master_key"
-            ) {
-                keyStore.deleteIfPresent(alias)
+            when {
+                alias == Constants.biometricKeyAlias(null) -> keyStore.deleteSigner(null)
+                alias.startsWith(Constants.KEY_ALIAS_PREFIX) ->
+                    keyStore.deleteSigner(alias.removePrefix(Constants.KEY_ALIAS_PREFIX))
+                alias == Constants.masterKeyAlias(null) || alias.startsWith(Constants.MASTER_KEY_ALIAS_PREFIX) ->
+                    keyStore.deleteIfPresent(alias)
             }
         }
 
@@ -567,21 +574,20 @@ class KeyManager(private val appContext: Context, private val fileIO: FileIOHelp
         } catch (_: Exception) {
             return KeyDescription.UNKNOWN
         }
-        val sdkInt = Build.VERSION.SDK_INT
         // Deprecated in API 31 in favour of securityLevel, which is used there.
         @Suppress("DEPRECATION")
-        val insideSecureHardware = sdkInt < Build.VERSION_CODES.S && info.isInsideSecureHardware
+        val insideSecureHardware = Build.VERSION.SDK_INT < Build.VERSION_CODES.S && info.isInsideSecureHardware
         val securityLevel = keySecurityLevelFor(
-            sdkInt,
-            if (sdkInt >= Build.VERSION_CODES.S) info.securityLevel else null,
+            Build.VERSION.SDK_INT,
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) info.securityLevel else null,
             insideSecureHardware,
             deviceHasStrongBox()
         )
         return keyPolicyFor(
             securityLevel,
             info.isUserAuthenticationRequired,
-            if (sdkInt >= Build.VERSION_CODES.N) info.isInvalidatedByBiometricEnrollment else null,
-            if (sdkInt >= Build.VERSION_CODES.R) info.userAuthenticationType else null
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) info.isInvalidatedByBiometricEnrollment else null,
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) info.userAuthenticationType else null
         )
     }
 
@@ -597,10 +603,19 @@ class KeyManager(private val appContext: Context, private val fileIO: FileIOHelp
         false
     }
 
-    /** The user aliases that have a signing key; see [userAliasesFrom]. */
+    /** Includes interrupted creations and deletions, even without a signer. */
     fun listUserAliases(): List<String?> {
         val keyStore = KeyStore.getInstance(Constants.KEYSTORE_PROVIDER).apply { load(null) }
-        return userAliasesFrom(keyStore.aliases().toList())
+        val names = keyStore.aliases().toList().toSet()
+        val files = fileIO.xWingFiles()
+        val aliases = userAliasesFrom(names, files)
+        val filenames = files.mapTo(mutableSetOf()) { it.name }
+        for (alias in aliases) {
+            if (xWingIndexFilename(alias) !in filenames && hasXWingMaterial(alias, names, filenames)) {
+                fileIO.backfillXWingIndex(alias)
+            }
+        }
+        return aliases
     }
 
     fun keyExistsForAlias(keyAlias: String?): Boolean {
@@ -614,9 +629,13 @@ class KeyManager(private val appContext: Context, private val fileIO: FileIOHelp
         val alias = Constants.biometricKeyAlias(keyAlias)
         if (!keyStore.containsAlias(alias)) return null
         val entry = keyStore.getEntry(alias, null) as? KeyStore.PrivateKeyEntry ?: return null
+        return modeForAlias(keyAlias, entry.certificate.publicKey.algorithm)
+    }
+
+    internal fun modeForAlias(keyAlias: String?, algorithm: String): KeyMode? {
         val filename = Constants.ecWrappedFilename(keyAlias)
         val wrappedExists = safeKeyFilename(filename) && File(appContext.filesDir, filename).exists()
-        return keyModeFor(entry.certificate.publicKey.algorithm, wrappedExists)
+        return keyModeFor(algorithm, wrappedExists)
     }
 
     private fun configurePerOperationAuth(

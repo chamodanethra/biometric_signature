@@ -10,7 +10,10 @@
 // collect its logcat output. flutter test would uninstall it on exit and
 // remove the original Keystore entries. Use flutter test for the open stage.
 //
-// The first stage never replaces an existing alias. The second stage
+// Optionally install a second Android APK without X-Wing between the two
+// stages. Use XWING_UPGRADE_STAGE=disabled and the same payload to verify
+// that the stored pair is preserved while its recipient key is withheld.
+// The prepare stage never replaces an existing alias. The open stage
 // removes only the test pair, after verifying both reads.
 import 'dart:convert';
 
@@ -58,7 +61,7 @@ void main() {
       return;
     }
 
-    expect(_stage, 'open');
+    expect(_stage, anyOf('disabled', 'open'));
     expect(_payload, isNotEmpty);
     final sealed = base64Url.decode(_payload);
     expect(
@@ -68,6 +71,19 @@ void main() {
     expect(before.exists, isTrue);
     expect(before.isValid, isTrue);
     expect(before.decryptionAlgorithm, DecryptionAlgorithm.xWing);
+    if (_stage == 'disabled') {
+      expect(await plugin.supportedDecryptionAlgorithms(),
+          isNot(contains(DecryptionAlgorithm.xWing)));
+      expect(before.publicKey, isNotEmpty);
+      expect(before.decryptingPublicKey, isNull);
+      final result = await plugin.decryptBytes(
+        keyAlias: _alias,
+        payload: sealed,
+        config: DecryptConfig(info: _info(before.publicKey!)),
+      );
+      expect(result.code, BiometricError.notSupported, reason: result.error);
+      return;
+    }
     expect(before.decryptingPublicKey, isNotEmpty);
     expect(before.requiresAuthentication, isFalse);
     for (var read = 1; read <= 2; read++) {

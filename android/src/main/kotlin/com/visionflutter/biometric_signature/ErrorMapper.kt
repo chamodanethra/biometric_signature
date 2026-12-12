@@ -1,8 +1,52 @@
 package com.visionflutter.biometric_signature
 
+import android.os.Build
+import android.security.KeyStoreException
 import android.security.keystore.KeyPermanentlyInvalidatedException
+import android.security.keystore.UserNotAuthenticatedException
+import androidx.annotation.RequiresApi
 import androidx.biometric.BiometricManager
+import java.io.IOException
+import java.security.InvalidKeyException
+import java.security.ProviderException
+import java.security.UnrecoverableKeyException
 import kotlinx.coroutines.CancellationException
+
+@RequiresApi(Build.VERSION_CODES.TIRAMISU)
+internal fun isPermanentKeystoreError(code: Int, transient: Boolean): Boolean =
+    !transient && (code == KeyStoreException.ERROR_KEY_CORRUPTED ||
+        code == KeyStoreException.ERROR_KEY_DOES_NOT_EXIST)
+
+// Android often wraps the useful error in a JCA exception. A typed provider
+// error takes precedence over the generic wrapper. Before API 33 providers
+// may expose only an unrecoverable entry or an invalid key at initialization.
+private fun keyFailureCode(error: Throwable, storedKey: Boolean): BiometricError? {
+    val causes = generateSequence(error) { it.cause }.take(10).toList()
+    if (causes.any { it is XWingAccessException }) return BiometricError.NOT_AVAILABLE
+    if (causes.any { it is KeyPermanentlyInvalidatedException }) return BiometricError.KEY_INVALIDATED
+    if (causes.any { it is UserNotAuthenticatedException }) return BiometricError.AUTHENTICATION_FAILED
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+        val failure = causes.filterIsInstance<KeyStoreException>().firstOrNull()
+        if (failure != null) return when {
+            isPermanentKeystoreError(failure.numericErrorCode, failure.isTransientFailure) ->
+                BiometricError.KEY_INVALIDATED
+            failure.requiresUserAuthentication() -> BiometricError.AUTHENTICATION_FAILED
+            else -> BiometricError.NOT_AVAILABLE
+        }
+    }
+    // Don't infer damage from an I/O outage, a provider failure, a subclass
+    // such as KeyNotYetValidException, or an invalid caller-supplied key.
+    if (causes.any { it is java.security.KeyStoreException }) return BiometricError.NOT_AVAILABLE
+    val rejected = causes.any {
+        it is UnrecoverableKeyException || (storedKey && it.javaClass == InvalidKeyException::class.java)
+    }
+    if (!rejected) return null
+    if (causes.any { it is IOException || it is ProviderException }) return BiometricError.NOT_AVAILABLE
+    return BiometricError.KEY_INVALIDATED
+}
+
+internal fun isPermanentKeyFailure(error: Throwable): Boolean =
+    keyFailureCode(error, storedKey = true) == BiometricError.KEY_INVALIDATED
 
 /**
  * Thrown when the key material an operation needs is missing for the alias: the
@@ -59,9 +103,9 @@ object ErrorMapper {
         val msg = e.message ?: ""
         val causeCode = e.cause?.message?.toIntOrNull()
 
+        keyFailureCode(e, storedKey = false)?.let { return it }
         return when {
             e is InvalidXWingKey -> BiometricError.KEY_INVALIDATED
-            e is XWingAccessException -> BiometricError.NOT_AVAILABLE
             e is XWingUnavailableException -> BiometricError.NOT_SUPPORTED
             e is PromptNotInteractiveException -> BiometricError.NOT_INTERACTIVE
             msg.contains("BIOMETRIC_ERROR_NONE_ENROLLED") -> BiometricError.NOT_ENROLLED
@@ -81,8 +125,6 @@ object ErrorMapper {
             causeCode == 13 -> BiometricError.USER_CANCELED
             causeCode == 14 -> BiometricError.PASSCODE_NOT_SET
             causeCode == 15 -> BiometricError.SECURITY_UPDATE_REQUIRED
-
-            e is KeyPermanentlyInvalidatedException -> BiometricError.KEY_INVALIDATED
 
             e is KeyNotFoundException -> BiometricError.KEY_NOT_FOUND
 

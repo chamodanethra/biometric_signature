@@ -19,7 +19,8 @@ internal class StoredXWingKey(
     val alias: String?,
     val record: XWingRecord,
     val wrapKey: SecretKey,
-    val legacySigner: ByteArray? = null
+    val legacySigner: ByteArray? = null,
+    val recoveryBinding: SecretKey? = null
 )
 
 /**
@@ -97,7 +98,7 @@ internal class XWingKeyStore(private val fileIO: FileIOHelper) {
 
     // Commit the marker last. During migration a crash before this step
     // leaves the original dev.1/dev.2 file and AES entry usable, so the next
-    // successful open can retry. Never accept a legacy file once marked.
+    // successful open can retry. Sync the alias before changing any keys.
     private fun commitRecord(alias: String?, record: XWingRecord, signer: () -> ByteArray) {
         val bytes = ByteArray(32).also(SecureRandom()::nextBytes)
         try {
@@ -106,6 +107,7 @@ internal class XWingKeyStore(private val fileIO: FileIOHelper) {
                 .setDigests(KeyProperties.DIGEST_SHA256)
                 .build()
             fileIO.stageXWingRecord(xWingRecordFilename(alias), record) {
+                fileIO.writeXWingIndex(alias)
                 record.bindingTag(key, alias, signer())
             }
             keyStore().setEntry(xWingBindingAlias(alias), KeyStore.SecretKeyEntry(key), protection)
@@ -145,15 +147,19 @@ internal class XWingKeyStore(private val fileIO: FileIOHelper) {
         val hasWrap = store.containsAlias(xWingWrapKeyAlias(alias))
         val hasLegacyWrap = store.containsAlias(legacyXWingWrapKeyAlias(alias))
         val hasBinding = store.containsAlias(xWingBindingAlias(alias))
+        if (hasFile || hasWrap || hasBinding) fileIO.backfillXWingIndex(alias)
         val signer by lazy(readSigner)
         val state = xWingState(hasWrap, hasLegacyWrap, hasFile, hasLegacyFile, hasBinding) { signer != null }
         if (state == XWingState.ABSENT) return null
         val signerBytes = signer?.encoded ?: throw InvalidXWingKey()
         val wrapAlias = if (hasWrap) xWingWrapKeyAlias(alias) else legacyXWingWrapKeyAlias(alias)
         val wrap = store.getKey(wrapAlias, null) as? SecretKey ?: throw InvalidXWingKey()
-        if (state == XWingState.LEGACY) {
+        if (state == XWingState.LEGACY || state == XWingState.RECOVERABLE) {
             val record = XWingRecord.decode(fileIO.readXWingFile(legacyFile!!)) ?: throw InvalidXWingKey()
-            return StoredXWingKey(alias, record, wrap, signerBytes)
+            val binding = if (state == XWingState.RECOVERABLE) {
+                store.getKey(xWingBindingAlias(alias), null) as? SecretKey ?: throw InvalidXWingKey()
+            } else null
+            return StoredXWingKey(alias, record, wrap, signerBytes, binding)
         }
         val binding = store.getKey(xWingBindingAlias(alias), null) as? SecretKey ?: throw InvalidXWingKey()
         val record = verifiedXWingRecord(fileIO.readXWingFile(file), binding, alias, signerBytes)
@@ -164,9 +170,8 @@ internal class XWingKeyStore(private val fileIO: FileIOHelper) {
         read()
     } catch (e: InvalidXWingKey) {
         throw e
-    } catch (e: KeyPermanentlyInvalidatedException) {
-        throw InvalidXWingKey()
     } catch (e: Exception) {
+        if (isPermanentKeyFailure(e)) throw InvalidXWingKey()
         // An I/O or Keystore outage is not evidence that the key is gone.
         throw XWingAccessException(e)
     }
@@ -195,7 +200,8 @@ internal class XWingKeyStore(private val fileIO: FileIOHelper) {
         val cipher = prepareUnseal(stored)
         try {
             cipher.doFinal()
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            if (isPermanentKeyFailure(e)) throw e
             // Expected: there is no tag to check, or no authentication for it.
         }
     }
@@ -262,7 +268,17 @@ internal class XWingKeyStore(private val fileIO: FileIOHelper) {
 
     private fun upgradeLegacy(stored: StoredXWingKey, signer: ByteArray) {
         try {
-            commitRecord(stored.alias, stored.record) { signer }
+            val binding = stored.recoveryBinding
+            if (binding == null) {
+                commitRecord(stored.alias, stored.record) { signer }
+            } else {
+                // The old rename was lost. Reuse the surviving binding only
+                // after both the GCM record and the HPKE message verified.
+                fileIO.writeXWingIndex(stored.alias)
+                fileIO.stageXWingRecord(xWingRecordFilename(stored.alias), stored.record) {
+                    stored.record.bindingTag(binding, stored.alias, signer)
+                }
+            }
             legacyXWingRecordFilename(stored.alias)?.let { fileIO.deleteNoBackupFile(it) }
         } catch (_: Exception) {
             // Opportunistic migration only. Never discard a successfully
@@ -277,6 +293,7 @@ internal class XWingKeyStore(private val fileIO: FileIOHelper) {
         fileIO.deleteNoBackupFile(xWingRecordFilename(alias), includeTemporary = !staging)
         legacyXWingRecordFilename(alias)?.let { fileIO.deleteNoBackupFile(it) }
         store.deleteIfPresent(xWingBindingAlias(alias))
+        if (!staging) fileIO.deleteNoBackupFile(xWingIndexFilename(alias))
     }
 
     fun deleteAll() {
