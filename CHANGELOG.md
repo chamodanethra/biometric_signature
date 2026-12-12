@@ -11,15 +11,20 @@ This pre-release builds on 14.1.0-dev.2 and hardens X-Wing key storage, recovery
 ### Fixed
 
 * Android and Apple serialize key operations across Flutter engines in one process and check the signer and decryption records together. Detected incomplete X-Wing pairs keep the alias occupied, withhold public keys and block classical fallback. Unreadable key metadata can raise a `notAvailable` platform exception. Single and bulk deletion report cleanup failures.
-* Android stages sealed records under bounded filenames, authenticates them with a Keystore HMAC and reports effective enrollment behavior for credential-enabled keys.
+* Android syncs sealed records and their directory before committing the Keystore binding. If a preview upgrade lost the new file, a verified decryption can finish the upgrade from the original pair. A corrupt replacement still fails verification.
+* Android lists indexed X-Wing remnants even if the signing key is gone. It distinguishes permanently unusable keys from temporary Keystore errors and reports effective enrollment behavior for credential-enabled keys.
+* Android builds without the X-Wing provider keep the stored algorithm and withhold the recipient public key. The Gradle property accepts `true` or `false` regardless of case or surrounding whitespace and rejects other values.
 * Android prompts always answer, so a pending prompt can't stall other key operations. A prompt requested while the app is in the background fails with `notInteractive`, one whose activity is destroyed stops waiting, and `simplePrompt` waits for other prompts instead of taking over their result.
 * Apple checks individual Keychain accounts during bulk removal, separates policy and RSA metadata for the unnamed alias and the literal `default`, and rejects HPKE info before legacy RSA migration. Ambiguous old settings cannot establish how a user authenticated. An RSA signer whose public key was set aside keeps its X-Wing key, and its next signature restores the public key.
+* Apple resolves duplicate metadata after an app rollback, preserves legacy v2.x RSA decryption when stale settings have no owner, and reports inaccessible ML-DSA records as `notAvailable`. Modern RSA keys still require OAEP.
+* Apple keys created before 13.0.0 can report `authenticationType: unknown` even after successful authentication. When the required policy record is missing or unreadable, `getKeyInfo` leaves `requiresAuthentication` unset.
 * Both Apple podspecs now use the repository’s `biometric_signature-v<version>` Git tag format for their source.
 * The README senders validate the X-Wing SPKI before raw import, including Java with Bouncy Castle 1.86 and 1.87. Clarified software seed handling, enrollment limits, HPKE Base mode and the scope of signing-key attestation.
 
 ### Examples and verification
 
 * Secure Vault binds X-Wing registration to an expiring, single-use challenge. It checks the live pair and registration before writing or replacing sealed items and preserves cached data on failed cleanup.
+* The examples offer a retry when key information is unavailable and retain records after incomplete deletion. Secure Vault distinguishes a damaged X-Wing pair from a missing provider.
 * Added lifecycle, provider-selection and upgrade tests, plus CI checks for vendoring, native packaging, platform key operations and sender interoperability.
 
 ## [14.1.0-dev.2] - 2026-12-12

@@ -66,10 +66,19 @@ keys, seeds, PINs or sensitive payloads to an issue.
 * Run `integration_test/apple_key_lifecycle_test.dart` with `BIOMETRIC=true` on
   iOS and an entitled, signed Mac. Set `ISOLATED_KEYCHAIN=true` only in a fresh
   example environment. The bulk test deletes every plugin alias in that environment.
-* Use [the two-stage upgrade test](example/integration_test/xwing_upgrade_test.dart)
+* Run [the Apple rollback test](example/integration_test/apple_metadata_rollback_test.dart)
+  on a disposable simulator. Keep the Keychain across the dev.3, 14.0.0 and
+  dev.3 installs. Repeat with `NAMED_DEFAULT=true` to cover both alias names.
+* On iOS hardware, create an ECDSA key with 12.1.0 and device credentials
+  disabled. Upgrade in place and sign with it. A missing authentication policy
+  should yield `requiresAuthentication: null` and `authenticationType: unknown`
+  even if the system prompted for Face ID.
+* Use [the X-Wing upgrade test](example/integration_test/xwing_upgrade_test.dart)
   with the same application identifier and signing identity. Prepare on dev.2,
-  update in place and open twice. Test a portable-to-CryptoKit OS upgrade as well.
-  Confirm that restoring a temporarily omitted provider restores access.
+  update in place and open twice. On Android, also install a build without the
+  provider between those steps and run `XWING_UPGRADE_STAGE=disabled` with the
+  original payload. Restore the provider for the open stage. Test a
+  portable-to-CryptoKit OS upgrade as well.
 * Interrupt replacement between storage writes and retry cleanup. Check that a
   partial pair cannot sign, publish a recipient key or decrypt classically. Verify
   the old key still works when preparation fails. Rotate durable data under a

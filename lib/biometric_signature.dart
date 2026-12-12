@@ -231,7 +231,8 @@ class BiometricSignature {
   /// This is a destructive operation. Use [deleteKeys] with a specific
   /// alias for targeted deletion.
   ///
-  /// Returns `true` if all keys were deleted.
+  /// Returns `true` if all keys were deleted. A failed attempt may delete
+  /// some keys. Keep your records until you can confirm cleanup.
   Future<bool> deleteAllKeys() async {
     return BiometricSignaturePlatform.instance.deleteAllKeys();
   }
@@ -242,6 +243,13 @@ class BiometricSignature {
   /// `null`. Use this to find keys your app's own records have lost track
   /// of, e.g. on iOS/macOS, where keychain keys survive an uninstall that
   /// clears the app's preferences.
+  ///
+  /// On Android, an X-Wing alias can still be listed after losing its
+  /// signer. Older digest-only remnants without an alias index cannot be
+  /// enumerated. Use [deleteKeys] with the original alias if known.
+  ///
+  /// Temporary store errors can throw a `PlatformException` with code
+  /// `notAvailable`. Retry before treating the inventory as empty.
   ///
   /// On Windows, the plugin tracks aliases in the app's local settings,
   /// which are deleted on uninstall while Windows Hello keys are not. After a
@@ -275,8 +283,12 @@ class BiometricSignature {
   ///
   /// Returns a [KeyInfo] with key metadata. On Android and Apple a damaged
   /// X-Wing pair still occupies its alias and withholds public keys.
-  /// A temporary store error can throw a PlatformException. Retry before
-  /// deciding to rotate or delete a key.
+  /// On Android, a build without X-Wing support still reports the stored
+  /// algorithm but withholds the decryption public key. Restore the provider
+  /// before using this pair.
+  ///
+  /// A temporary store error can throw a `PlatformException` with code
+  /// `notAvailable`. Retry before deciding to rotate or delete a key.
   Future<KeyInfo> getKeyInfo({
     String? keyAlias,
     bool checkValidity = false,
@@ -292,7 +304,9 @@ class BiometricSignature {
   /// Checks whether a hardware-backed signing key currently exists.
   ///
   /// [keyAlias] specifies which key to check. Defaults to the default alias.
-  /// This is a convenience wrapper around [getKeyInfo].
+  /// This is a convenience wrapper around [getKeyInfo]. A temporary store
+  /// error can throw a `PlatformException` with code `notAvailable`. Retry
+  /// before treating the key as missing.
   Future<bool> biometricKeyExists({
     String? keyAlias,
     bool checkValidity = false,

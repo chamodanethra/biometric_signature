@@ -460,7 +460,9 @@ biometricSignature.xwing=true
 The Android Gradle Plugin uses the NDK and CMake to build
 `libbiometric_signature_xwing.so` (about 50–75 KB per ABI, 16 KB page alignment).
 The API Explorer and Secure Vault examples enable it. Omit the property or set it
-to `false` to skip this native build.
+to `false` to skip this native build. Gradle ignores surrounding whitespace
+and letter case. Other values fail the build so a typo cannot silently disable
+X-Wing.
 
 **Apple with CocoaPods** — Add `ENV['BIOMETRIC_SIGNATURE_XWING'] = 'true'` near
 the start of the app's Podfile and run `pod install` in the corresponding platform
@@ -1359,7 +1361,7 @@ Deletes all biometric key material across all aliases. This is a destructive ope
 
 - **Returns**: `Future<bool>`.
   - `true`: All keys were successfully deleted.
-  - `false`: Deletion failed due to a system error.
+  - `false`: Cleanup was incomplete. Some keys may have been deleted. Keep your records and retry before resetting account or server data.
 
 ```dart
 final deleted = await biometricSignature.deleteAllKeys();
@@ -1375,6 +1377,8 @@ Lists the aliases that currently have a key, without prompting. The default alia
 Use it to find keys your app's own records have lost track of. On iOS/macOS, keychain keys survive an uninstall that clears the app's preferences, so after a reinstall the keys are still there but your list of aliases isn't.
 
 - **Returns**: `Future<List<String?>>`.
+- A temporary store error can throw `PlatformException` with code `notAvailable`. Retry before assuming the list is empty.
+- Android keeps an X-Wing alias index in app-private, no-backup storage so you can find and delete incomplete pairs even when the signer is gone. Older remnants with only a digest and no index have no recoverable alias name. Use `deleteKeys(keyAlias: ...)` if you know it.
 
 > **Windows**: Windows Hello can't enumerate keys, so the plugin tracks aliases in the app's local settings. An uninstall deletes those settings but not the Windows Hello keys, so after a reinstall only the default key is listed.
 
@@ -1458,6 +1462,10 @@ if (!algorithms.contains(DecryptionAlgorithm.xWing)) {
 
 Retrieves detailed information about existing biometric keys without prompting for authentication.
 
+A temporary store error can throw `PlatformException` with code `notAvailable`. Retry before deciding whether to replace a key. A permanently broken key can still occupy its alias with `exists: true` and `isValid: false` when checked. A damaged X-Wing pair withholds both public keys.
+
+If an Android build lacks the X-Wing provider, an intact pair still reports `decryptionAlgorithm: xWing` and its signing public key. The plugin withholds `decryptingPublicKey` until you restore the provider. Check `supportedDecryptionAlgorithms()` before encrypting new data.
+
 - **Parameters**:
   - `keyAlias`: Which key to query. Defaults to the default alias.
   - `checkValidity`: Whether to verify the key hasn't been invalidated by biometric changes. Default is `false`.
@@ -1508,13 +1516,13 @@ The other three fields report the key's **effective** policy, which can differ f
 - `invalidatedByBiometricEnrollment` indicates whether the key is tied to biometric enrollment. This is always true for authenticated Android API 23 keys and false when Android API 30+ or Apple keys accept device credentials.
 - `allowsDeviceCredentials`: whether the device PIN, pattern or passcode can unlock the key. Android 10 and older can't bind a key to both a biometric and the device credential, so `useDeviceCredentials` is ignored there and this is `false`.
 
-The last two are `null` when the key needs no authentication and on Windows. On iOS/macOS they can also be `null` for keys created by older plugin versions that didn't record them.
+The last two are `null` when the key needs no authentication and on Windows. On iOS/macOS they can also be `null` for keys created by older plugin versions that didn't record them. If a legacy Apple key's authentication policy cannot be verified, `requiresAuthentication` is `null` and a successful signature or decryption can report `authenticationType: unknown`.
 
 A server that requires StrongBox or the TEE should not rely on `securityLevel` alone: a modified client can report anything. Use [Hardware Key Attestation](#hardware-key-attestation) for proof.
 
 ### `biometricKeyExists({ keyAlias, checkValidity })`
 
-Convenience method that wraps `getKeyInfo()` and returns a simple boolean.
+Convenience method that wraps `getKeyInfo()` and returns a simple boolean. The same temporary store errors can throw `PlatformException` with code `notAvailable`. Retry before treating a key as missing.
 
 - **Parameters**:
   - `keyAlias`: Which key to check. Defaults to the default alias.
