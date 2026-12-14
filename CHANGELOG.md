@@ -24,6 +24,7 @@ This minor release adds post-quantum decryption keys (preview), `decryptBytes` a
 * Apple authenticates and reads a v2.x RSA key before migrating it, so a cancelled prompt changes nothing, and a rollback removes the EC wrapper first. ML-DSA aliases are reserved before their key is saved and keep their marker until deletion is verified.
 * Windows reserves an alias before Windows Hello prompts, never returns a partial alias list, keeps the original credential names so existing keys stay reachable, and still reads the `__default__` marker written before 13.3.0.
 * The README's server verification snippets require a fresh, single-use challenge, parse Base64 strictly, accept only 2048- and 3072-bit RSA keys and return `false` on malformed input. A warning explains what `openssl dgst` doesn't check.
+* The API Explorer no longer sends a payload sealed to a key that a later `createKeys` or `deleteKeys` replaced, which Android reported as `invalidInput`. Its Decrypt screen reads the new key and asks you to encrypt again. The examples' `invalidInput` guidance now names the X-Wing causes.
 
 ## [14.1.0-dev.3] - 2026-12-12
 

@@ -22,18 +22,38 @@ class PluginCallException implements Exception {
   String toString() => '$method threw: $error';
 }
 
+/// Told that the key under `alias` (every key when `all`) may have changed.
+typedef KeysChangedCallback = void Function(String? alias, {bool all});
+
 /// [BiometricSignature] with every call recorded in a [CallLog].
 ///
 /// The method signatures mirror [BiometricSignature] exactly, so screens
 /// read like ordinary plugin code.
 class TracedApi {
-  /// Wraps [api], recording into [log].
-  TracedApi(this._api, this.log);
+  /// Wraps [api], recording into [log]. [onKeysChanged] is called after
+  /// every `createKeys` or `deleteKeys` call, whatever its outcome, with its
+  /// alias, and with `all: true` after `deleteAllKeys`: a failed call may
+  /// already have replaced or removed keys.
+  TracedApi(this._api, this.log, {KeysChangedCallback? onKeysChanged})
+      : _onKeysChanged = onKeysChanged;
 
   final BiometricSignature _api;
 
+  final KeysChangedCallback? _onKeysChanged;
+
   /// Where calls are recorded.
   final CallLog log;
+
+  /// Runs [call], then reports that the keys under [alias] (every alias when
+  /// [all]) may have changed.
+  Future<T> _changingKeys<T>(Future<T> Function() call,
+      {String? alias, bool all = false}) async {
+    try {
+      return await call();
+    } finally {
+      _onKeysChanged?.call(alias, all: all);
+    }
+  }
 
   Future<T> _trace<T>({
     required String method,
@@ -201,22 +221,24 @@ class TracedApi {
     KeyFormat keyFormat = KeyFormat.base64,
     String? promptMessage,
   }) =>
-      _trace(
-        method: 'createKeys',
-        resultType: 'KeyCreationResult',
-        args: _args({
-          'keyAlias': _str(keyAlias),
-          'config': createKeysConfigArg(config),
-          'keyFormat': EnumArg('KeyFormat', keyFormat),
-          'promptMessage': _str(promptMessage),
-        }),
-        run: () => _api.createKeys(
-          keyAlias: keyAlias,
-          config: config,
-          keyFormat: keyFormat,
-          promptMessage: promptMessage,
-        ),
-      );
+      _changingKeys(
+          alias: keyAlias,
+          () => _trace(
+                method: 'createKeys',
+                resultType: 'KeyCreationResult',
+                args: _args({
+                  'keyAlias': _str(keyAlias),
+                  'config': createKeysConfigArg(config),
+                  'keyFormat': EnumArg('KeyFormat', keyFormat),
+                  'promptMessage': _str(promptMessage),
+                }),
+                run: () => _api.createKeys(
+                  keyAlias: keyAlias,
+                  config: config,
+                  keyFormat: keyFormat,
+                  promptMessage: promptMessage,
+                ),
+              ));
 
   /// See [BiometricSignature.createSignature].
   Future<SignatureResult> createSignature({
@@ -330,20 +352,24 @@ class TracedApi {
       );
 
   /// See [BiometricSignature.deleteKeys].
-  Future<bool> deleteKeys({String? keyAlias}) => _trace(
-        method: 'deleteKeys',
-        resultType: 'bool',
-        args: _args({'keyAlias': _str(keyAlias)}),
-        run: () => _api.deleteKeys(keyAlias: keyAlias),
-      );
+  Future<bool> deleteKeys({String? keyAlias}) => _changingKeys(
+      alias: keyAlias,
+      () => _trace(
+            method: 'deleteKeys',
+            resultType: 'bool',
+            args: _args({'keyAlias': _str(keyAlias)}),
+            run: () => _api.deleteKeys(keyAlias: keyAlias),
+          ));
 
   /// See [BiometricSignature.deleteAllKeys].
-  Future<bool> deleteAllKeys() => _trace(
-        method: 'deleteAllKeys',
-        resultType: 'bool',
-        args: const [],
-        run: _api.deleteAllKeys,
-      );
+  Future<bool> deleteAllKeys() => _changingKeys(
+      all: true,
+      () => _trace(
+            method: 'deleteAllKeys',
+            resultType: 'bool',
+            args: const [],
+            run: _api.deleteAllKeys,
+          ));
 
   /// See [BiometricSignature.listKeyAliases].
   Future<List<String?>> listKeyAliases() => _trace(

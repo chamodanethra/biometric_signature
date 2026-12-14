@@ -187,9 +187,12 @@ ErrorGuidance guidanceFor(BiometricError? code) {
       return ErrorGuidance(
         code: c,
         title: 'Invalid request',
-        message: 'The request was rejected before any prompt — for example '
-            'a payload that is not valid base64 or hex, or an attestation '
-            'challenge outside 1–128 bytes.',
+        message: 'The request was rejected. Before any prompt: a payload '
+            'that is not valid base64 or hex, or an attestation challenge '
+            'outside 1–128 bytes. After the prompt, for an X-Wing key: a '
+            'payload sealed to another key (for example one this alias had '
+            'before) or with a different HPKE info, or decrypted data that '
+            'is not text, which needs decryptBytes.',
         action: RecoveryAction.fixInput,
         isTransient: false,
         emittedOn: _all,

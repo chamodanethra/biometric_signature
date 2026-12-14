@@ -231,6 +231,45 @@ void main() {
     expect(find.byKey(const ValueKey('decrypt.roundtrip')), findsNothing);
   });
 
+  testWidgets('a replaced X-Wing key is resealed to, not sent old payloads',
+      (tester) async {
+    final fake = await _pumpExplorer(tester, DevicePlatform.android);
+
+    await _go(tester, ExplorerDestination.keys);
+    await _tapKey(tester, 'keys.preset.postQuantumDecryption');
+    await _tapKey(tester, 'keys.create');
+    final first = fake.keyFor('explorer_a')!.xWingKey;
+    expect(first, isNotNull);
+
+    await _go(tester, ExplorerDestination.decrypt);
+    await _tapKey(tester, 'decrypt.encrypt');
+    await _tapKey(tester, 'decrypt.run');
+    expect(find.text('Round trip OK: decryptedData equals the plaintext'),
+        findsOneWidget);
+
+    // Another preset replaces the key under the same alias.
+    await _go(tester, ExplorerDestination.keys);
+    await _tapKey(tester, 'keys.preset.bestAvailable');
+    await _tapKey(tester, 'keys.create');
+    final second = fake.keyFor('explorer_a')!.xWingKey;
+    expect(second, isNotNull);
+    expect(second, isNot(same(first)));
+
+    // The payload sealed to the old key is no longer offered.
+    await _go(tester, ExplorerDestination.decrypt);
+    final calls = fake.calls.length;
+    await _tapKey(tester, 'decrypt.run');
+    expect(fake.calls.length, calls);
+    expect(find.byType(ErrorBanner), findsNothing);
+
+    // Encrypting again seals to the new key, which opens it.
+    await _tapKey(tester, 'decrypt.encrypt');
+    await _tapKey(tester, 'decrypt.run');
+    expect(find.text('Round trip OK: decryptedData equals the plaintext'),
+        findsOneWidget);
+    expect(find.byType(ErrorBanner), findsNothing);
+  });
+
   testWidgets('X-Wing on a device without it is flagged and rejected',
       (tester) async {
     final fake = await _pumpExplorer(tester, DevicePlatform.android);
