@@ -100,9 +100,11 @@ jobs:
                      if ".iOS-" in k and int(k.split(".iOS-")[-1].split("-")[0]) >= 26
                      for d in devices[k] if d["name"].startswith("iPhone")))')
           xcrun simctl bootstatus "$device" -b
-          flutter test integration_test/xwing_decryption_test.dart -d "$device" --dart-define=EXPECT_XWING=true
-          flutter test integration_test/key_types_test.dart -d "$device" --dart-define=EXPECT_ML_DSA=true
-          flutter test integration_test/apple_key_lifecycle_test.dart -d "$device" --dart-define=ISOLATED_KEYCHAIN=true
+          # Relaunches a test that stalls after its build (flutter/flutter#181771).
+          run=../tool/run_simulator_integration_test.sh
+          "$run" "$device" integration_test/xwing_decryption_test.dart --dart-define=EXPECT_XWING=true
+          "$run" "$device" integration_test/key_types_test.dart --dart-define=EXPECT_ML_DSA=true
+          "$run" "$device" integration_test/apple_key_lifecycle_test.dart --dart-define=ISOLATED_KEYCHAIN=true
           test ! -e build/ios/Debug-iphonesimulator/biometric_signature_xwing.o
       - name: Build a portable iOS release without signing
         working-directory: example
