@@ -4,8 +4,13 @@ import android.content.Context
 import android.content.pm.PackageManager
 import android.os.Build
 import android.security.keystore.KeyGenParameterSpec
+import android.security.keystore.KeyInfo
+import android.security.keystore.KeyPermanentlyInvalidatedException
 import android.security.keystore.KeyProperties
+import android.security.keystore.UserNotAuthenticatedException
 import java.io.File
+import java.security.GeneralSecurityException
+import java.security.InvalidKeyException
 import java.security.KeyPair
 import java.security.KeyFactory
 import java.security.KeyPairGenerator
@@ -17,6 +22,7 @@ import java.security.cert.Certificate
 import java.security.cert.X509Certificate
 import java.security.spec.ECGenParameterSpec
 import java.security.spec.RSAKeyGenParameterSpec
+import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 
 /**
@@ -201,6 +207,65 @@ internal fun KeyStore.deleteIfPresent(alias: String) {
         deleteEntry(alias)
         check(!containsAlias(alias)) { "Failed to remove a Keystore entry" }
     }
+}
+
+private fun rsaEncryptionPaddings(privateKey: PrivateKey): Array<String>? = try {
+    KeyFactory.getInstance(privateKey.algorithm, Constants.KEYSTORE_PROVIDER)
+        .getKeySpec(privateKey, KeyInfo::class.java)
+        .encryptionPaddings
+} catch (_: Exception) {
+    null
+}
+
+/**
+ * Opens the cipher used to decrypt an RSA payload, preferring OAEP with both digests pinned.
+ *
+ * Inspects [KeyInfo.encryptionPaddings] (failing closed with `allowsPkcs1 = false` if unreadable)
+ * so PKCS#1 v1.5 is only attempted for legacy keys that explicitly authorize it.
+ * [KeyPermanentlyInvalidatedException] and [UserNotAuthenticatedException] are always rethrown
+ * directly instead of triggering any transformation fallback.
+ */
+internal fun openRsaDecryptCipher(
+    privateKey: PrivateKey,
+    encryptionPaddings: Array<String>? = rsaEncryptionPaddings(privateKey),
+    cipherFactory: (String) -> Cipher = { Cipher.getInstance(it) }
+): Cipher {
+    val allowsOaep = encryptionPaddings == null ||
+        encryptionPaddings.contains(KeyProperties.ENCRYPTION_PADDING_RSA_OAEP)
+    val allowsPkcs1 = encryptionPaddings?.contains(KeyProperties.ENCRYPTION_PADDING_RSA_PKCS1) == true
+
+    var oaepFailure: GeneralSecurityException? = null
+    if (allowsOaep) {
+        try {
+            return cipherFactory(Constants.RSA_OAEP_TRANSFORMATION).apply {
+                init(Cipher.DECRYPT_MODE, privateKey, Constants.RSA_OAEP_SHA256_MGF1_SHA1)
+            }
+        } catch (e: KeyPermanentlyInvalidatedException) {
+            throw e
+        } catch (e: UserNotAuthenticatedException) {
+            throw e
+        } catch (e: GeneralSecurityException) {
+            try {
+                return cipherFactory(Constants.RSA_OAEP_SHA256_TRANSFORMATION).apply {
+                    init(Cipher.DECRYPT_MODE, privateKey)
+                }
+            } catch (fallbackError: KeyPermanentlyInvalidatedException) {
+                throw fallbackError
+            } catch (fallbackError: UserNotAuthenticatedException) {
+                throw fallbackError
+            } catch (fallbackError: GeneralSecurityException) {
+                oaepFailure = fallbackError
+            }
+        }
+    }
+
+    if (allowsPkcs1) {
+        return cipherFactory(Constants.RSA_PKCS1_TRANSFORMATION).apply {
+            init(Cipher.DECRYPT_MODE, privateKey)
+        }
+    }
+
+    throw oaepFailure ?: InvalidKeyException("RSA key does not authorize OAEP decryption")
 }
 
 class KeyManager(private val appContext: Context, private val fileIO: FileIOHelper) {

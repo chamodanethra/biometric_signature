@@ -345,7 +345,7 @@ enum class KeyFormat {
   kPem = 1,
   // Hexadecimal-encoded DER.
   kHex = 2,
-  // Raw DER bytes (returned via `publicKeyBytes`).
+  // Raw DER bytes (returned via publicKeyBytes on [KeyCreationResult]; [KeyInfo] and [SignatureResult] have no byte field and return Base64 in publicKey).
   kRaw = 3
 };
 

@@ -469,7 +469,7 @@ enum class KeyFormat(val raw: Int) {
   PEM(1),
   /** Hexadecimal-encoded DER. */
   HEX(2),
-  /** Raw DER bytes (returned via `publicKeyBytes`). */
+  /** Raw DER bytes (returned via publicKeyBytes on [KeyCreationResult]; [KeyInfo] and [SignatureResult] have no byte field and return Base64 in publicKey). */
   RAW(3);
 
   companion object {

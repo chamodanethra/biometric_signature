@@ -7,6 +7,7 @@ import java.security.ProviderException
 import java.security.UnrecoverableKeyException
 import javax.crypto.AEADBadTagException
 import javax.crypto.BadPaddingException
+import javax.crypto.IllegalBlockSizeException
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -60,5 +61,31 @@ class KeyFailureTest {
         // KeyStoreException that Android 13+ attaches to these on a device.
         assertEquals(BiometricError.UNKNOWN, ErrorMapper.mapToBiometricError(BadPaddingException()))
         assertEquals(BiometricError.UNKNOWN, ErrorMapper.mapToBiometricError(AEADBadTagException()))
+    }
+
+    @Test
+    fun `padding and block size errors return generic Decryption failed message without provider details`() {
+        val badPadding = BadPaddingException("OAEP decoding error")
+        assertEquals(BiometricError.UNKNOWN, ErrorMapper.mapToBiometricError(badPadding))
+        assertEquals("Decryption failed", ErrorMapper.safeErrorMessage(badPadding))
+
+        val aeadBadTag = AEADBadTagException("mac check failed")
+        assertEquals(BiometricError.UNKNOWN, ErrorMapper.mapToBiometricError(aeadBadTag))
+        assertEquals("Decryption failed", ErrorMapper.safeErrorMessage(aeadBadTag))
+
+        val illegalBlockSize = IllegalBlockSizeException("Data must not be longer than 256 bytes")
+        assertEquals(BiometricError.UNKNOWN, ErrorMapper.mapToBiometricError(illegalBlockSize))
+        assertEquals("Decryption failed", ErrorMapper.safeErrorMessage(illegalBlockSize))
+
+        val wrapped = RuntimeException("outer context", BadPaddingException("secret detail"))
+        assertEquals(BiometricError.UNKNOWN, ErrorMapper.mapToBiometricError(wrapped))
+        assertEquals("Decryption failed", ErrorMapper.safeErrorMessage(wrapped))
+
+        val otherUnknown = IllegalStateException("unexpected state", RuntimeException("99"))
+        assertEquals(BiometricError.UNKNOWN, ErrorMapper.mapToBiometricError(otherUnknown))
+        assertEquals(
+            "Biometric operation failed (code=99 msg=unexpected state)",
+            ErrorMapper.safeErrorMessage(otherUnknown)
+        )
     }
 }

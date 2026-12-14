@@ -180,9 +180,17 @@ enum AppleKeyPolicy {
 
     /// Only a positive absence of all newer markers allows PKCS#1 v1.5.
     static func mayHoldPkcs1Ciphertext(
-        hasPadding: () throws -> Bool, hasCredentials: () throws -> Bool, ambiguous: () throws -> Bool
+        hasPadding: () throws -> Bool,
+        hasCredentials: () throws -> Bool,
+        ambiguous: () throws -> Bool,
+        requiresAuthentication: () throws -> Bool? = { nil },
+        wrappedRequiresPasscode: () throws -> Bool = { true }
     ) -> Bool {
         do {
+            guard try requiresAuthentication() != false,
+                  try wrappedRequiresPasscode() else {
+                return false
+            }
             return try !hasPadding() && !hasCredentials() && !ambiguous()
         } catch {
             return false

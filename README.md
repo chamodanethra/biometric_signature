@@ -189,6 +189,8 @@ Which algorithm to verify with follows from that key:
 
 Take the algorithm from the registered key, never from a field sent along with a signature, and only accept the key types you expect. `publicKey` is a standard X.509 SubjectPublicKeyInfo on every platform, so every library below can tell the key type itself.
 
+`payload` **must** be a fresh, single-use, expiring, context-bound server challenge (or canonical transaction bound to a server nonce) that your server consumes on verification to prevent replay attacks.
+
 The snippets take the plugin's `publicKey` (with `KeyFormat.pem`), the payload you asked the client to sign, and its `signature` (Base64).
 
 ### Node.js
@@ -196,25 +198,43 @@ The snippets take the plugin's `publicKey` (with `KeyFormat.pem`), the payload y
 const crypto = require('crypto');
 
 function verifySignature(publicKeyPem, payload, signatureBase64) {
-  const key = crypto.createPublicKey(publicKeyPem);
-  const signature = Buffer.from(signatureBase64, 'base64');
-  const data = Buffer.from(payload); // The original string you sent to the plugin
+  // Ensure `payload` is a fresh, single-use, context-bound server challenge consumed on verification.
+  if (typeof signatureBase64 !== 'string') return false;
+  const normalizedSig = signatureBase64.replace(/[ \t\r\n]+/g, '');
+  if (
+    normalizedSig.length === 0 ||
+    normalizedSig.length % 4 !== 0 ||
+    !/^[A-Za-z0-9+/]+={0,2}$/.test(normalizedSig)
+  ) {
+    return false;
+  }
 
-  switch (key.asymmetricKeyType) {
-    case 'rsa': // RSA-2048 and RSA-3072
-      return crypto.verify('sha256', data, key, signature);
-    case 'ec': {
-      // SHA-256 for P-256, SHA-384 for P-384
-      const digest = { prime256v1: 'sha256', secp384r1: 'sha384' }[
-        key.asymmetricKeyDetails.namedCurve
-      ];
-      return digest ? crypto.verify(digest, data, key, signature) : false;
+  try {
+    const key = crypto.createPublicKey(publicKeyPem);
+    const signature = Buffer.from(normalizedSig, 'base64');
+    const data = Buffer.from(payload); // The original challenge/payload you sent to the plugin
+
+    switch (key.asymmetricKeyType) {
+      case 'rsa': { // RSA-2048 and RSA-3072
+        const bits = key.asymmetricKeyDetails?.modulusLength;
+        if (bits !== 2048 && bits !== 3072) return false;
+        return crypto.verify('sha256', data, key, signature);
+      }
+      case 'ec': {
+        // SHA-256 for P-256, SHA-384 for P-384
+        const digest = { prime256v1: 'sha256', secp384r1: 'sha384' }[
+          key.asymmetricKeyDetails?.namedCurve
+        ];
+        return digest ? crypto.verify(digest, data, key, signature) : false;
+      }
+      case 'ml-dsa-65':
+      case 'ml-dsa-87': // Node.js 24.7 or newer
+        return crypto.verify(null, data, key, signature);
+      default:
+        return false; // Not a key type the plugin creates
     }
-    case 'ml-dsa-65':
-    case 'ml-dsa-87': // Node.js 24.7 or newer
-      return crypto.verify(null, data, key, signature);
-    default:
-      return false; // Not a key type the plugin creates
+  } catch {
+    return false;
   }
 }
 ```
@@ -227,12 +247,18 @@ from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec, padding, rsa
 
 def verify_signature(public_key_pem_str, payload_str, signature_base64_str):
-    public_key = serialization.load_pem_public_key(public_key_pem_str.encode())
-    signature = base64.b64decode(signature_base64_str)
+    # Ensure `payload_str` is a fresh, single-use, context-bound server challenge consumed on verification.
     data = payload_str.encode()
 
     try:
+        public_key = serialization.load_pem_public_key(public_key_pem_str.encode())
+        if not signature_base64_str:
+            return False
+        signature = base64.b64decode(signature_base64_str, validate=True)
+
         if isinstance(public_key, rsa.RSAPublicKey):  # RSA-2048 and RSA-3072
+            if public_key.key_size not in (2048, 3072):
+                return False
             public_key.verify(signature, data, padding.PKCS1v15(), hashes.SHA256())
         elif isinstance(public_key, ec.EllipticCurvePublicKey):
             # SHA-256 for P-256, SHA-384 for P-384
@@ -243,7 +269,7 @@ def verify_signature(public_key_pem_str, payload_str, signature_base64_str):
         else:
             return False  # See below for ML-DSA
         return True
-    except InvalidSignature:
+    except (ValueError, InvalidSignature):
         return False
 ```
 
@@ -266,6 +292,7 @@ import (
 )
 
 func verify(pubPemStr, payload, sigBase64 string) error {
+	// Ensure `payload` is a fresh, single-use, context-bound server challenge consumed on verification.
 	block, _ := pem.Decode([]byte(pubPemStr))
 	if block == nil {
 		return errors.New("not a PEM public key")
@@ -281,6 +308,9 @@ func verify(pubPemStr, payload, sigBase64 string) error {
 
 	switch key := pub.(type) {
 	case *rsa.PublicKey: // RSA-2048 and RSA-3072
+		if bits := key.N.BitLen(); bits != 2048 && bits != 3072 {
+			return fmt.Errorf("unsupported RSA key size: %d", bits)
+		}
 		hashed := sha256.Sum256([]byte(payload))
 		return rsa.VerifyPKCS1v15(key, crypto.SHA256, hashed[:], sig)
 	case *ecdsa.PublicKey: // SHA-256 for P-256, SHA-384 for P-384
@@ -308,7 +338,15 @@ func verify(pubPemStr, payload, sigBase64 string) error {
 Go's standard library gained ML-DSA with `crypto/mldsa` in Go 1.27. Go 1.26 and older reject an ML-DSA key in `ParsePKIXPublicKey` ("unknown public key algorithm").
 
 ### OpenSSL
+
+> [!WARNING]
+> `openssl dgst` does **not** enforce key type, curve, or minimum RSA key size (for example, it can verify an EC P-384 key with `-sha256` or accept a weak RSA-1024 key). Use the typed programmatic verifiers above in production; if you use the OpenSSL CLI, inspect the public key's algorithm, curve, and bit size beforehand.
+
 ```bash
+# Inspect key algorithm, curve, and bit size before verifying
+openssl pkey -pubin -in public_key.pem -text -noout
+
+# Ensure payload.txt holds a fresh, single-use, context-bound server challenge consumed on verification.
 # RSA (2048 or 3072 bits) and ECDSA P-256
 openssl dgst -sha256 -verify public_key.pem -signature signature.bin payload.txt
 
@@ -730,9 +768,12 @@ takes the ciphertext as bytes and returns the plaintext bytes themselves (e.g. a
 wraps a larger payload) with every key that can decrypt.
 
 > Keys created before v11.0.0 authorise PKCS#1 v1.5 instead of OAEP. The plugin still decrypts
-> PKCS#1 v1.5 ciphertext for those keys, so existing ciphertext keeps working. Newer keys decrypt
-> OAEP only: on Android they don't allow PKCS#1 v1.5, and on iOS/macOS the fallback is limited to
-> keys created before v11.1.0 (keys from 11.0.x can't be told apart from older ones).
+> PKCS#1 v1.5 ciphertext for those legacy keys, so existing ciphertext keeps working. Newer keys
+> decrypt OAEP only: on Android, keys created from v11.0.0+ enforce OAEP in Keystore and the plugin
+> inspects `KeyInfo.encryptionPaddings` before permitting legacy PKCS#1 v1.5; on iOS/macOS, the
+> PKCS#1 v1.5 fallback is limited to interactive (`requireAuthentication: true`) keys created before
+> v11.1.0 (or migrated from v2.x), never runs on `requireAuthentication: false` keys, and
+> auto-pins to OAEP-only after the first successful OAEP decryption.
 
 ### Post-Quantum Decryption (X-Wing)
 
@@ -899,16 +940,21 @@ an attacker controlling the app process during either operation could recover th
   lives in the app's no-backup directory. A separate Keystore HMAC binds the record to
   the alias and signer. [Hardware enforcement](https://developer.android.com/privacy-and-security/keystore#security-features)
   depends on the device and key. The plugin doesn't measure it for either symmetric key.
-- On Apple, the seed is a Data Protection Keychain item. A separate device-only record
-  binds the alias, the signing key and the X-Wing public key. The seed and the Android AES key follow the
-  configured authentication policy. With `requireAuthentication: false` either can be
-  used without a prompt.
+- On Apple, the seed is a Data Protection Keychain item, and a separate device-only record
+  binds the alias, the signing key and the X-Wing public key. On macOS (with
+  `keychain-access-groups`), X-Wing seeds, X-Wing bindings, policy metadata, wrapped RSA blobs, and
+  ML-DSA records are stored bundle-scoped in the Data Protection Keychain, while the non-secret
+  X-Wing public record remains readable in the app's bundle-scoped keychain so a Mac temporarily
+  missing the entitlement still detects occupied X-Wing aliases and refuses to orphan the seed. The
+  seed and the Android AES key follow the configured authentication policy; with
+  `requireAuthentication: false` either can be used without a prompt.
 - `securityLevel` and [attestation](#hardware-key-attestation) describe only the signer.
   [Enrollment behavior](#createkeysconfig-options) depends on whether device credentials are allowed.
 
 CryptoKit and the [optional portable engine](#enabling-x-wing) use the same seed format.
-The plugin checks known answers before reporting support. Apple builds that include both
-engines also check that they derive the same key and can open the same payload.
+Before reporting support, the plugin runs startup self-tests: X-Wing KEM known-answer tests on
+Android and Apple `< 26` (plus HKDF key-schedule checks on Apple portable builds), and full
+cross-engine HPKE verification on Apple 26+ when both engines are built.
 
 #### Moving existing data to X-Wing
 
@@ -1005,8 +1051,9 @@ relax this):
 
 - A failed attempt never leaves an unattested key behind. To keep an existing key if creation
   fails, pass `failIfExists: true` (checked first) or use a fresh `keyAlias`.
-- If StrongBox key generation fails, the plugin retries once in the TEE. The chain's
-  `attestationSecurityLevel` tells your server which one produced the key.
+- During attested key creation (`attestationChallenge != null`), if StrongBox key generation fails,
+  the plugin retries once in the TEE. The chain's `attestationSecurityLevel` tells your server
+  which one produced the key.
 - With a separate decryption key (the hybrid mode of a P-256 key that decrypts, or an X-Wing key)
   only the keystore signing key is attested; the software decryption key cannot be.
 - `getKeyInfo` returns the same chain for a key created with a challenge, e.g. to retry a failed
@@ -1106,7 +1153,7 @@ This class provides methods to manage and utilize biometric authentication for s
 Generates a new key pair (RSA, ECDSA or ML-DSA; see [Key Types](#key-types)) for biometric authentication. The private key is securely stored on the device.
 
 - **Parameters**:
-  - `keyAlias`: Optional name for this key pair. Different aliases create independent key pairs. When `null`, the default alias is used.
+  - `keyAlias`: Optional name for this key pair. Different aliases create independent key pairs. When `null`, the default alias is used. When non-null, it must be non-empty, contain no NUL characters, and be at most 128 UTF-8 bytes (otherwise `BiometricError.invalidInput` is returned).
   - `config`: `CreateKeysConfig` with platform options (see below)
   - `keyFormat`: Output format (`KeyFormat.base64`, `pem`, `hex`)
   - `promptMessage`: Custom authentication prompt message
@@ -1339,7 +1386,7 @@ if (result.code == BiometricError.success) {
 Deletes biometric key material for a specific alias from the device's secure storage.
 
 - **Parameters**:
-  - `keyAlias`: Which key to delete. When `null`, deletes the default alias only. Other aliases are not affected.
+  - `keyAlias`: Which key to delete. When `null`, deletes the default alias only. Other aliases are not affected. When non-null, it must be non-empty, contain no NUL characters, and be at most 128 UTF-8 bytes (otherwise an `ArgumentError` is thrown).
 
 - **Returns**: `Future<bool>`.
   - `true`: Keys were successfully deleted, or no keys existed (idempotent).
@@ -1380,7 +1427,7 @@ Use it to find keys your app's own records have lost track of. On iOS/macOS, key
 - A temporary store error can throw `PlatformException` with code `notAvailable`. Retry before assuming the list is empty.
 - Android keeps an X-Wing alias index in app-private, no-backup storage so you can find and delete incomplete pairs even when the signer is gone. Older remnants with only a digest and no index have no recoverable alias name. Use `deleteKeys(keyAlias: ...)` if you know it.
 
-> **Windows**: Windows Hello can't enumerate keys, so the plugin tracks aliases in the app's local settings. An uninstall deletes those settings but not the Windows Hello keys, so after a reinstall only the default key is listed.
+> **Windows**: Windows Hello can't enumerate keys, so packaged (MSIX) apps track aliases in `ApplicationData.LocalSettings` while unpackaged Win32 apps track them per executable in the `HKCU` Registry. An uninstall deletes `LocalSettings` for packaged apps but not the Windows Hello keys, so after a reinstall only the default key is listed.
 
 ```dart
 final aliases = await biometricSignature.listKeyAliases();
@@ -1446,10 +1493,10 @@ The decryption algorithms `createKeys` can create a key for on this device. It n
   - `algorithmsToCheck`: Optional `Set<DecryptionAlgorithm>` that limits the answer to those algorithms. Without it every algorithm is checked.
 - **Returns**: `Future<Set<DecryptionAlgorithm>>`: `classical` (RSA-OAEP or P-256 ECIES with the signing key, or the key beside it in Android hybrid mode) and `xWing`, where supported.
   - **Android**: `classical` is always supported. `xWing` needs the plugin's native library, enabled with `biometricSignature.xwing=true`.
-  - **iOS/macOS**: both need a Secure Enclave. `xWing` also needs the data protection keychain and [an available provider](#enabling-x-wing).
+  - **iOS/macOS**: both need a Secure Enclave. On macOS (with `keychain-access-groups`), X-Wing seeds, X-Wing bindings, policy metadata, wrapped RSA blobs, and ML-DSA records are stored bundle-scoped in the Data Protection Keychain, while the non-secret X-Wing public record remains readable in the app's bundle-scoped keychain so a Mac temporarily missing the entitlement still detects occupied X-Wing aliases and refuses to orphan the seed; `xWing` also needs [an available provider](#enabling-x-wing).
   - **Windows**: none. Windows Hello keys only sign.
 
-`xWing` is reported only after the plugin's X-Wing code has reproduced known answers on the device. Which algorithm a particular key gets also depends on its type; see [Creating a key that decrypts](#creating-a-key-that-decrypts). Like `KeyType`, `DecryptionAlgorithm` may gain values in minor releases.
+`xWing` is reported only after the startup self-tests pass (X-Wing KEM known-answer tests on Android and Apple `< 26`, plus HKDF key-schedule checks on Apple portable builds, and full cross-engine HPKE verification on Apple 26+ when both engines are built). Which algorithm a particular key gets also depends on its type; see [Creating a key that decrypts](#creating-a-key-that-decrypts). Like `KeyType`, `DecryptionAlgorithm` may gain values in minor releases.
 
 ```dart
 final algorithms = await biometricSignature.supportedDecryptionAlgorithms();
@@ -1467,9 +1514,9 @@ A temporary store error can throw `PlatformException` with code `notAvailable`. 
 If an Android build lacks the X-Wing provider, an intact pair still reports `decryptionAlgorithm: xWing` and its signing public key. The plugin withholds `decryptingPublicKey` until you restore the provider. Check `supportedDecryptionAlgorithms()` before encrypting new data.
 
 - **Parameters**:
-  - `keyAlias`: Which key to query. Defaults to the default alias.
-  - `checkValidity`: Whether to verify the key hasn't been invalidated by biometric changes. Default is `false`.
-  - `keyFormat`: Output format for public keys (`KeyFormat.base64`, `pem`, `hex`). Default is `base64`.
+  - `keyAlias`: Which key to query. Defaults to the default alias. When non-null, it must be non-empty, contain no NUL characters, and be at most 128 UTF-8 bytes (otherwise an `ArgumentError` is thrown).
+  - `checkValidity`: Whether to verify the key hasn't been invalidated by biometric changes. Default is `false`. On Android, this probes the signing key and X-Wing key store (it does not probe the Hybrid EC wrapping master key separately).
+  - `keyFormat`: Output format for public keys (`KeyFormat.base64`, `pem`, `hex`). Default is `base64`; passing `KeyFormat.raw` returns Base64 in `publicKey` (since `KeyInfo` has no `publicKeyBytes` field).
 - **Returns**: `Future<KeyInfo>`.
   - `exists`: Whether any biometric key exists.
   - `isValid`: Key validity status (only populated when `checkValidity: true`).

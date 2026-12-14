@@ -763,7 +763,7 @@ enum KeyFormat {
   /// Hexadecimal-encoded DER.
   hex,
 
-  /// Raw DER bytes (returned via `publicKeyBytes`).
+  /// Raw DER bytes (returned via publicKeyBytes on [KeyCreationResult]; [KeyInfo] and [SignatureResult] have no byte field and return Base64 in publicKey).
   raw,
 }
 

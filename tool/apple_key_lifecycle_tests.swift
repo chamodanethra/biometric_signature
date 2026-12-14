@@ -81,6 +81,30 @@ struct AppleKeyLifecycleTests {
         }
         precondition(AppleKeyPolicy.mayHoldPkcs1Ciphertext(
             hasPadding: { false }, hasCredentials: { false }, ambiguous: { false }))
+        // Pre-11.1.0 and v2.x-migrated keys may have nil or true for requiresAuthentication,
+        // provided the wrapped key still requires a device passcode.
+        precondition(AppleKeyPolicy.mayHoldPkcs1Ciphertext(
+            hasPadding: { false }, hasCredentials: { false }, ambiguous: { false },
+            requiresAuthentication: { true }, wrappedRequiresPasscode: { true }))
+        precondition(AppleKeyPolicy.mayHoldPkcs1Ciphertext(
+            hasPadding: { false }, hasCredentials: { false }, ambiguous: { false },
+            requiresAuthentication: { nil }, wrappedRequiresPasscode: { true }))
+        // Non-interactive keys, AfterFirstUnlock wrapped keys, or unreadable checks fail closed.
+        precondition(!AppleKeyPolicy.mayHoldPkcs1Ciphertext(
+            hasPadding: { false }, hasCredentials: { false }, ambiguous: { false },
+            requiresAuthentication: { false }, wrappedRequiresPasscode: { true }))
+        precondition(!AppleKeyPolicy.mayHoldPkcs1Ciphertext(
+            hasPadding: { false }, hasCredentials: { false }, ambiguous: { false },
+            requiresAuthentication: { true }, wrappedRequiresPasscode: { false }))
+        precondition(!AppleKeyPolicy.mayHoldPkcs1Ciphertext(
+            hasPadding: { false }, hasCredentials: { false }, ambiguous: { false },
+            requiresAuthentication: { nil }, wrappedRequiresPasscode: { false }))
+        precondition(!AppleKeyPolicy.mayHoldPkcs1Ciphertext(
+            hasPadding: { false }, hasCredentials: { false }, ambiguous: { false },
+            requiresAuthentication: { throw failure }, wrappedRequiresPasscode: { true }))
+        precondition(!AppleKeyPolicy.mayHoldPkcs1Ciphertext(
+            hasPadding: { false }, hasCredentials: { false }, ambiguous: { false },
+            requiresAuthentication: { true }, wrappedRequiresPasscode: { throw failure }))
 
         // A missing or malformed flag must never be taken as evidence
         // that the key performed an interactive authentication.

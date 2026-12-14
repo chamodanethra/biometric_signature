@@ -91,26 +91,48 @@ enum MLDSAKeyStore {
         keyAlias.map { namedAccountPrefix + $0 } ?? defaultAccount
     }
 
-    private static func query(_ keyAlias: String?) -> [String: Any] {
-        [
+    private static var useDataProtectionOnMac: Bool {
+#if os(macOS)
+        return XWingSeedStore.hasEntitlement
+#else
+        return false
+#endif
+    }
+
+    private static func query(_ keyAlias: String?, dataProtection: Bool) -> [String: Any] {
+        var q: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
             kSecAttrAccount as String: account(keyAlias)
         ]
+        if dataProtection {
+            q[kSecUseDataProtectionKeychain as String] = true
+        }
+        return q
     }
 
     /// Stores `record` for `keyAlias`, replacing any record already there.
     @discardableResult
     static func save(_ record: MLDSAKeyRecord, keyAlias: String?, accessible: CFString) -> Bool {
         guard let data = try? PropertyListEncoder().encode(record) else { return false }
-        var add = query(keyAlias)
+        let useDP = useDataProtectionOnMac
+        if useDP {
+            guard AppleKeychain.remove(query(keyAlias, dataProtection: false)) else { return false }
+        }
+        var add = query(keyAlias, dataProtection: useDP)
         add[kSecValueData as String] = data
         add[kSecAttrAccessible as String] = accessible
         return SecItemAdd(add as CFDictionary, nil) == errSecSuccess
     }
 
     static func record(_ keyAlias: String?) throws -> MLDSAKeyRecord? {
-        guard let data = try AppleKeychain.data(query(keyAlias)) else { return nil }
+        let data: Data?
+        if useDataProtectionOnMac, let dp = try AppleKeychain.data(query(keyAlias, dataProtection: true)) {
+            data = dp
+        } else {
+            data = try AppleKeychain.data(query(keyAlias, dataProtection: false))
+        }
+        guard let data else { return nil }
         let record = try PropertyListDecoder().decode(MLDSAKeyRecord.self, from: data)
         guard record.publicKey.count == record.parameterSet.publicKeyLength, !record.keyBlob.isEmpty else {
             throw AppleKeychain.Failure(status: errSecDecode)
@@ -119,15 +141,26 @@ enum MLDSAKeyStore {
     }
 
     static func exists(_ keyAlias: String?) throws -> Bool {
-        try AppleKeychain.contains(query(keyAlias))
+        if useDataProtectionOnMac, try AppleKeychain.contains(query(keyAlias, dataProtection: true)) {
+            return true
+        }
+        return try AppleKeychain.contains(query(keyAlias, dataProtection: false))
     }
 
     static func delete(_ keyAlias: String?) -> Bool {
-        AppleKeychain.remove(query(keyAlias))
+        let dpRemoved = !useDataProtectionOnMac || AppleKeychain.remove(query(keyAlias, dataProtection: true))
+        let legacyRemoved = AppleKeychain.remove(query(keyAlias, dataProtection: false))
+        return dpRemoved && legacyRemoved
     }
 
     static func aliases() throws -> [String?] {
-        try AppleKeychain.aliases(AppleKeychain.password(service: service))
+        var result = try AppleKeychain.aliases(AppleKeychain.password(service: service))
+        if useDataProtectionOnMac {
+            var dpQuery = AppleKeychain.password(service: service)
+            dpQuery[kSecUseDataProtectionKeychain as String] = true
+            result.append(contentsOf: try AppleKeychain.aliases(dpQuery))
+        }
+        return result
     }
 }
 

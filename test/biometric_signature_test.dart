@@ -1557,4 +1557,123 @@ void main() {
       expect(result.decryptedBytes, isNull);
     });
   });
+
+  group('keyAlias validation', () {
+    late BiometricSignature biometricSignature;
+    late MockBiometricSignaturePlatform fakePlatform;
+    // 64 * 2 UTF-8 bytes = 128 bytes (accepted); + 1 ASCII byte = 129 bytes (rejected).
+    final valid128Utf8Alias = 'é' * 64;
+    final invalid129Utf8Alias = '${'é' * 64}a';
+
+    setUp(() {
+      biometricSignature = BiometricSignature();
+      fakePlatform = MockBiometricSignaturePlatform();
+      BiometricSignaturePlatform.instance = fakePlatform;
+    });
+
+    test('rejects empty, NUL, and >128 UTF-8 byte aliases before platform call',
+        () async {
+      fakePlatform.setShouldThrowError(true);
+      final invalidCases = <String, String>{
+        '': 'keyAlias must not be empty; pass null for the default alias',
+        '\u0000': 'keyAlias must not contain NUL characters',
+        'key\u0000alias': 'keyAlias must not contain NUL characters',
+        'a' * 129: 'keyAlias must be at most 128 UTF-8 bytes',
+        invalid129Utf8Alias: 'keyAlias must be at most 128 UTF-8 bytes',
+      };
+
+      for (final entry in invalidCases.entries) {
+        final alias = entry.key;
+        final expectedError = entry.value;
+
+        final created = await biometricSignature.createKeys(keyAlias: alias);
+        expect(created.code, BiometricError.invalidInput);
+        expect(created.error, expectedError);
+
+        final signed = await biometricSignature.createSignature(
+          payload: 'data',
+          keyAlias: alias,
+        );
+        expect(signed.code, BiometricError.invalidInput);
+        expect(signed.error, expectedError);
+
+        final signedBytes = await biometricSignature.createSignatureFromBytes(
+          payload: Uint8List.fromList([1, 2, 3]),
+          keyAlias: alias,
+        );
+        expect(signedBytes.code, BiometricError.invalidInput);
+        expect(signedBytes.error, expectedError);
+
+        final decrypted = await biometricSignature.decrypt(
+          payload: 'AA==',
+          payloadFormat: PayloadFormat.base64,
+          keyAlias: alias,
+        );
+        expect(decrypted.code, BiometricError.invalidInput);
+        expect(decrypted.error, expectedError);
+
+        final decryptedBytes = await biometricSignature.decryptBytes(
+          payload: Uint8List.fromList([1, 2, 3]),
+          keyAlias: alias,
+        );
+        expect(decryptedBytes.code, BiometricError.invalidInput);
+        expect(decryptedBytes.error, expectedError);
+
+        await expectLater(
+          biometricSignature.deleteKeys(keyAlias: alias),
+          throwsArgumentError,
+        );
+        await expectLater(
+          biometricSignature.getKeyInfo(keyAlias: alias),
+          throwsArgumentError,
+        );
+        await expectLater(
+          biometricSignature.biometricKeyExists(keyAlias: alias),
+          throwsArgumentError,
+        );
+      }
+    });
+
+    test('accepts 128-byte UTF-8 aliases across all keyAlias methods',
+        () async {
+      for (final alias in ['a' * 128, valid128Utf8Alias]) {
+        final created = await biometricSignature.createKeys(keyAlias: alias);
+        expect(created.code, BiometricError.success);
+
+        final signed = await biometricSignature.createSignature(
+          payload: 'data',
+          keyAlias: alias,
+        );
+        expect(signed.code, BiometricError.success);
+
+        final signedBytes = await biometricSignature.createSignatureFromBytes(
+          payload: Uint8List.fromList([1, 2, 3]),
+          keyAlias: alias,
+        );
+        expect(signedBytes.code, BiometricError.success);
+
+        final decrypted = await biometricSignature.decrypt(
+          payload: 'AA==',
+          payloadFormat: PayloadFormat.base64,
+          keyAlias: alias,
+        );
+        expect(decrypted.code, BiometricError.success);
+
+        final decryptedBytes = await biometricSignature.decryptBytes(
+          payload: Uint8List.fromList([1, 2, 3]),
+          keyAlias: alias,
+        );
+        expect(decryptedBytes.code, BiometricError.success);
+
+        final info = await biometricSignature.getKeyInfo(keyAlias: alias);
+        expect(info.exists, isTrue);
+
+        expect(
+          await biometricSignature.biometricKeyExists(keyAlias: alias),
+          isTrue,
+        );
+        expect(await biometricSignature.deleteKeys(keyAlias: alias), isTrue);
+      }
+    });
+  });
 }
