@@ -75,6 +75,10 @@ enum AppleKeychain {
         read[kSecMatchLimit as String] = kSecMatchLimitOne
         var result: CFTypeRef?
         let status = SecItemCopyMatching(read as CFDictionary, &result)
+        return try dataResult(status, result)
+    }
+
+    static func dataResult(_ status: OSStatus, _ result: CFTypeRef?) throws -> Data? {
         guard try found(status) else { return nil }
         guard let data = result as? Data else { throw Failure(status: errSecDecode) }
         return data
@@ -122,6 +126,30 @@ enum AppleKeychain {
         }
     }
 
+    /// A surviving EC wrapper without its RSA blob looks like an independent
+    /// P-256 signer. Remove the EC key first, including during rollback.
+    static func removeClassicalKeys(
+        ec: [String: Any], rsa: [[String: Any]],
+        removeItem: ([String: Any]) -> Bool = AppleKeychain.remove
+    ) -> Bool {
+        removeItem(ec) && rsa.allSatisfy(removeItem)
+    }
+
+    /// Once the v2 key has been deleted its wrapper may be the only copy.
+    /// Never roll back on an inconclusive read after a successful deletion.
+    static func finishRsaMigration(
+        deleteSource: () throws -> Void, sourceExists: () throws -> Bool, rollback: () -> Void
+    ) -> Bool {
+        do {
+            try deleteSource()
+        } catch {
+            // Only discard the new copy when the original is still present.
+            if (try? sourceExists()) == true { rollback() }
+            return false
+        }
+        return (try? sourceExists()) == false
+    }
+
     static func aliases(_ query: [String: Any]) throws -> [String?] {
         try attributes(query).compactMap { item -> String?? in
             guard let account = item[kSecAttrAccount as String] as? String else { return nil }
@@ -147,6 +175,33 @@ enum LegacyMetadataOwner {
         }
     }
 
+    /// macOS releases through 14.0 wrote both default aliases to the same
+    /// file-based service, before the bundle identifier was part of its name.
+    /// Read it without prompting and keep it until the scoped write succeeds.
+    func importMacDefault(
+        field: String, scopedPrefix: String,
+        contains: (String) throws -> Bool, read: (String) throws -> Data?,
+        save: (String, Data) throws -> Void, remove: (String) throws -> Void
+    ) throws {
+        let original = "com.visionflutter.biometric." + field
+        guard original != scopedPrefix else { return }
+        let destination: String
+        switch self {
+        case .unnamed: destination = scopedPrefix + ":unnamed"
+        case .named: destination = scopedPrefix + ":named-default"
+        case .ambiguous: destination = scopedPrefix + ":ambiguous"
+        case .neither: return
+        }
+        // An existing scoped record is authoritative. An unscoped record
+        // can also belong to a different app in the user's login keychain.
+        guard try !contains(destination) else { return }
+        if self != .ambiguous, try contains(scopedPrefix + ":ambiguous") { return }
+        let source = original + ".default"
+        guard let data = try read(source) else { return }
+        try save(destination, data)
+        try remove(source)
+    }
+
     /// On rollback an older release may have written the shared record
     /// again. Its value is the newer one. Keep it until the destination
     /// has been updated, so interruption or a write failure is retryable.
@@ -168,6 +223,16 @@ enum LegacyMetadataOwner {
 }
 
 enum AppleKeyPolicy {
+    /// A successful OAEP operation identifies this alias even if old shared
+    /// default metadata is quarantined. Never modify the quarantine itself.
+    static func pinOaep(hasPadding: () throws -> Bool, save: () -> Bool) -> Bool {
+        do {
+            return try hasPadding() || save()
+        } catch {
+            return false
+        }
+    }
+
     /// Missing metadata can be a legacy key. Malformed or unreadable metadata
     /// must never be interpreted as a stored "false" or as a legacy key.
     static func flag(_ data: Data?) throws -> Bool? {

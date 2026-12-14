@@ -1,0 +1,180 @@
+#ifndef BIOMETRIC_SIGNATURE_WINDOWS_ALIAS_INDEX_H_
+#define BIOMETRIC_SIGNATURE_WINDOWS_ALIAS_INDEX_H_
+
+#include <functional>
+#include <memory>
+#include <mutex>
+#include <optional>
+#include <set>
+#include <stdexcept>
+#include <string>
+#include <utility>
+
+namespace biometric_signature {
+
+enum class AliasUse { kCreate, kExisting };
+
+inline const char* KeyAliasError(const std::string* alias, AliasUse use) {
+  if (!alias) {
+    return nullptr;
+  }
+  if (alias->empty()) {
+    return "keyAlias must not be empty; pass null for the default alias";
+  }
+  if (alias->find('\0') != std::string::npos) {
+    return "keyAlias must not contain NUL characters";
+  }
+  if (use == AliasUse::kCreate && alias->size() > 128U) {
+    return "keyAlias must be at most 128 UTF-8 bytes";
+  }
+  return nullptr;
+}
+
+inline const std::wstring kDefaultKeyName = L"BiometricSignatureKey";
+
+// The original Windows credential namespace stores each UTF-8 byte in one
+// wchar_t, including the compiler's char signedness. Keep this exact mapping
+// for both lookup and creation (including FailIfExists). Decoding UTF-8 here
+// would silently point the same alias at a different Windows Hello key.
+inline std::optional<std::wstring> AliasMarkerFor(const std::string* alias) {
+  if (!alias) {
+    return std::nullopt;
+  }
+  return std::wstring(alias->begin(), alias->end());
+}
+
+inline std::wstring KeyNameFromAliasMarker(
+    const std::optional<std::wstring>& marker) {
+  return marker ? L"BiometricSignatureKey_" + *marker : kDefaultKeyName;
+}
+
+inline std::string AliasFromMarker(const std::wstring& marker) {
+  std::string alias;
+  alias.reserve(marker.size());
+  for (wchar_t ch : marker) {
+    alias.push_back(static_cast<char>(ch));
+  }
+  if (KeyAliasError(&alias, AliasUse::kExisting) ||
+      AliasMarkerFor(&alias) != marker) {
+    throw std::runtime_error("Invalid Windows Hello alias marker");
+  }
+  return alias;
+}
+
+using AliasMarkers = std::set<std::wstring>;
+
+// A delete must not discard a reservation while the creation prompt is open.
+// Only lock the in-process set itself. WinRT can complete on a different thread.
+class AliasMutation {
+ public:
+  explicit AliasMutation(const std::wstring& marker) : marker_(marker) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (!active_.insert(marker_).second) {
+      throw std::runtime_error("Alias operation already in progress");
+    }
+  }
+  AliasMutation(const AliasMutation&) = delete;
+  AliasMutation& operator=(const AliasMutation&) = delete;
+  ~AliasMutation() { Finish(); }
+
+  void Finish() {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (!marker_.empty()) {
+      active_.erase(marker_);
+      marker_.clear();
+    }
+  }
+
+ private:
+  std::wstring marker_;
+  inline static std::mutex mutex_;
+  inline static AliasMarkers active_;
+};
+
+template <typename Result>
+std::function<void(Result)> GuardAliasMutation(
+    const std::wstring& marker, std::function<void(Result)> done) {
+  auto mutation = std::make_shared<AliasMutation>(marker);
+  return [mutation, done = std::move(done)](Result result) {
+    mutation->Finish();
+    done(std::move(result));
+  };
+}
+
+// Only an explicit NotFound is evidence of a stale reservation.
+template <typename Operation, typename AsyncStatus>
+auto ReadCredential(const Operation& op, AsyncStatus status) {
+  using Result = decltype(op.GetResults());
+  if (status == AsyncStatus::Completed) {
+    auto opened = op.GetResults();
+    auto credential_status = opened.Status();
+    using Status = decltype(credential_status);
+    if (credential_status == Status::Success) {
+      return std::optional<Result>{std::move(opened)};
+    }
+    if (credential_status == Status::NotFound) {
+      return std::optional<Result>{};
+    }
+  }
+  throw std::runtime_error("Unable to check the Windows Hello key");
+}
+
+// Store operations throw on failure. Missing stores and markers are empty.
+struct AliasStore {
+  virtual ~AliasStore() = default;
+  virtual void Insert(const std::wstring& marker) const = 0;
+  virtual void Remove(const std::wstring& marker) const = 0;
+  virtual void ReadInto(AliasMarkers& markers) const = 0;
+};
+
+struct AliasIndex {
+  const AliasStore* settings;  // Only available for packaged applications.
+  const AliasStore& registry;
+
+  // Reserve before asking Windows Hello to create or replace the credential.
+  // A canceled prompt can leave a harmless stale marker. Listing verifies the
+  // credential exists, and deletion treats an absent key as already deleted.
+  void Reserve(const std::wstring& marker) const {
+    if (settings) {
+      try {
+        settings->Insert(marker);
+        return;
+      } catch (...) {
+        // The registry can persist the reservation during a settings outage.
+      }
+    }
+    registry.Insert(marker);
+  }
+
+  // A recovered settings store can coexist with registry fallback entries.
+  // Never return a partial inventory if either store failed to read.
+  AliasMarkers Read() const {
+    AliasMarkers markers;
+    if (settings) {
+      settings->ReadInto(markers);
+    }
+    registry.ReadInto(markers);
+    return markers;
+  }
+
+  bool Remove(const std::wstring& marker) const noexcept {
+    bool success = true;
+    if (settings) {
+      try {
+        settings->Remove(marker);
+      } catch (...) {
+        success = false;
+      }
+    }
+    try {
+      registry.Remove(marker);
+    } catch (...) {
+      success = false;
+    }
+    return success;
+  }
+};
+
+}  // namespace biometric_signature
+
+#endif  // BIOMETRIC_SIGNATURE_WINDOWS_ALIAS_INDEX_H_

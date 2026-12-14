@@ -773,7 +773,8 @@ wraps a larger payload) with every key that can decrypt.
 > inspects `KeyInfo.encryptionPaddings` before permitting legacy PKCS#1 v1.5; on iOS/macOS, the
 > PKCS#1 v1.5 fallback is limited to interactive (`requireAuthentication: true`) keys created before
 > v11.1.0 (or migrated from v2.x), never runs on `requireAuthentication: false` keys, and
-> auto-pins to OAEP-only after the first successful OAEP decryption.
+> auto-pins to OAEP-only after the first successful OAEP decryption. If the plugin cannot
+> confirm or save the OAEP restriction, it returns `notAvailable` and withholds the plaintext.
 
 ### Post-Quantum Decryption (X-Wing)
 
@@ -945,7 +946,9 @@ an attacker controlling the app process during either operation could recover th
   `keychain-access-groups`), X-Wing seeds, X-Wing bindings, policy metadata, wrapped RSA blobs, and
   ML-DSA records are stored bundle-scoped in the Data Protection Keychain, while the non-secret
   X-Wing public record remains readable in the app's bundle-scoped keychain so a Mac temporarily
-  missing the entitlement still detects occupied X-Wing aliases and refuses to orphan the seed. The
+  missing the entitlement still detects occupied X-Wing aliases and refuses to orphan the seed.
+  For ML-DSA the plugin also keeps a non-secret alias marker in the file-based keychain.
+  Restore the entitlement before using, replacing or deleting a marked key. The
   seed and the Android AES key follow the configured authentication policy; with
   `requireAuthentication: false` either can be used without a prompt.
 - `securityLevel` and [attestation](#hardware-key-attestation) describe only the signer.
@@ -1386,7 +1389,7 @@ if (result.code == BiometricError.success) {
 Deletes biometric key material for a specific alias from the device's secure storage.
 
 - **Parameters**:
-  - `keyAlias`: Which key to delete. When `null`, deletes the default alias only. Other aliases are not affected. When non-null, it must be non-empty, contain no NUL characters, and be at most 128 UTF-8 bytes (otherwise an `ArgumentError` is thrown).
+  - `keyAlias`: Which key to delete. When `null`, deletes the default alias only. Other aliases are not affected. Invalid names throw `ArgumentError`, with an exception for [existing legacy aliases](#listkeyaliases).
 
 - **Returns**: `Future<bool>`.
   - `true`: Keys were successfully deleted, or no keys existed (idempotent).
@@ -1427,7 +1430,9 @@ Use it to find keys your app's own records have lost track of. On iOS/macOS, key
 - A temporary store error can throw `PlatformException` with code `notAvailable`. Retry before assuming the list is empty.
 - Android keeps an X-Wing alias index in app-private, no-backup storage so you can find and delete incomplete pairs even when the signer is gone. Older remnants with only a digest and no index have no recoverable alias name. Use `deleteKeys(keyAlias: ...)` if you know it.
 
-> **Windows**: Windows Hello can't enumerate keys, so packaged (MSIX) apps track aliases in `ApplicationData.LocalSettings` while unpackaged Win32 apps track them per executable in the `HKCU` Registry. An uninstall deletes `LocalSettings` for packaged apps but not the Windows Hello keys, so after a reinstall only the default key is listed.
+**Existing legacy aliases.** Older keys with names longer than 128 UTF-8 bytes remain usable for signing, decryption, lookup and targeted deletion when the store confirms the key exists. An empty name also requires a distinct empty entry in the inventory. On Windows use `null` for the default key, even if an older client passed an empty name. NUL characters are always rejected. To rotate a legacy key, create a fresh valid alias and migrate any encrypted data before deleting the old key.
+
+**Windows.** Windows Hello can't enumerate keys. Packaged apps combine `ApplicationData.LocalSettings` with fallback markers in the per-executable `HKCU` registry index. Unpackaged apps use the registry alone. If neither store can record an alias, creation returns `notAvailable` before prompting. If an index cannot be read, listing reports `notAvailable` and bulk deletion returns `false`. Losing all markers (for example, on reinstall) leaves only the default key discoverable.
 
 ```dart
 final aliases = await biometricSignature.listKeyAliases();
@@ -1514,7 +1519,7 @@ A temporary store error can throw `PlatformException` with code `notAvailable`. 
 If an Android build lacks the X-Wing provider, an intact pair still reports `decryptionAlgorithm: xWing` and its signing public key. The plugin withholds `decryptingPublicKey` until you restore the provider. Check `supportedDecryptionAlgorithms()` before encrypting new data.
 
 - **Parameters**:
-  - `keyAlias`: Which key to query. Defaults to the default alias. When non-null, it must be non-empty, contain no NUL characters, and be at most 128 UTF-8 bytes (otherwise an `ArgumentError` is thrown).
+  - `keyAlias`: Which key to query. Defaults to the default alias. Invalid names throw `ArgumentError`, with an exception for [existing legacy aliases](#listkeyaliases).
   - `checkValidity`: Whether to verify the key hasn't been invalidated by biometric changes. Default is `false`. On Android, this probes the signing key and X-Wing key store (it does not probe the Hybrid EC wrapping master key separately).
   - `keyFormat`: Output format for public keys (`KeyFormat.base64`, `pem`, `hex`). Default is `base64`; passing `KeyFormat.raw` returns Base64 in `publicKey` (since `KeyInfo` has no `publicKeyBytes` field).
 - **Returns**: `Future<KeyInfo>`.

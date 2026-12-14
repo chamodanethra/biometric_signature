@@ -2,6 +2,7 @@ import 'dart:typed_data';
 
 import 'package:biometric_signature/biometric_signature.dart';
 import 'package:biometric_signature/biometric_signature_platform_interface.dart';
+import 'package:flutter/services.dart' show PlatformException;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:plugin_platform_interface/plugin_platform_interface.dart';
 
@@ -31,6 +32,10 @@ class MockBiometricSignaturePlatform
 
   // Track which aliases have been "created" to test failIfExists
   final Set<String> _createdAliases = {};
+  final Set<String> orphanedAliases = {};
+  final List<(String?, bool, KeyFormat)> keyInfoRequests = [];
+  int inventoryRequests = 0;
+  bool metadataUnavailable = false;
   // Track deletion calls
   final List<String?> deletedAliases = [];
   bool deleteAllKeysCalled = false;
@@ -78,6 +83,8 @@ class MockBiometricSignaturePlatform
     KeyFormat keyFormat,
   ) async {
     final effectiveAlias = keyAlias ?? 'biometric_key';
+    keyInfoRequests.add((keyAlias, checkValidity, keyFormat));
+    if (metadataUnavailable) throw PlatformException(code: 'notAvailable');
     if (!_createdAliases.contains(effectiveAlias)) {
       return KeyInfo(exists: false);
     }
@@ -178,6 +185,7 @@ class MockBiometricSignaturePlatform
   @override
   Future<bool> deleteKeys(String? keyAlias) {
     deletedAliases.add(keyAlias);
+    orphanedAliases.remove(keyAlias);
     _createdAliases.remove(keyAlias ?? 'biometric_key');
     _attestedAliases.remove(keyAlias ?? 'biometric_key');
     return Future.value(true);
@@ -186,6 +194,7 @@ class MockBiometricSignaturePlatform
   @override
   Future<bool> deleteAllKeys() {
     deleteAllKeysCalled = true;
+    orphanedAliases.clear();
     _createdAliases.clear();
     _attestedAliases.clear();
     return Future.value(true);
@@ -193,7 +202,9 @@ class MockBiometricSignaturePlatform
 
   @override
   Future<List<String?>> listKeyAliases() async {
+    inventoryRequests++;
     final named = _createdAliases.where((a) => a != 'biometric_key').toList()
+      ..addAll(orphanedAliases)
       ..sort();
     return [if (_createdAliases.contains('biometric_key')) null, ...named];
   }
@@ -1571,8 +1582,7 @@ void main() {
       BiometricSignaturePlatform.instance = fakePlatform;
     });
 
-    test('rejects empty, NUL, and >128 UTF-8 byte aliases before platform call',
-        () async {
+    test('rejects empty, NUL, and long aliases with no legacy key', () async {
       fakePlatform.setShouldThrowError(true);
       final invalidCases = <String, String>{
         '': 'keyAlias must not be empty; pass null for the default alias',
@@ -1634,6 +1644,118 @@ void main() {
       }
     });
 
+    test('legacy aliases allow access and removal without allowing replacement',
+        () async {
+      await biometricSignature.createKeys();
+      for (final alias in ['', 'a' * 129, invalid129Utf8Alias]) {
+        fakePlatform.addCreatedAlias(alias);
+        expect((await biometricSignature.createKeys(keyAlias: alias)).code,
+            BiometricError.invalidInput);
+        expect(fakePlatform.keyInfoRequests, isEmpty);
+        final info = await biometricSignature.getKeyInfo(
+          keyAlias: alias,
+          checkValidity: true,
+          keyFormat: KeyFormat.pem,
+        );
+        expect(info.publicKey, 'test_public_key_$alias');
+        expect(fakePlatform.keyInfoRequests, [(alias, true, KeyFormat.pem)]);
+        expect(await biometricSignature.biometricKeyExists(keyAlias: alias),
+            isTrue);
+
+        final signed = await biometricSignature.createSignature(
+          payload: 'data',
+          keyAlias: alias,
+        );
+        expect(signed.signature, 'test_signature_$alias');
+        final signedBytes = await biometricSignature.createSignatureFromBytes(
+          payload: Uint8List.fromList([1, 2, 3]),
+          keyAlias: alias,
+        );
+        expect(signedBytes.signature, 'test_signature_bytes_$alias');
+
+        final decrypted = await biometricSignature.decrypt(
+          payload: 'AA==',
+          payloadFormat: PayloadFormat.base64,
+          keyAlias: alias,
+        );
+        expect(decrypted.decryptedData, 'decrypted_${alias}_AA==');
+        final decryptedBytes = await biometricSignature.decryptBytes(
+          payload: Uint8List.fromList([1, 2, 3]),
+          keyAlias: alias,
+        );
+        expect(decryptedBytes.code, BiometricError.success);
+        expect(fakePlatform.lastDecryptBytesAlias, alias);
+        expect(await biometricSignature.deleteKeys(keyAlias: alias), isTrue);
+        expect(fakePlatform.deletedAliases.last, alias);
+        // Neither a stale lookup nor the default key authorizes another use.
+        await expectLater(biometricSignature.getKeyInfo(keyAlias: alias),
+            throwsArgumentError);
+        expect(await biometricSignature.biometricKeyExists(), isTrue);
+        fakePlatform.keyInfoRequests.clear();
+      }
+      expect(await biometricSignature.listKeyAliases(), [null]);
+    });
+
+    test(
+        'interrupted cleanup can retire a listed legacy alias without a signer',
+        () async {
+      for (final alias in ['', invalid129Utf8Alias]) {
+        fakePlatform.orphanedAliases.add(alias);
+        final signed = await biometricSignature.createSignature(
+          keyAlias: alias,
+          payload: 'challenge',
+        );
+        expect(signed.code, BiometricError.invalidInput);
+        expect(await biometricSignature.deleteKeys(keyAlias: alias), isTrue);
+        expect(fakePlatform.orphanedAliases, isEmpty);
+        expect(fakePlatform.deletedAliases.last, alias);
+      }
+    });
+
+    test('an empty alias cannot select a default key or look it up', () async {
+      await biometricSignature.createKeys();
+      await expectLater(
+          biometricSignature.deleteKeys(keyAlias: ''), throwsArgumentError);
+      expect(fakePlatform.inventoryRequests, 1);
+      expect(fakePlatform.keyInfoRequests, isEmpty);
+      expect(fakePlatform.deletedAliases, isEmpty);
+    });
+
+    test('NUL aliases never cross the channel even with a stored name',
+        () async {
+      const alias = 'key\u0000name';
+      fakePlatform.addCreatedAlias(alias);
+      await expectLater(
+          biometricSignature.deleteKeys(keyAlias: alias), throwsArgumentError);
+      expect(fakePlatform.inventoryRequests, 0);
+      expect(fakePlatform.keyInfoRequests, isEmpty);
+      expect(fakePlatform.deletedAliases, isEmpty);
+    });
+
+    test('legacy lookup failure preserves temporary store errors', () async {
+      final alias = invalid129Utf8Alias;
+      fakePlatform.addCreatedAlias(alias);
+      fakePlatform.metadataUnavailable = true;
+      final signed = await biometricSignature.createSignature(
+        payload: 'data',
+        keyAlias: alias,
+      );
+      expect(signed.code, BiometricError.notAvailable);
+      final decrypted = await biometricSignature.decryptBytes(
+        payload: Uint8List.fromList([1]),
+        keyAlias: alias,
+      );
+      expect(decrypted.code, BiometricError.notAvailable);
+      expect(fakePlatform.lastDecryptBytesPayload, isNull);
+      await expectLater(
+        biometricSignature.getKeyInfo(keyAlias: alias),
+        throwsA(isA<PlatformException>()
+            .having((e) => e.code, 'code', 'notAvailable')),
+      );
+      expect(await biometricSignature.deleteKeys(keyAlias: alias), isFalse);
+      expect(fakePlatform.deletedAliases, isEmpty);
+    });
+
     test('accepts 128-byte UTF-8 aliases across all keyAlias methods',
         () async {
       for (final alias in ['a' * 128, valid128Utf8Alias]) {
@@ -1674,6 +1796,9 @@ void main() {
         );
         expect(await biometricSignature.deleteKeys(keyAlias: alias), isTrue);
       }
+      // Only getKeyInfo and biometricKeyExists should inspect metadata.
+      expect(fakePlatform.keyInfoRequests, hasLength(4));
+      expect(fakePlatform.inventoryRequests, 0);
     });
   });
 }

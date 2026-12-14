@@ -1,5 +1,7 @@
 #include "biometric_signature_plugin.h"
 
+#include "alias_index.h"
+
 #include <objbase.h>
 #include <windows.h>
 
@@ -22,8 +24,8 @@
 #include <limits>
 #include <memory>
 #include <optional>
-#include <set>
 #include <sstream>
+#include <stdexcept>
 #include <string>
 #include <variant>
 #include <vector>
@@ -38,19 +40,14 @@ namespace biometric_signature {
 
 namespace {
 
-// Default key name for Windows Hello credential
-const std::wstring kDefaultKeyName = L"BiometricSignatureKey";
-
 // Windows Hello can't enumerate keys, so every named alias with a key is
-// recorded in the app's local settings (or HKCU Registry for unpackaged apps)
-// as a marker. The default key gets no marker: it is always checked directly.
+// recorded as a marker in local settings or in the registry (unpackaged apps
+// and settings failures). The default key is always checked directly.
 // Releases before 13.3.0 also recorded the default key, as "__default__",
 // which collided with a named alias of that name. Such a marker is now read
 // as the named alias "__default__", whose key won't exist if the marker was
 // written for the default key, so it is harmless.
 const std::wstring kAliasMarkerPrefix = L"BiometricSignatureAlias::";
-
-constexpr size_t kMaxKeyAliasUtf8Bytes = 128;
 
 constexpr wchar_t kRegistryAliasesSubkeyPrefix[] =
     L"Software\\VisionFlutter\\BiometricSignature\\Apps\\";
@@ -132,83 +129,18 @@ std::string FormatWinrtError(const winrt::hresult_error& err,
   return oss.str();
 }
 
-bool ValidateKeyAlias(const std::string* key_alias, std::string* error_out) {
-  if (error_out != nullptr) {
-    error_out->clear();
-  }
-  if (key_alias == nullptr) {
-    return true;
-  }
-  if (key_alias->empty()) {
-    if (error_out != nullptr) {
-      *error_out = "keyAlias must not be empty; pass null for the default alias";
-    }
-    return false;
-  }
-  if (key_alias->find('\0') != std::string::npos) {
-    if (error_out != nullptr) {
-      *error_out = "keyAlias must not contain NUL characters";
-    }
-    return false;
-  }
-  if (key_alias->size() > kMaxKeyAliasUtf8Bytes) {
-    if (error_out != nullptr) {
-      *error_out = "keyAlias must be at most 128 UTF-8 bytes";
-    }
+bool ValidateKeyAlias(const std::string* key_alias, AliasUse use,
+                      std::string* error_out) {
+  if (const char* error = KeyAliasError(key_alias, use)) {
+    *error_out = error;
     return false;
   }
   std::wstring unused;
-  if (!Utf8ToWide(*key_alias, &unused)) {
-    if (error_out != nullptr) {
-      *error_out = "keyAlias must be valid UTF-8";
-    }
+  if (key_alias && !Utf8ToWide(*key_alias, &unused)) {
+    *error_out = "keyAlias must be valid UTF-8";
     return false;
   }
   return true;
-}
-
-// Compute the Windows Hello key name from an optional validated alias.
-std::optional<std::wstring> KeyNameForAlias(const std::string* key_alias) {
-  if (key_alias == nullptr) {
-    return kDefaultKeyName;
-  }
-  if (!ValidateKeyAlias(key_alias, nullptr)) {
-    return std::nullopt;
-  }
-  std::wstring wide_alias;
-  if (!Utf8ToWide(*key_alias, &wide_alias)) {
-    return std::nullopt;
-  }
-  return L"BiometricSignatureKey_" + wide_alias;
-}
-
-// The marker of a named alias; none for the default (null) alias.
-std::optional<std::wstring> AliasMarkerFor(const std::string* key_alias) {
-  if (key_alias == nullptr || !ValidateKeyAlias(key_alias, nullptr)) {
-    return std::nullopt;
-  }
-  std::wstring wide_alias;
-  if (!Utf8ToWide(*key_alias, &wide_alias)) {
-    return std::nullopt;
-  }
-  return wide_alias;
-}
-
-// The key name of the named alias a marker stands for.
-std::wstring KeyNameFromAliasMarker(const std::wstring& marker) {
-  return L"BiometricSignatureKey_" + marker;
-}
-
-// The named alias a marker stands for.
-std::optional<std::string> AliasFromMarker(const std::wstring& marker) {
-  if (marker.empty()) {
-    return std::nullopt;
-  }
-  std::string alias;
-  if (!WideToUtf8(marker, &alias) || alias.empty()) {
-    return std::nullopt;
-  }
-  return alias;
 }
 
 class ScopedRegKey {
@@ -359,12 +291,12 @@ std::wstring RegistryAliasSubkeyPath() {
   const std::wstring exe_path = ToLowerInvariant(GetExecutablePath());
   if (exe_path.empty() || !WideToUtf8(exe_path, &utf8_path) ||
       utf8_path.empty()) {
-    utf8_path = "unknown_executable";
+    throw std::runtime_error("Cannot determine the alias registry path");
   }
   const std::string hash_hex = Sha256Hex(utf8_path);
   std::wstring wide_hash;
   if (!Utf8ToWide(hash_hex, &wide_hash)) {
-    wide_hash = L"fallback";
+    throw std::runtime_error("Cannot determine the alias registry path");
   }
   return std::wstring(kRegistryAliasesSubkeyPrefix) + wide_hash +
          kRegistryAliasesSubkeySuffix;
@@ -376,13 +308,13 @@ bool HasPackageIdentity() {
 
   HMODULE kernel32 = GetModuleHandleW(L"kernel32.dll");
   if (kernel32 == nullptr) {
-    return false;
+    winrt::throw_last_error();
   }
 
   auto get_package_full_name = reinterpret_cast<GetCurrentPackageFullNameFn>(
       GetProcAddress(kernel32, "GetCurrentPackageFullName"));
   if (get_package_full_name == nullptr) {
-    return false;
+    winrt::throw_last_error();
   }
 
   UINT32 length = 0;
@@ -390,154 +322,110 @@ bool HasPackageIdentity() {
   if (rc == kAppModelErrorNoPackage) {
     return false;
   }
-  return rc == ERROR_INSUFFICIENT_BUFFER || rc == ERROR_SUCCESS;
+  if (rc != ERROR_INSUFFICIENT_BUFFER) {
+    winrt::check_win32(rc);
+  }
+  return true;
 }
 
-void RegistryTrackAliasMarker(const std::wstring& marker) {
-  if (marker.empty()) {
-    return;
+// The first use of an alias store can legitimately find no subkey. Other
+// errors, including access denied, cannot establish that there are no keys.
+bool RegistryEntryExists(LONG status) {
+  if (status == ERROR_FILE_NOT_FOUND || status == ERROR_PATH_NOT_FOUND) {
+    return false;
   }
-  const std::wstring subkey = RegistryAliasSubkeyPath();
-  ScopedRegKey key;
-  const LONG rc = RegCreateKeyExW(
-      HKEY_CURRENT_USER, subkey.c_str(), 0, nullptr, REG_OPTION_NON_VOLATILE,
-      KEY_SET_VALUE, nullptr, key.out_ptr(), nullptr);
-  if (rc != ERROR_SUCCESS || !key) {
-    return;
-  }
-  const DWORD marker_value = 1U;
-  RegSetValueExW(key.get(), marker.c_str(), 0, REG_DWORD,
-                 reinterpret_cast<const BYTE*>(&marker_value),
-                 static_cast<DWORD>(sizeof(marker_value)));
+  winrt::check_win32(status);
+  return true;
 }
 
-void RegistryUntrackAliasMarker(const std::wstring& marker) {
-  if (marker.empty()) {
-    return;
-  }
-  const std::wstring subkey = RegistryAliasSubkeyPath();
-  ScopedRegKey key;
-  const LONG rc = RegOpenKeyExW(HKEY_CURRENT_USER, subkey.c_str(), 0,
-                                KEY_SET_VALUE, key.out_ptr());
-  if (rc != ERROR_SUCCESS || !key) {
-    return;
-  }
-  RegDeleteValueW(key.get(), marker.c_str());
-}
-
-std::vector<std::wstring> RegistryTrackedAliasMarkers() {
-  std::set<std::wstring> markers;
-  const std::wstring subkey = RegistryAliasSubkeyPath();
-  ScopedRegKey key;
-  const LONG open_rc = RegOpenKeyExW(HKEY_CURRENT_USER, subkey.c_str(), 0,
-                                     KEY_QUERY_VALUE, key.out_ptr());
-  if (open_rc != ERROR_SUCCESS || !key) {
-    return {};
+struct RegistryAliasStore final : AliasStore {
+  void Insert(const std::wstring& marker) const override {
+    ScopedRegKey key;
+    winrt::check_win32(RegCreateKeyExW(
+        HKEY_CURRENT_USER, RegistryAliasSubkeyPath().c_str(), 0, nullptr,
+        REG_OPTION_NON_VOLATILE, KEY_SET_VALUE, nullptr, key.out_ptr(), nullptr));
+    const DWORD marker_value = 1U;
+    winrt::check_win32(RegSetValueExW(
+        key.get(), marker.c_str(), 0, REG_DWORD,
+        reinterpret_cast<const BYTE*>(&marker_value),
+        static_cast<DWORD>(sizeof(marker_value))));
   }
 
-  DWORD value_count = 0;
-  DWORD max_value_name_len = 0;
-  if (RegQueryInfoKeyW(key.get(), nullptr, nullptr, nullptr, nullptr, nullptr,
-                       nullptr, &value_count, &max_value_name_len, nullptr,
-                       nullptr, nullptr) != ERROR_SUCCESS ||
-      value_count == 0) {
-    return {};
-  }
-
-  const DWORD buf_cap = max_value_name_len + 1U;
-  std::vector<wchar_t> name_buf(static_cast<size_t>(buf_cap));
-  for (DWORD i = 0; i < value_count; ++i) {
-    DWORD name_len = buf_cap;
-    DWORD value_type = 0;
-    const LONG enum_rc =
-        RegEnumValueW(key.get(), i, name_buf.data(), &name_len, nullptr,
-                      &value_type, nullptr, nullptr);
-    if (enum_rc == ERROR_NO_MORE_ITEMS) {
-      break;
-    }
-    if (enum_rc != ERROR_SUCCESS) {
-      continue;
-    }
-    if (name_len > 0 && value_type == REG_DWORD) {
-      markers.insert(
-          std::wstring(name_buf.data(), static_cast<size_t>(name_len)));
+  void Remove(const std::wstring& marker) const override {
+    ScopedRegKey key;
+    if (RegistryEntryExists(RegOpenKeyExW(
+            HKEY_CURRENT_USER, RegistryAliasSubkeyPath().c_str(), 0,
+            KEY_SET_VALUE, key.out_ptr()))) {
+      RegistryEntryExists(RegDeleteValueW(key.get(), marker.c_str()));
     }
   }
-  return std::vector<std::wstring>(markers.begin(), markers.end());
-}
 
-void TrackAliasMarker(const std::wstring& marker) {
-  if (marker.empty()) {
-    return;
-  }
-  try {
-    if (HasPackageIdentity()) {
-      try {
-        auto values = winrt::Windows::Storage::ApplicationData::Current()
-                          .LocalSettings()
-                          .Values();
-        values.Insert(winrt::hstring(kAliasMarkerPrefix + marker),
-                      winrt::box_value(true));
-        return;
-      } catch (const winrt::hresult_error&) {
-        RegistryTrackAliasMarker(marker);
-        return;
+  void ReadInto(AliasMarkers& markers) const override {
+    ScopedRegKey key;
+    if (!RegistryEntryExists(RegOpenKeyExW(
+            HKEY_CURRENT_USER, RegistryAliasSubkeyPath().c_str(), 0,
+            KEY_QUERY_VALUE, key.out_ptr()))) {
+      return;
+    }
+
+    DWORD value_count = 0;
+    DWORD max_name_len = 0;
+    winrt::check_win32(RegQueryInfoKeyW(
+        key.get(), nullptr, nullptr, nullptr, nullptr, nullptr, nullptr,
+        &value_count, &max_name_len, nullptr, nullptr, nullptr));
+
+    const DWORD capacity = max_name_len + 1U;
+    std::vector<wchar_t> name(capacity);
+    for (DWORD i = 0; i < value_count; ++i) {
+      DWORD name_len = capacity;
+      DWORD type = 0;
+      winrt::check_win32(RegEnumValueW(key.get(), i, name.data(), &name_len,
+                                      nullptr, &type, nullptr, nullptr));
+      if (name_len > 0 && type == REG_DWORD) {
+        markers.emplace(name.data(), static_cast<size_t>(name_len));
       }
     }
-    RegistryTrackAliasMarker(marker);
-  } catch (...) {
   }
-}
+};
 
-void UntrackAliasMarker(const std::wstring& marker) {
-  if (marker.empty()) {
-    return;
+struct SettingsAliasStore final : AliasStore {
+  static auto Values() {
+    return winrt::Windows::Storage::ApplicationData::Current()
+        .LocalSettings()
+        .Values();
   }
-  try {
-    if (HasPackageIdentity()) {
-      try {
-        auto values = winrt::Windows::Storage::ApplicationData::Current()
-                          .LocalSettings()
-                          .Values();
-        values.TryRemove(winrt::hstring(kAliasMarkerPrefix + marker));
-        return;
-      } catch (const winrt::hresult_error&) {
-        RegistryUntrackAliasMarker(marker);
-        return;
+
+  void Insert(const std::wstring& marker) const override {
+    Values().Insert(winrt::hstring(kAliasMarkerPrefix + marker),
+                    winrt::box_value(true));
+  }
+
+  void Remove(const std::wstring& marker) const override {
+    Values().TryRemove(winrt::hstring(kAliasMarkerPrefix + marker));
+  }
+
+  void ReadInto(AliasMarkers& markers) const override {
+    for (auto const& entry : Values()) {
+      std::wstring key(entry.Key().c_str());
+      if (key.rfind(kAliasMarkerPrefix, 0) == 0 &&
+          key.size() > kAliasMarkerPrefix.size()) {
+        markers.insert(key.substr(kAliasMarkerPrefix.size()));
       }
     }
-    RegistryUntrackAliasMarker(marker);
-  } catch (...) {
   }
+};
+
+AliasIndex CurrentAliasIndex() {
+  static const SettingsAliasStore settings;
+  static const RegistryAliasStore registry;
+  return {HasPackageIdentity() ? &settings : nullptr, registry};
 }
 
-// Markers of every named alias that may have a key, sorted.
-std::vector<std::wstring> TrackedAliasMarkers() {
+bool UntrackAliasMarker(const std::optional<std::wstring>& marker) noexcept {
   try {
-    if (HasPackageIdentity()) {
-      try {
-        std::set<std::wstring> markers;
-        auto values = winrt::Windows::Storage::ApplicationData::Current()
-                          .LocalSettings()
-                          .Values();
-        for (auto const& entry : values) {
-          std::wstring key(entry.Key().c_str());
-          if (key.rfind(kAliasMarkerPrefix, 0) != 0) {
-            continue;
-          }
-          std::wstring marker = key.substr(kAliasMarkerPrefix.size());
-          if (!marker.empty()) {
-            markers.insert(marker);
-          }
-        }
-        return std::vector<std::wstring>(markers.begin(), markers.end());
-      } catch (const winrt::hresult_error&) {
-        return RegistryTrackedAliasMarkers();
-      }
-    }
-    return RegistryTrackedAliasMarkers();
+    return !marker || CurrentAliasIndex().Remove(*marker);
   } catch (...) {
-    return {};
+    return false;
   }
 }
 
@@ -769,7 +657,7 @@ void BiometricSignaturePlugin::CreateKeys(
     const KeyFormat& key_format, const std::string* prompt_message,
     std::function<void(ErrorOr<KeyCreationResult> reply)> result) {
   std::string alias_error;
-  if (!ValidateKeyAlias(key_alias, &alias_error)) {
+  if (!ValidateKeyAlias(key_alias, AliasUse::kCreate, &alias_error)) {
     KeyCreationResult response;
     response.set_error(alias_error);
     response.set_code(BiometricError::kInvalidInput);
@@ -857,15 +745,20 @@ void BiometricSignaturePlugin::CreateKeys(
     };
   }
 
-  const std::optional<std::wstring> key_name = KeyNameForAlias(key_alias);
-  if (!key_name.has_value()) {
-    KeyCreationResult response;
-    response.set_error("Invalid keyAlias");
-    response.set_code(BiometricError::kInvalidInput);
-    result(response);
-    return;
+  const auto alias_marker = AliasMarkerFor(key_alias);
+  if (alias_marker) {
+    try {
+      result = GuardAliasMutation(*alias_marker, result);
+      CurrentAliasIndex().Reserve(*alias_marker);
+    } catch (...) {
+      KeyCreationResult response;
+      response.set_error("Cannot reserve the key alias. Please retry.");
+      response.set_code(BiometricError::kNotAvailable);
+      result(response);
+      return;
+    }
   }
-  const std::optional<std::wstring> alias_marker = AliasMarkerFor(key_alias);
+  const auto key_name = KeyNameFromAliasMarker(alias_marker);
 
   // Bring Flutter window to foreground so Windows Hello dialog appears properly
   BringWindowToForeground();
@@ -884,10 +777,9 @@ void BiometricSignaturePlugin::CreateKeys(
 
   try {
     auto async_op = winrt::Windows::Security::Credentials::
-        KeyCredentialManager::RequestCreateAsync(*key_name, creation_option);
+        KeyCredentialManager::RequestCreateAsync(key_name, creation_option);
 
-    async_op.Completed([result, key_format, alias_marker](auto const& op,
-                                                          auto status) {
+    async_op.Completed([result, key_format](auto const& op, auto status) {
       KeyCreationResult response;
       try {
         if (status == winrt::Windows::Foundation::AsyncStatus::Completed) {
@@ -908,9 +800,6 @@ void BiometricSignaturePlugin::CreateKeys(
             response.set_code(BiometricError::kSuccess);
             response.set_is_hybrid_mode(false);
             response.set_authentication_type(AuthenticationType::kUnknown);
-            if (alias_marker.has_value()) {
-              TrackAliasMarker(*alias_marker);
-            }
           } else {
             std::string error_msg = "Failed to create key";
             BiometricError error_code = BiometricError::kUnknown;
@@ -1025,7 +914,7 @@ void BiometricSignaturePlugin::CreateSignatureInternal(
     const std::string* prompt_message,
     std::function<void(ErrorOr<SignatureResult> reply)> result) {
   std::string alias_error;
-  if (!ValidateKeyAlias(key_alias, &alias_error)) {
+  if (!ValidateKeyAlias(key_alias, AliasUse::kExisting, &alias_error)) {
     SignatureResult response;
     response.set_error(alias_error);
     response.set_code(BiometricError::kInvalidInput);
@@ -1033,33 +922,23 @@ void BiometricSignaturePlugin::CreateSignatureInternal(
     return;
   }
 
-  const std::optional<std::wstring> key_name = KeyNameForAlias(key_alias);
-  if (!key_name.has_value()) {
-    SignatureResult response;
-    response.set_error("Invalid keyAlias");
-    response.set_code(BiometricError::kInvalidInput);
-    result(response);
-    return;
-  }
+  const auto key_name = KeyNameFromAliasMarker(AliasMarkerFor(key_alias));
 
   // Bring Flutter window to foreground so Windows Hello dialog appears properly
   BringWindowToForeground();
 
   try {
     auto async_op = winrt::Windows::Security::Credentials::
-        KeyCredentialManager::OpenAsync(*key_name);
+        KeyCredentialManager::OpenAsync(key_name);
 
     async_op.Completed([result, payload_bytes, key_format,
                         signature_format](auto const& op, auto status) {
       SignatureResult response;
       try {
         if (status == winrt::Windows::Foundation::AsyncStatus::Completed) {
-          auto open_result = op.GetResults();
-
-          if (open_result.Status() ==
-              winrt::Windows::Security::Credentials::KeyCredentialStatus::
-                  Success) {
-            auto credential = open_result.Credential();
+          auto opened = ReadCredential(op, status);
+          if (opened) {
+            auto credential = opened->Credential();
             auto data_buffer = VectorToIBuffer(payload_bytes);
 
             auto sign_op = credential.RequestSignAsync(data_buffer);
@@ -1189,22 +1068,11 @@ void VerifyKeyAbsent(const std::wstring& key_name,
                                            auto open_status) {
       bool absent = false;
       try {
-        if (open_status ==
-            winrt::Windows::Foundation::AsyncStatus::Completed) {
-          auto open_result = open_async.GetResults();
-          if (open_result.Status() ==
-              winrt::Windows::Security::Credentials::KeyCredentialStatus::
-                  NotFound) {
-            absent = true;
-          }
-        }
+        absent = !ReadCredential(open_async, open_status);
       } catch (...) {
         absent = false;
       }
-      if (absent && alias_marker.has_value()) {
-        UntrackAliasMarker(*alias_marker);
-      }
-      done(absent);
+      done(absent && UntrackAliasMarker(alias_marker));
     });
   } catch (...) {
     done(false);
@@ -1214,6 +1082,14 @@ void VerifyKeyAbsent(const std::wstring& key_name,
 void DeleteSingleKey(const std::wstring& key_name,
                      const std::optional<std::wstring>& alias_marker,
                      std::function<void(bool deleted)> done) {
+  if (alias_marker) {
+    try {
+      done = GuardAliasMutation(*alias_marker, done);
+    } catch (...) {
+      done(false);
+      return;
+    }
+  }
   try {
     auto delete_op = winrt::Windows::Security::Credentials::
         KeyCredentialManager::DeleteAsync(key_name);
@@ -1229,16 +1105,13 @@ void DeleteSingleKey(const std::wstring& key_name,
         }
       }
       if (deleted) {
-        if (alias_marker.has_value()) {
-          UntrackAliasMarker(*alias_marker);
-        }
-        done(true);
+        done(UntrackAliasMarker(alias_marker));
         return;
       }
       VerifyKeyAbsent(key_name, alias_marker, done);
     });
   } catch (...) {
-    done(false);
+    VerifyKeyAbsent(key_name, alias_marker, done);
   }
 }
 
@@ -1253,19 +1126,13 @@ void BiometricSignaturePlugin::DeleteKeys(
     const std::string* key_alias,
     std::function<void(ErrorOr<bool> reply)> result) {
   std::string alias_error;
-  if (!ValidateKeyAlias(key_alias, &alias_error)) {
+  if (!ValidateKeyAlias(key_alias, AliasUse::kExisting, &alias_error)) {
     result(FlutterError("invalidInput", alias_error));
     return;
   }
 
-  const std::optional<std::wstring> key_name = KeyNameForAlias(key_alias);
-  if (!key_name.has_value()) {
-    result(FlutterError("invalidInput", "Invalid keyAlias"));
-    return;
-  }
-  const std::optional<std::wstring> alias_marker = AliasMarkerFor(key_alias);
-
-  DeleteSingleKey(*key_name, alias_marker,
+  const auto alias_marker = AliasMarkerFor(key_alias);
+  DeleteSingleKey(KeyNameFromAliasMarker(alias_marker), alias_marker,
                   [result](bool deleted) { result(deleted); });
 }
 
@@ -1300,7 +1167,7 @@ void BiometricSignaturePlugin::DeleteAllKeys(
   try {
     auto targets = std::make_shared<std::vector<DeleteTarget>>();
     targets->push_back({kDefaultKeyName, std::nullopt});
-    for (auto const& marker : TrackedAliasMarkers()) {
+    for (auto const& marker : CurrentAliasIndex().Read()) {
       targets->push_back({KeyNameFromAliasMarker(marker), marker});
     }
     auto all_succeeded = std::make_shared<bool>(true);
@@ -1337,10 +1204,7 @@ static void CollectAliasesRecursive(
     async_op.Completed([candidates, index, aliases, result](auto const& op,
                                                             auto status) {
       try {
-        if (status == winrt::Windows::Foundation::AsyncStatus::Completed &&
-            op.GetResults().Status() ==
-                winrt::Windows::Security::Credentials::KeyCredentialStatus::
-                    Success) {
+        if (ReadCredential(op, status)) {
           aliases->push_back((*candidates)[index].alias);
         }
       } catch (const winrt::hresult_error& err) {
@@ -1372,13 +1236,16 @@ void BiometricSignaturePlugin::ListKeyAliases(
     // The default key first, as null, then the tracked named aliases in order.
     auto candidates = std::make_shared<std::vector<AliasCandidate>>();
     candidates->push_back({kDefaultKeyName, flutter::EncodableValue()});
-    for (auto const& marker : TrackedAliasMarkers()) {
-      const std::optional<std::string> alias = AliasFromMarker(marker);
-      if (!alias.has_value()) {
-        continue;
+    for (auto const& marker : CurrentAliasIndex().Read()) {
+      const auto alias = AliasFromMarker(marker);
+      std::string alias_error;
+      if (!ValidateKeyAlias(&alias, AliasUse::kExisting, &alias_error)) {
+        result(FlutterError("notAvailable",
+                            "Invalid Windows Hello alias marker"));
+        return;
       }
-      candidates->push_back({KeyNameFromAliasMarker(marker),
-                             flutter::EncodableValue(*alias)});
+      candidates->push_back(
+          {KeyNameFromAliasMarker(marker), flutter::EncodableValue(alias)});
     }
     CollectAliasesRecursive(candidates, 0,
                             std::make_shared<flutter::EncodableList>(), result);
@@ -1397,54 +1264,39 @@ void BiometricSignaturePlugin::GetKeyInfo(
     const KeyFormat& key_format,
     std::function<void(ErrorOr<KeyInfo> reply)> result) {
   std::string alias_error;
-  if (!ValidateKeyAlias(key_alias, &alias_error)) {
+  if (!ValidateKeyAlias(key_alias, AliasUse::kExisting, &alias_error)) {
     result(FlutterError("invalidInput", alias_error));
     return;
   }
 
-  const std::optional<std::wstring> key_name = KeyNameForAlias(key_alias);
-  if (!key_name.has_value()) {
-    result(FlutterError("invalidInput", "Invalid keyAlias"));
-    return;
-  }
+  const auto key_name = KeyNameFromAliasMarker(AliasMarkerFor(key_alias));
 
   try {
     auto async_op =
         winrt::Windows::Security::Credentials::KeyCredentialManager::OpenAsync(
-            *key_name);
+            key_name);
 
     async_op.Completed([result, key_format, check_validity](auto const& op,
                                                             auto status) {
       try {
         KeyInfo response;
-
-        if (status == winrt::Windows::Foundation::AsyncStatus::Completed) {
-          auto open_result = op.GetResults();
-
-          if (open_result.Status() ==
-              winrt::Windows::Security::Credentials::KeyCredentialStatus::
-                  Success) {
-            auto credential = open_result.Credential();
-            auto public_key_buffer = credential.RetrievePublicKey();
-            auto public_key_bytes = IBufferToVector(public_key_buffer);
-            auto public_key_formatted =
-                FormatPublicKey(public_key_bytes, key_format);
-
-            response.set_exists(true);
-            if (check_validity) {
-              response.set_is_valid(true);
-            }
-            // Windows Hello always authenticates. It doesn't say whether the
-            // TPM holds the key, so the security level stays unset.
-            response.set_requires_authentication(true);
-            response.set_key_type(KeyType::kRsa2048);
-            response.set_is_hybrid_mode(false);
-            response.set_public_key(public_key_formatted);
-          } else {
-            response.set_exists(false);
+        auto opened = ReadCredential(op, status);
+        response.set_exists(opened.has_value());
+        if (opened) {
+          auto credential = opened->Credential();
+          auto public_key_buffer = credential.RetrievePublicKey();
+          auto public_key_bytes = IBufferToVector(public_key_buffer);
+          auto public_key_formatted =
+              FormatPublicKey(public_key_bytes, key_format);
+          if (check_validity) {
+            response.set_is_valid(true);
           }
-        } else {
-          response.set_exists(false);
+          // Windows Hello always authenticates. It doesn't say whether the
+          // TPM holds the key, so the security level stays unset.
+          response.set_requires_authentication(true);
+          response.set_key_type(KeyType::kRsa2048);
+          response.set_is_hybrid_mode(false);
+          response.set_public_key(public_key_formatted);
         }
 
         result(response);

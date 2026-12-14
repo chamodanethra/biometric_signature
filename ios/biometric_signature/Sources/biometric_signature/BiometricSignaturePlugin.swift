@@ -254,7 +254,10 @@ private enum KeyMetadata: String, CaseIterable {
     }
 
     private func query(_ alias: String?, dataProtection: Bool) -> [String: Any] {
-        let name = service(alias)
+        query(service: service(alias), dataProtection: dataProtection)
+    }
+
+    private func query(service name: String, dataProtection: Bool) -> [String: Any] {
         var q = AppleKeychain.password(service: name, account: name)
         if dataProtection {
             q[kSecUseDataProtectionKeychain as String] = true
@@ -263,35 +266,20 @@ private enum KeyMetadata: String, CaseIterable {
     }
 
     private func quarantine(dataProtection: Bool) -> [String: Any] {
-        let name = prefix + ":ambiguous"
-        var q = AppleKeychain.password(service: name, account: name)
-        if dataProtection {
-            q[kSecUseDataProtectionKeychain as String] = true
-        }
-        return q
+        query(service: prefix + ":ambiguous", dataProtection: dataProtection)
     }
 
 #if os(macOS)
-    private func readLegacyUnscoped(serviceName: String) throws -> Data? {
+    private func legacyQuery(_ serviceName: String) -> [String: Any] {
         let context = LAContext()
         context.interactionNotAllowed = true
-        var q = AppleKeychain.password(service: serviceName, account: serviceName)
+        var q = query(service: serviceName, dataProtection: false)
         q[kSecUseAuthenticationContext as String] = context
-        q[kSecReturnData as String] = true
-        q[kSecMatchLimit as String] = kSecMatchLimitOne
-        var result: CFTypeRef?
-        let status = SecItemCopyMatching(q as CFDictionary, &result)
-        switch status {
-        case errSecSuccess:
-            guard let data = result as? Data else {
-                throw AppleKeychain.Failure(status: errSecDecode)
-            }
-            return data
-        case errSecItemNotFound, errSecInteractionNotAllowed, errSecAuthFailed:
-            return nil
-        default:
-            throw AppleKeychain.Failure(status: status)
-        }
+        return q
+    }
+
+    private func readLegacyUnscoped(serviceName: String) throws -> Data? {
+        try AppleKeychain.data(legacyQuery(serviceName))
     }
 #endif
 
@@ -335,10 +323,23 @@ private enum KeyMetadata: String, CaseIterable {
     }
 
     func separateLegacyRecord(owner: LegacyMetadataOwner) throws {
-        if Constants.useDataProtectionOnMac {
+        let useDP = Constants.useDataProtectionOnMac
+        if useDP {
             try separateLegacyRecord(owner: owner, dataProtection: true)
         }
         try separateLegacyRecord(owner: owner, dataProtection: false)
+#if os(macOS)
+        try owner.importMacDefault(field: rawValue, scopedPrefix: prefix, contains: { name in
+            if useDP, try AppleKeychain.contains(query(service: name, dataProtection: true)) { return true }
+            return try AppleKeychain.contains(query(service: name, dataProtection: false))
+        }, read: readLegacyUnscoped, save: { name, value in
+            var add = query(service: name, dataProtection: useDP)
+            add[kSecValueData as String] = value
+            add[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+            let status = SecItemAdd(add as CFDictionary, nil)
+            guard status == errSecSuccess else { throw AppleKeychain.Failure(status: status) }
+        }, remove: { try AppleKeychain.delete(legacyQuery($0)) })
+#endif
     }
 
     func isAmbiguous() throws -> Bool {
@@ -545,6 +546,11 @@ public class BiometricSignaturePlugin: NSObject, FlutterPlugin, BiometricSignatu
     ) {
         let occupied: Bool
         do {
+            if config?.failIfExists != true, !XWingSeedStore.hasEntitlement,
+               try MLDSAKeyStore.hasProtectionMarker(keyAlias) {
+                completion(.success(KeyCreationResult(error: "Key records temporarily unavailable", code: .notAvailable)))
+                return
+            }
             try separateLegacyMetadata(keyAlias)
             if config?.failIfExists == true {
                 let state = xWingState(keyAlias)
@@ -904,8 +910,8 @@ public class BiometricSignaturePlugin: NSObject, FlutterPlugin, BiometricSignatu
         }
 
         func rollback() {
-            _ = AppleKeychain.remove(ecQuery(nil))
-            _ = AppleKeychain.remove(wrappedRsaQuery(nil, dataProtection: false))
+            guard AppleKeychain.removeClassicalKeys(ec: ecQuery(nil),
+                rsa: [wrappedRsaQuery(nil, dataProtection: false)]) else { return }
             _ = InvalidationSetting.delete(nil)
             _ = KeyMetadata.requireAuthentication.delete(nil)
             _ = KeyMetadata.rsaPublicKey.delete(nil)
@@ -984,8 +990,12 @@ public class BiometricSignaturePlugin: NSObject, FlutterPlugin, BiometricSignatu
             return
         }
 
-        guard AppleKeychain.remove(legacyUnwrappedRsaKeyQuery()) else {
-            rollback()
+        let source = legacyUnwrappedRsaKeyQuery()
+        guard AppleKeychain.finishRsaMigration(
+            deleteSource: { try AppleKeychain.delete(source) },
+            sourceExists: { try !AppleKeychain.attributes(source).isEmpty },
+            rollback: rollback
+        ) else {
             completion(.failure(MigrationFailure(code: .notAvailable, message: "Failed to remove legacy RSA key after migration")))
             return
         }
@@ -2061,8 +2071,12 @@ public class BiometricSignaturePlugin: NSObject, FlutterPlugin, BiometricSignatu
 
         let decryptedData: Data
         if let oaepResult = SecKeyCreateDecryptedData(rsaPrivateKey, .rsaEncryptionOAEPSHA256, ciphertext as CFData, nil) as Data? {
-            if (try? !KeyMetadata.rsaPadding.exists(keyAlias) && !KeyMetadata.rsaPadding.isAmbiguous()) == true {
-                _ = RsaPaddingSetting.saveOaepOnly(keyAlias)
+            guard AppleKeyPolicy.pinOaep(
+                hasPadding: { try KeyMetadata.rsaPadding.exists(keyAlias) },
+                save: { RsaPaddingSetting.saveOaepOnly(keyAlias) }
+            ) else {
+                completion(.success(DecryptResult(error: "RSA padding policy unavailable", code: .notAvailable)))
+                return
             }
             decryptedData = oaepResult
         } else {
@@ -2332,9 +2346,9 @@ public class BiometricSignaturePlugin: NSObject, FlutterPlugin, BiometricSignatu
     private func deleteExistingKeys(_ keyAlias: String?) -> Bool {
         let hasEntitlement = XWingSeedStore.hasEntitlement
         if !hasEntitlement {
-            // A Mac that lost the entitlement must not claim to have
-            // removed a key whose seed is now inaccessible.
+            // Refuse deletion before touching any accessible components.
             do {
+                if try MLDSAKeyStore.hasProtectionMarker(keyAlias) { return false }
                 if try XWingKeyStore.load(keyAlias) != nil { return false }
             } catch {
                 return false
@@ -2342,17 +2356,14 @@ public class BiometricSignaturePlugin: NSObject, FlutterPlugin, BiometricSignatu
         }
         // Keep the public record and binding until the signer and the seed
         // have both been removed. A retry can recover any interrupted step.
-        let dpRsaRemoved = !Constants.useDataProtectionOnMac || AppleKeychain.remove(wrappedRsaQuery(keyAlias, dataProtection: true))
-        let legacyRsaRemoved = AppleKeychain.remove(wrappedRsaQuery(keyAlias, dataProtection: false))
-#if os(iOS)
-        let legacyUnwrappedRemoved = keyAlias != nil || AppleKeychain.remove(legacyUnwrappedRsaKeyQuery())
-#else
-        let legacyUnwrappedRemoved = true
+        var rsaQueries = [wrappedRsaQuery(keyAlias, dataProtection: false)]
+#if os(macOS)
+        if hasEntitlement { rsaQueries.append(wrappedRsaQuery(keyAlias, dataProtection: true)) }
 #endif
-        guard AppleKeychain.remove(ecQuery(keyAlias)),
-              dpRsaRemoved,
-              legacyRsaRemoved,
-              legacyUnwrappedRemoved,
+#if os(iOS)
+        if keyAlias == nil { rsaQueries.append(legacyUnwrappedRsaKeyQuery()) }
+#endif
+        guard AppleKeychain.removeClassicalKeys(ec: ecQuery(keyAlias), rsa: rsaQueries),
               MLDSAKeyStore.delete(keyAlias),
               !hasEntitlement || XWingSeedStore.delete(keyAlias),
               XWingKeyStore.delete(keyAlias),
