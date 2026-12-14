@@ -421,7 +421,7 @@ To get started with Biometric Signature, follow these steps:
 
 ```yaml
 dependencies:
-  biometric_signature: ^14.1.0-dev.3
+  biometric_signature: ^14.1.0
 ```
 
 |             | Android | iOS   | macOS  | Windows |

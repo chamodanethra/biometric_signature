@@ -1,3 +1,30 @@
+## [14.1.0] - 2026-12-15
+
+This minor release adds post-quantum decryption keys (preview), `decryptBytes` and `DecryptConfig.info`, and hardens key storage, migration and cleanup on every platform. It contains everything in 14.1.0-dev.1 to dev.3, listed below, plus the security fixes in this entry. Coming from 14.0.0, read the upgrade notes first. Coming from a dev build with X-Wing keys, check [Enabling X-Wing](https://github.com/chamodanethra/biometric_signature#enabling-x-wing) before updating.
+
+### Upgrade notes
+
+* **Key aliases are validated.** `createKeys` returns `invalidInput` without prompting for an empty alias, one containing a NUL character or one longer than 128 UTF-8 bytes. Keys that earlier releases created under such names (except NUL) keep working for signing, decryption, `getKeyInfo` and `deleteKeys` once the key store confirms they exist; an empty name also needs its own entry in `listKeyAliases`. Otherwise `getKeyInfo`, `biometricKeyExists` and `deleteKeys` throw `ArgumentError`, and signing and decryption return `invalidInput`. To rotate a legacy alias, create a key under a valid name and migrate data before deleting the old key.
+* **Windows:** pass `null` for the default key; an empty string no longer selects it. `createKeys` returns `notAvailable` before prompting if the alias can't be recorded, `listKeyAliases` throws `notAvailable` when an alias index can't be read, and `deleteAllKeys` returns `false`. Packaged apps record aliases in app settings with a registry fallback; unpackaged apps use the registry.
+* **Temporary store errors are reported.** `getKeyInfo`, `biometricKeyExists` and `listKeyAliases` can throw a `PlatformException` with code `notAvailable` where they used to report no key. Retry before treating a key as missing. `deleteAllKeys` returns `false` when cleanup is incomplete.
+* **Legacy PKCS#1 v1.5 decryption is narrower.** Android tries it only when the key's Keystore entry authorizes that padding. iOS and macOS allow it only for interactive keys created before 11.1.0 or migrated from v2.x, and pin an alias to OAEP after its first successful OAEP decryption. If the plugin can't confirm or save that restriction, it returns `notAvailable` and withholds the plaintext.
+* **macOS apps with `keychain-access-groups`** keep policy metadata, wrapped RSA keys and ML-DSA records bundle-scoped in the Data Protection Keychain. Records from earlier releases are read without a prompt and kept until their scoped copy is saved. Restore the entitlement before using, replacing or deleting a key that was created with it.
+* Android prompts requested while the app is in the background fail with `notInteractive`. Apple keys created before 13.0.0 report `requiresAuthentication: null` and can report `authenticationType: unknown`.
+* **Source changes:** an exhaustive `switch` over `DecryptionAlgorithm` needs the new `xWing` case or a default, and classes that `implements BiometricSignaturePlatform` need `decryptBytes`.
+
+### Added
+
+* **Post-quantum decryption keys (preview):** `DecryptionAlgorithm.xWing` creates an X-Wing (ML-KEM-768 + X25519) decryption key beside any signing key, used through standard HPKE (RFC 9180). Apps that don't ask for it are unaffected. Android and Apple OS versions before 26 need the opt-in portable engine. See [Post-Quantum Decryption (X-Wing)](https://github.com/chamodanethra/biometric_signature#post-quantum-decryption-x-wing). Its storage and APIs may still change before it leaves preview.
+* **`decryptBytes(payload:)`** returns binary plaintext in `DecryptResult.decryptedBytes`, with every key that can decrypt.
+* **`DecryptConfig.info`** binds an X-Wing payload to its purpose.
+
+### Fixed
+
+* Android opens RSA decryption with the padding the key authorizes and fails closed when it can't tell. Invalidation and missing-authentication errors are no longer retried with another padding, and padding failures share one `Decryption failed` message.
+* Apple authenticates and reads a v2.x RSA key before migrating it, so a cancelled prompt changes nothing, and a rollback removes the EC wrapper first. ML-DSA aliases are reserved before their key is saved and keep their marker until deletion is verified.
+* Windows reserves an alias before Windows Hello prompts, never returns a partial alias list, keeps the original credential names so existing keys stay reachable, and still reads the `__default__` marker written before 13.3.0.
+* The README's server verification snippets require a fresh, single-use challenge, parse Base64 strictly, accept only 2048- and 3072-bit RSA keys and return `false` on malformed input. A warning explains what `openssl dgst` doesn't check.
+
 ## [14.1.0-dev.3] - 2026-12-12
 
 This pre-release builds on 14.1.0-dev.2 and hardens X-Wing key storage, recovery and registration. To try it, use `biometric_signature: ^14.1.0-dev.3`. If your app uses X-Wing, check the build settings below before upgrading.

@@ -59,6 +59,9 @@ The Explorer depends on the plugin and on the shared example helpers
 ### iOS
 
 - `NSFaceIDUsageDescription` is set in `ios/Runner/Info.plist`; your app needs one too.
+- On an iPhone with iOS 26 or later, run debug builds with Flutter 3.35 or later. Older
+  Flutter debug builds stop at launch because iOS blocks the memory-protection change their
+  Dart VM needs; use `flutter run --profile` or `--release` with those versions instead.
 - Prefer a physical device: Secure Enclave keys may not be available in the Simulator. In the
   Simulator, enroll Face ID with *Features → Face ID → Enrolled* and answer prompts with
   *Matching Face* / *Non-matching Face*.
