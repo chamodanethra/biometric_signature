@@ -1,4 +1,6 @@
 import 'package:biometric_signature/biometric_signature.dart';
+import 'package:examples_shared/ui.dart' show DevicePlatform;
+import 'package:flutter/services.dart';
 
 import 'controller_base.dart';
 
@@ -20,6 +22,9 @@ class DeviceController extends ExplorerController {
   /// Last `biometricAuthAvailable` result.
   BiometricAvailability? availability;
 
+  /// Android system features, independent of the plugin's prompt check.
+  List<String>? androidHardware;
+
   /// Last `isDeviceLockSet` result.
   bool? deviceLockSet;
 
@@ -37,6 +42,14 @@ class DeviceController extends ExplorerController {
   /// result. The Keys screen reads it to warn about one this device can't
   /// create a key for.
   final Map<DecryptionAlgorithm, bool> decryptionAlgorithmSupport = {};
+
+  /// Discard the previous strength's result before starting the new check.
+  Future<void> selectStrength(BiometricStrength strength) async {
+    if (isBusy(availabilityOp) || strength == biometricStrength) return;
+    biometricStrength = strength;
+    availability = null;
+    await checkAvailability();
+  }
 
   /// Calls `biometricAuthAvailable`.
   Future<void> checkAvailability() => run(availabilityOp, () async {
@@ -74,5 +87,13 @@ class DeviceController extends ExplorerController {
     await checkDeviceLock();
     await checkKeyTypes();
     await checkDecryptionAlgorithms();
+    if (state.platform == DevicePlatform.android) {
+      await run('biometricHardware', () async {
+        const channel =
+            OptionalMethodChannel('biometric_signature_example/device');
+        androidHardware =
+            await channel.invokeListMethod<String>('biometricHardware');
+      });
+    }
   }
 }

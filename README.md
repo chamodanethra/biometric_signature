@@ -1448,12 +1448,14 @@ for (final alias in aliases) {
 Checks if biometric authentication is available on the device and returns a structured response.
 
 - **Parameters**:
-  - `biometricStrength` (Android): the class of biometric to check for. Keep the default, `BiometricStrength.strong` (Class 3), before creating or using keys. **`BiometricStrength.weak` is only for `simplePrompt`:** a Class 2 biometric, such as some face unlock implementations, can never unlock a key. Signing, decryption, and the prompt `createKeys` shows with `enforceBiometric` always need a strong biometric, or the device credential where allowed. So a `weak` check that reports `canAuthenticate: true` doesn't mean keys can be used. iOS, macOS and Windows ignore the parameter.
+  - `biometricStrength` sets the minimum [Android biometric class](https://developer.android.com/reference/android/hardware/biometrics/BiometricManager.Authenticators#BIOMETRIC_WEAK). Keep the default, `BiometricStrength.strong` (Class 3), before creating or using keys. **Use `BiometricStrength.weak` only before a `simplePrompt` that accepts Class 2 or 3.** A Class 2 biometric cannot unlock a key. Signing, decryption and the prompt `createKeys` shows with `enforceBiometric` require a strong biometric or the device credential where allowed. iOS, macOS and Windows ignore the parameter.
 - **Returns**: `Future<BiometricAvailability>`.
   - `canAuthenticate`: `bool` indicating if auth is possible.
   - `hasEnrolledBiometrics`: `bool` indicating if user has enrolled biometrics.
-  - `availableBiometrics`: `List<BiometricType>` (e.g., `fingerprint`, `face`).
+  - `availableBiometrics`: `List<BiometricType>` (e.g., `fingerprint`, `face`). On Android the plugin estimates the types from system prompt labels and hardware features. Use `canAuthenticate` to check availability at the requested strength.
   - `reason`: String explanation if unavailable.
+
+For example, [Pixel 7 Face Unlock](https://support.google.com/pixelphone/answer/9517039?hl=en) is Class 1. It can unlock the phone but cannot authenticate an app. An enrolled Class 3 fingerprint qualifies for both `strong` and `weak`, so both checks can return only `[fingerprint]` even with Face Unlock set up.
 
 ```dart
 final availability = await biometricSignature.biometricAuthAvailable();

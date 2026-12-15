@@ -79,9 +79,9 @@ class PromptScreen extends StatelessWidget {
                         ? null
                         : (v) => c.update(() => c.biometricStrength = v),
                     description: c.biometricStrength == BiometricStrength.weak
-                        ? 'weak also accepts Class 2 biometrics (e.g. face '
-                            'unlock without depth sensing). Such biometrics '
-                            'can never unlock keystore keys.'
+                        ? 'weak accepts Class 2 and Class 3 biometrics. '
+                            'Class 1 Face Unlock only unlocks the phone. '
+                            'Only Class 3 biometrics can unlock keys.'
                         : 'strong: Class 3 biometrics only — the only kind '
                             'that can unlock keys. If only weak ones are '
                             'enrolled, this reports notEnrolled.',

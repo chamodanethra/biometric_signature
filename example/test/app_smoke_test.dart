@@ -116,6 +116,48 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
+  testWidgets('changing strength immediately refreshes the Device result',
+      (tester) async {
+    final fake = await _pumpExplorer(tester, DevicePlatform.android);
+    expect(fake.lastBiometricStrength, BiometricStrength.strong);
+    expect(find.text('[fingerprint]'), findsOneWidget);
+
+    final strong = fake.availability;
+    fake.availability = BiometricAvailability(
+      canAuthenticate: true,
+      hasEnrolledBiometrics: true,
+      availableBiometrics: [BiometricType.face, BiometricType.fingerprint],
+    );
+    await _choose(tester, 'device.biometricStrength', 'weak');
+    expect(fake.lastBiometricStrength, BiometricStrength.weak);
+    expect(find.text('[face, fingerprint]'), findsOneWidget);
+    expect(find.text('[fingerprint]'), findsNothing);
+
+    fake.availability = strong;
+    await _choose(tester, 'device.biometricStrength', 'strong');
+    expect(fake.lastBiometricStrength, BiometricStrength.strong);
+    expect(find.text('[fingerprint]'), findsOneWidget);
+    expect(find.text('[face, fingerprint]'), findsNothing);
+  });
+
+  testWidgets('Android hardware stays separate from prompt availability',
+      (tester) async {
+    const channel = MethodChannel('biometric_signature_example/device');
+    final messenger = tester.binding.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      expect(call.method, 'biometricHardware');
+      return ['Face', 'Fingerprint'];
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+
+    final fake = await _pumpExplorer(tester, DevicePlatform.android);
+    await _choose(tester, 'device.biometricStrength', 'weak');
+    expect(fake.lastBiometricStrength, BiometricStrength.weak);
+    expect(find.text('[fingerprint]'), findsOneWidget);
+    expect(find.text('Face, Fingerprint'), findsOneWidget);
+    expect(find.textContaining('Class 1'), findsOneWidget);
+  });
+
   testWidgets('the Device screen asks for the supported key types on launch',
       (tester) async {
     final fake = await _pumpExplorer(tester, DevicePlatform.ios);

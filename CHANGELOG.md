@@ -1,3 +1,8 @@
+## Unreleased
+
+* Android `simplePrompt` now uses the same authenticators it checked for availability. An explicit `BiometricStrength.weak` accepts Class 2 or 3 biometrics. Previously the prompt always requested Class 3. The default and all key operations still require Class 3 for biometric authentication.
+* The example's Device tab refreshes when the strength changes and shows Android hardware separately from the estimated prompt types.
+
 ## [14.1.0] - 2026-12-15
 
 This minor release adds post-quantum decryption keys (preview), `decryptBytes` and `DecryptConfig.info`, and hardens key storage, migration and cleanup on every platform. It contains everything in 14.1.0-dev.1 to dev.3, listed below, plus the security fixes in this entry. Coming from 14.0.0, read the upgrade notes first. Coming from a dev build with X-Wing keys, check [Enabling X-Wing](https://github.com/chamodanethra/biometric_signature#enabling-x-wing) before updating.

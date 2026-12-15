@@ -141,7 +141,10 @@ class BiometricPromptHelper(private val appContext: Context) {
         description: String?,
         cancelText: String,
         allowDeviceCredentials: Boolean,
-        cryptoObject: BiometricPrompt.CryptoObject?
+        cryptoObject: BiometricPrompt.CryptoObject?,
+        // Key operations always use STRONG, even when enforcing a prompt
+        // before key creation without a CryptoObject. Only simplePrompt opts in to WEAK.
+        authenticators: Int = getAuthenticators(allowDeviceCredentials)
     ): AuthenticationOutcome.Success = suspendCancellableCoroutine { cont ->
         // Key operations hold one lock for the whole process across this call
         // (KeyLifecycle), so it must always answer. androidx drops a request
@@ -171,7 +174,6 @@ class BiometricPromptHelper(private val appContext: Context) {
         lifecycle.addObserver(hostDestroyed)
         cont.invokeOnCancellation { mainExecutor.execute { lifecycle.removeObserver(hostDestroyed) } }
 
-        val authenticators = getAuthenticators(allowDeviceCredentials)
         val callback = object : BiometricPrompt.AuthenticationCallback() {
             override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult) = settle {
                 cont.resume(

@@ -1187,7 +1187,8 @@ class BiometricSignaturePlugin : FlutterPlugin, BiometricSignatureApi, ActivityA
 
                 val successOutcome = biometricPromptHelper.authenticate(
                     act, promptMessage, config?.subtitle, config?.description,
-                    cancelText, allowDeviceCredentials, null
+                    cancelText, allowDeviceCredentials, cryptoObject = null,
+                    authenticators = authenticators
                 )
 
                 callback(
