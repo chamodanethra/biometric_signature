@@ -29,27 +29,25 @@ sealed interface AuthenticationOutcome {
 
 class BiometricPromptHelper(private val appContext: Context) {
 
+    /** Android advertises hardware even when it cannot be used by an app. */
+    fun detectBiometricHardware(): List<BiometricType> = buildList {
+        val pm = appContext.packageManager
+        if (pm.hasSystemFeature(PackageManager.FEATURE_FACE)) add(BiometricType.FACE)
+        if (pm.hasSystemFeature(PackageManager.FEATURE_FINGERPRINT)) add(BiometricType.FINGERPRINT)
+        if (pm.hasSystemFeature(PackageManager.FEATURE_IRIS)) add(BiometricType.IRIS)
+    }
+
     /**
-     * The biometric types usable with [authenticators] (a biometric
-     * [BiometricManager.Authenticators] class), or an empty list when none is.
+     * After canAuthenticate succeeds, use the prompt labels to estimate which
+     * of the reported sensors meet [authenticators]. Android may omit types
+     * from these labels, so fall back to the hardware list if none match.
      */
     fun detectBiometricTypes(
-        authenticators: Int = BiometricManager.Authenticators.BIOMETRIC_STRONG
+        biometricManager: BiometricManager,
+        authenticators: Int,
+        hardware: List<BiometricType>
     ): List<BiometricType> {
-        val pm = appContext.packageManager
-        val biometricManager = BiometricManager.from(appContext)
-        val canAuth = biometricManager.canAuthenticate(authenticators) ==
-            BiometricManager.BIOMETRIC_SUCCESS
-
-        if (!canAuth) return emptyList()
-
-        val hasFace = pm.hasSystemFeature(PackageManager.FEATURE_FACE)
-        val hasFingerprint = pm.hasSystemFeature(PackageManager.FEATURE_FINGERPRINT)
-        val hasIris = pm.hasSystemFeature(PackageManager.FEATURE_IRIS)
-        val featureBackedTypes = mutableListOf<BiometricType>()
-        if (hasFace) featureBackedTypes.add(BiometricType.FACE)
-        if (hasFingerprint) featureBackedTypes.add(BiometricType.FINGERPRINT)
-        if (hasIris) featureBackedTypes.add(BiometricType.IRIS)
+        if (hardware.size < 2) return hardware
 
         var buttonLabel: String? = null
         try {
@@ -72,6 +70,7 @@ class BiometricPromptHelper(private val appContext: Context) {
             }
         } catch (_: Exception) {}
 
+        if (buttonLabel.isNullOrBlank()) return hardware
         val systemRes = Resources.getSystem()
 
         val faceTerms = listOfNotNull(
@@ -105,22 +104,14 @@ class BiometricPromptHelper(private val appContext: Context) {
             getFrameworkString(systemRes, "iris_error_lockout")
         )
 
-        if (buttonLabel.isNullOrBlank()) return featureBackedTypes
-
-        val labelMatchedTypes = mutableListOf<BiometricType>()
-        if (hasFace && matchesLabel(buttonLabel, faceTerms)) {
-            labelMatchedTypes.add(BiometricType.FACE)
-        }
-
-        if (hasFingerprint && matchesLabel(buttonLabel, fingerprintTerms)) {
-            labelMatchedTypes.add(BiometricType.FINGERPRINT)
-        }
-
-        if (hasIris && matchesLabel(buttonLabel, irisTerms)) {
-            labelMatchedTypes.add(BiometricType.IRIS)
-        }
-
-        return if (labelMatchedTypes.isNotEmpty()) labelMatchedTypes else featureBackedTypes
+        return hardware.filter { type ->
+            when (type) {
+                BiometricType.FACE -> matchesLabel(buttonLabel, faceTerms)
+                BiometricType.FINGERPRINT -> matchesLabel(buttonLabel, fingerprintTerms)
+                BiometricType.IRIS -> matchesLabel(buttonLabel, irisTerms)
+                else -> false
+            }
+        }.ifEmpty { hardware }
     }
 
     suspend fun checkBiometricAvailability(

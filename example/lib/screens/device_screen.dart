@@ -24,7 +24,6 @@ class DeviceScreen extends StatelessWidget {
       builder: (context, _) {
         final platform = state.platform;
         final checking = c.isBusy(DeviceController.availabilityOp);
-        final hardware = c.androidHardware;
         return ScreenList(
           children: [
             ScreenIntro(
@@ -73,22 +72,14 @@ class DeviceScreen extends StatelessWidget {
                   else ...[
                     for (final f in resultFieldsOf(c.availability))
                       ResultFieldRow(field: f),
-                    if (hardware != null && hardware.isNotEmpty) ...[
-                      const Divider(),
-                      KeyValueRow(
-                        label: 'Hardware reported by Android',
-                        value: hardware.join(', '),
-                        copyable: false,
-                      ),
-                    ],
                     const SizedBox(height: 8),
                     NoteList([
                       if (platform == DevicePlatform.android) ...[
-                        'Class 1 biometrics such as Pixel 7 Face Unlock '
-                            'can unlock the phone but cannot sign in to apps.',
                         'availableBiometrics estimates which types the prompt '
-                            'can use. Hardware alone cannot confirm enrollment '
-                            'or strength.',
+                            'can use at the selected strength.',
+                        'biometricHardware lists sensors Android reports, '
+                            'even if unenrolled or limited to the lock screen '
+                            'like Pixel 7 Face Unlock (Class 1).',
                       ] else
                         'availableBiometrics lists sensor types. '
                             '“multiple” means more than one kind.',

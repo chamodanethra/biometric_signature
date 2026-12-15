@@ -1,5 +1,6 @@
 ## Unreleased
 
+* `BiometricAvailability.biometricHardware` lists the face, fingerprint and iris hardware Android reports, regardless of enrollment or prompt strength. Android returns an empty list when it reports none of these features. Other platforms return `null`. Rebuild the app so its Dart and native code use the updated result format.
 * Android `simplePrompt` now uses the same authenticators it checked for availability. An explicit `BiometricStrength.weak` accepts Class 2 or 3 biometrics. Previously the prompt always requested Class 3. The default and all key operations still require Class 3 for biometric authentication.
 * The example's Device tab refreshes when the strength changes and shows Android hardware separately from the estimated prompt types.
 

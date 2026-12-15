@@ -393,15 +393,24 @@ class BiometricAvailability {
     this.hasEnrolledBiometrics,
     this.availableBiometrics,
     this.reason,
+    this.biometricHardware,
   });
 
   bool? canAuthenticate;
 
   bool? hasEnrolledBiometrics;
 
+  /// On Android, the plugin estimates which types the prompt can use at the
+  /// requested strength. Use [canAuthenticate] to check availability.
   List<BiometricType?>? availableBiometrics;
 
   String? reason;
+
+  /// [Android] Face, fingerprint and iris hardware reported by the system,
+  /// regardless of enrollment, requested strength or [canAuthenticate].
+  /// This can include sensors that only unlock the device. An empty list
+  /// means Android reports none of these features. Other platforms return null.
+  List<BiometricType>? biometricHardware;
 
   List<Object?> _toList() {
     return <Object?>[
@@ -409,6 +418,7 @@ class BiometricAvailability {
       hasEnrolledBiometrics,
       availableBiometrics,
       reason,
+      biometricHardware,
     ];
   }
 
@@ -424,6 +434,7 @@ class BiometricAvailability {
       availableBiometrics:
           (result[2] as List<Object?>?)?.cast<BiometricType?>(),
       reason: result[3] as String?,
+      biometricHardware: (result[4] as List<Object?>?)?.cast<BiometricType>(),
     );
   }
 

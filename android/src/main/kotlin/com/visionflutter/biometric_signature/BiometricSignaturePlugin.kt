@@ -64,6 +64,7 @@ class BiometricSignaturePlugin : FlutterPlugin, BiometricSignatureApi, ActivityA
         biometricStrength: BiometricStrength?,
         callback: (Result<BiometricAvailability>) -> Unit
     ) {
+        val hardware = biometricPromptHelper.detectBiometricHardware()
         val act = activity
         if (act == null) {
             callback(
@@ -72,7 +73,8 @@ class BiometricSignaturePlugin : FlutterPlugin, BiometricSignatureApi, ActivityA
                         canAuthenticate = false,
                         hasEnrolledBiometrics = false,
                         availableBiometrics = emptyList(),
-                        reason = "NO_ACTIVITY"
+                        reason = "NO_ACTIVITY",
+                        biometricHardware = hardware
                     )
                 )
             )
@@ -91,7 +93,11 @@ class BiometricSignaturePlugin : FlutterPlugin, BiometricSignatureApi, ActivityA
                 canAuth != androidx.biometric.BiometricManager.BIOMETRIC_ERROR_NO_HARDWARE &&
                 canAuth != androidx.biometric.BiometricManager.BIOMETRIC_ERROR_HW_UNAVAILABLE
 
-        val biometricTypes = biometricPromptHelper.detectBiometricTypes(authenticators)
+        val biometricTypes = if (canAuthenticate) {
+            biometricPromptHelper.detectBiometricTypes(manager, authenticators, hardware)
+        } else {
+            emptyList()
+        }
         val reason = if (!canAuthenticate) ErrorMapper.biometricErrorName(canAuth) else null
 
         callback(
@@ -100,7 +106,8 @@ class BiometricSignaturePlugin : FlutterPlugin, BiometricSignatureApi, ActivityA
                     canAuthenticate = canAuthenticate,
                     hasEnrolledBiometrics = hasEnrolledBiometrics,
                     availableBiometrics = biometricTypes,
-                    reason = reason
+                    reason = reason,
+                    biometricHardware = hardware
                 )
             )
         )

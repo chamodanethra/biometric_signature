@@ -356,6 +356,7 @@ void main() {
 
       expect(result.canAuthenticate, isTrue);
       expect(result.reason, 'legacy');
+      expect(result.biometricHardware, isNull);
       await expectLater(
         BiometricSignature().listKeyAliases(),
         throwsUnimplementedError,
@@ -1280,24 +1281,53 @@ void main() {
       }
     });
 
-    test('biometricAuthAvailable sends the strength', () async {
+    test('biometricAuthAvailable keeps hardware separate at both strengths',
+        () async {
       final sent = <Object?>[];
+      final hardware = [BiometricType.face, BiometricType.fingerprint];
       messenger().setMockMessageHandler('$channelPrefix.biometricAuthAvailable',
           (ByteData? message) async {
         final args = codec.decodeMessage(message)! as List<Object?>;
         sent.add(args[0]);
         return codec.encodeMessage(<Object?>[
-          BiometricAvailability(canAuthenticate: true),
+          BiometricAvailability(
+            canAuthenticate: true,
+            availableBiometrics: [BiometricType.fingerprint],
+            biometricHardware: hardware,
+          ),
         ]);
       });
 
-      await BiometricSignature().biometricAuthAvailable();
+      final strong = await BiometricSignature().biometricAuthAvailable();
       final weak = await BiometricSignature().biometricAuthAvailable(
         biometricStrength: BiometricStrength.weak,
       );
 
       expect(sent, [BiometricStrength.strong, BiometricStrength.weak]);
-      expect(weak.canAuthenticate, isTrue);
+      for (final result in [strong, weak]) {
+        expect(result.canAuthenticate, isTrue);
+        expect(result.availableBiometrics, [BiometricType.fingerprint]);
+        expect(result.biometricHardware, hardware);
+      }
+    });
+
+    test('hardware can be present, empty or unreported when unavailable', () {
+      for (final hardware in <List<BiometricType>?>[
+        [BiometricType.iris],
+        [],
+        null,
+      ]) {
+        final encoded = codec.encodeMessage(BiometricAvailability(
+          canAuthenticate: false,
+          availableBiometrics: [],
+          reason: 'unavailable',
+          biometricHardware: hardware,
+        ));
+        final result = codec.decodeMessage(encoded) as BiometricAvailability;
+        expect(result.biometricHardware, hardware);
+        expect(result.availableBiometrics, isEmpty);
+        expect(result.reason, 'unavailable');
+      }
     });
 
     test('the generated API still accepts biometricAuthAvailable()', () async {

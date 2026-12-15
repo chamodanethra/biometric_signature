@@ -1452,14 +1452,19 @@ Checks if biometric authentication is available on the device and returns a stru
 - **Returns**: `Future<BiometricAvailability>`.
   - `canAuthenticate`: `bool` indicating if auth is possible.
   - `hasEnrolledBiometrics`: `bool` indicating if user has enrolled biometrics.
-  - `availableBiometrics`: `List<BiometricType>` (e.g., `fingerprint`, `face`). On Android the plugin estimates the types from system prompt labels and hardware features. Use `canAuthenticate` to check availability at the requested strength.
+  - `availableBiometrics` (`List<BiometricType?>?`) estimates which types Android can offer in a prompt using system labels and hardware features. Use `canAuthenticate` to check availability at the requested strength.
   - `reason`: String explanation if unavailable.
+  - `biometricHardware` (`List<BiometricType>?`) lists the face, fingerprint and iris features Android reports, even if `canAuthenticate` is false. The list is independent of enrollment and strength. Android returns `[]` when it reports none of these features. Other platforms return `null`.
 
-For example, [Pixel 7 Face Unlock](https://support.google.com/pixelphone/answer/9517039?hl=en) is Class 1. It can unlock the phone but cannot authenticate an app. An enrolled Class 3 fingerprint qualifies for both `strong` and `weak`, so both checks can return only `[fingerprint]` even with Face Unlock set up.
+For example, [Pixel 7 Face Unlock](https://support.google.com/pixelphone/answer/9517039?hl=en) is Class 1. It can unlock the phone but cannot authenticate an app. With Face Unlock and a Class 3 fingerprint enrolled, both `strong` and `weak` can return `[face, fingerprint]` in `biometricHardware` and `[fingerprint]` in `availableBiometrics`.
 
 ```dart
 final availability = await biometricSignature.biometricAuthAvailable();
-if (availability.canAuthenticate) {
+final hardware = availability.biometricHardware;
+if (hardware != null) {
+  print('Android reports ${hardware.map((type) => type.name).toList()}');
+}
+if (availability.canAuthenticate == true) {
   print('Biometrics available: ${availability.availableBiometrics}');
 } else {
   print('Not available: ${availability.reason}');

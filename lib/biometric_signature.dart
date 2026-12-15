@@ -403,7 +403,9 @@ class BiometricSignature {
   /// biometrics: a Class 2 biometric can never unlock a key (see
   /// [BiometricStrength.weak]).
   ///
-  /// Returns a [BiometricAvailability] with details about available biometrics.
+  /// On Android, [BiometricAvailability.biometricHardware] also lists the
+  /// hardware Android reports, including sensors limited to the lock screen.
+  /// Check [BiometricAvailability.canAuthenticate] for prompt availability.
   Future<BiometricAvailability> biometricAuthAvailable({
     BiometricStrength biometricStrength = BiometricStrength.strong,
   }) async {

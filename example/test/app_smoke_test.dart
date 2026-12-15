@@ -142,19 +142,18 @@ void main() {
 
   testWidgets('Android hardware stays separate from prompt availability',
       (tester) async {
-    const channel = MethodChannel('biometric_signature_example/device');
-    final messenger = tester.binding.defaultBinaryMessenger;
-    messenger.setMockMethodCallHandler(channel, (call) async {
-      expect(call.method, 'biometricHardware');
-      return ['Face', 'Fingerprint'];
-    });
-    addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
-
     final fake = await _pumpExplorer(tester, DevicePlatform.android);
+    expect(find.text('biometricHardware'), findsNothing);
+    fake.availability.biometricHardware = [
+      BiometricType.face,
+      BiometricType.fingerprint,
+    ];
     await _choose(tester, 'device.biometricStrength', 'weak');
     expect(fake.lastBiometricStrength, BiometricStrength.weak);
+    expect(find.text('availableBiometrics'), findsOneWidget);
     expect(find.text('[fingerprint]'), findsOneWidget);
-    expect(find.text('Face, Fingerprint'), findsOneWidget);
+    expect(find.text('biometricHardware'), findsOneWidget);
+    expect(find.text('[face, fingerprint]'), findsOneWidget);
     expect(find.textContaining('Class 1'), findsOneWidget);
   });
 

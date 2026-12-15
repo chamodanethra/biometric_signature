@@ -515,8 +515,19 @@ enum class PayloadFormat(val raw: Int) {
 data class BiometricAvailability (
   val canAuthenticate: Boolean? = null,
   val hasEnrolledBiometrics: Boolean? = null,
+  /**
+   * On Android, the plugin estimates which types the prompt can use at the
+   * requested strength. Use [canAuthenticate] to check availability.
+   */
   val availableBiometrics: List<BiometricType?>? = null,
-  val reason: String? = null
+  val reason: String? = null,
+  /**
+   * [Android] Face, fingerprint and iris hardware reported by the system,
+   * regardless of enrollment, requested strength or [canAuthenticate].
+   * This can include sensors that only unlock the device. An empty list
+   * means Android reports none of these features. Other platforms return null.
+   */
+  val biometricHardware: List<BiometricType>? = null
 )
  {
   companion object {
@@ -525,7 +536,8 @@ data class BiometricAvailability (
       val hasEnrolledBiometrics = pigeonVar_list[1] as Boolean?
       val availableBiometrics = pigeonVar_list[2] as List<BiometricType?>?
       val reason = pigeonVar_list[3] as String?
-      return BiometricAvailability(canAuthenticate, hasEnrolledBiometrics, availableBiometrics, reason)
+      val biometricHardware = pigeonVar_list[4] as List<BiometricType>?
+      return BiometricAvailability(canAuthenticate, hasEnrolledBiometrics, availableBiometrics, reason, biometricHardware)
     }
   }
   fun toList(): List<Any?> {
@@ -534,6 +546,7 @@ data class BiometricAvailability (
       hasEnrolledBiometrics,
       availableBiometrics,
       reason,
+      biometricHardware,
     )
   }
   override fun equals(other: Any?): Boolean {

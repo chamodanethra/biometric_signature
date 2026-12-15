@@ -445,8 +445,15 @@ enum PayloadFormat: Int {
 struct BiometricAvailability: Hashable {
   var canAuthenticate: Bool? = nil
   var hasEnrolledBiometrics: Bool? = nil
+  /// On Android, the plugin estimates which types the prompt can use at the
+  /// requested strength. Use [canAuthenticate] to check availability.
   var availableBiometrics: [BiometricType?]? = nil
   var reason: String? = nil
+  /// [Android] Face, fingerprint and iris hardware reported by the system,
+  /// regardless of enrollment, requested strength or [canAuthenticate].
+  /// This can include sensors that only unlock the device. An empty list
+  /// means Android reports none of these features. Other platforms return null.
+  var biometricHardware: [BiometricType]? = nil
 
 
   // swift-format-ignore: AlwaysUseLowerCamelCase
@@ -455,12 +462,14 @@ struct BiometricAvailability: Hashable {
     let hasEnrolledBiometrics: Bool? = nilOrValue(pigeonVar_list[1])
     let availableBiometrics: [BiometricType?]? = nilOrValue(pigeonVar_list[2])
     let reason: String? = nilOrValue(pigeonVar_list[3])
+    let biometricHardware: [BiometricType]? = nilOrValue(pigeonVar_list[4])
 
     return BiometricAvailability(
       canAuthenticate: canAuthenticate,
       hasEnrolledBiometrics: hasEnrolledBiometrics,
       availableBiometrics: availableBiometrics,
-      reason: reason
+      reason: reason,
+      biometricHardware: biometricHardware
     )
   }
   func toList() -> [Any?] {
@@ -469,6 +478,7 @@ struct BiometricAvailability: Hashable {
       hasEnrolledBiometrics,
       availableBiometrics,
       reason,
+      biometricHardware,
     ]
   }
   static func == (lhs: BiometricAvailability, rhs: BiometricAvailability) -> Bool {

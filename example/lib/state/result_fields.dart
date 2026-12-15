@@ -64,6 +64,11 @@ List<ResultField> resultFields(Object? result) {
     if (value == null) return;
     if (value is Uint8List) {
       fields.add(ResultField(name, bytesWithHex(value), monospace: true));
+    } else if (value is List<BiometricType?>) {
+      fields.add(ResultField(
+        name,
+        '[${value.map((t) => t?.name ?? 'null').join(', ')}]',
+      ));
     } else if (value is Enum) {
       fields.add(ResultField(name, value.name));
     } else {
@@ -120,16 +125,9 @@ List<ResultField> resultFields(Object? result) {
     case final BiometricAvailability r:
       add('canAuthenticate', r.canAuthenticate);
       add('hasEnrolledBiometrics', r.hasEnrolledBiometrics);
-      final types = r.availableBiometrics;
-      if (types != null) {
-        fields.add(ResultField(
-          'availableBiometrics',
-          types.isEmpty
-              ? '[]'
-              : '[${types.map((t) => t?.name ?? 'null').join(', ')}]',
-        ));
-      }
+      add('availableBiometrics', r.availableBiometrics);
       add('reason', r.reason);
+      add('biometricHardware', r.biometricHardware);
     case final SimplePromptResult r:
       add('success', r.success);
       add('code', r.code);
