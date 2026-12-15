@@ -1,15 +1,10 @@
-## Unreleased
-
-* `BiometricAvailability.biometricHardware` lists the face, fingerprint and iris hardware Android reports, regardless of enrollment or prompt strength. Android returns an empty list when it reports none of these features. Other platforms return `null`. Rebuild the app so its Dart and native code use the updated result format.
-* Android `simplePrompt` now uses the same authenticators it checked for availability. An explicit `BiometricStrength.weak` accepts Class 2 or 3 biometrics. Previously the prompt always requested Class 3. The default and all key operations still require Class 3 for biometric authentication.
-* The example's Device tab refreshes when the strength changes and shows Android hardware separately from the estimated prompt types.
-
 ## [14.1.0] - 2026-12-15
 
-This minor release adds post-quantum decryption keys (preview), `decryptBytes` and `DecryptConfig.info`, and hardens key storage, migration and cleanup on every platform. It contains everything in 14.1.0-dev.1 to dev.3, listed below, plus the security fixes in this entry. Coming from 14.0.0, read the upgrade notes first. Coming from a dev build with X-Wing keys, check [Enabling X-Wing](https://github.com/chamodanethra/biometric_signature#enabling-x-wing) before updating.
+This minor release adds post-quantum decryption keys (preview), `decryptBytes`, `DecryptConfig.info` and Android biometric hardware reporting. It also hardens key storage, migration and cleanup on every platform. It contains everything in 14.1.0-dev.1 to dev.3, listed below, plus the security fixes in this entry. Coming from 14.0.0, read the upgrade notes first. Coming from a dev build with X-Wing keys, check [Enabling X-Wing](https://github.com/chamodanethra/biometric_signature#enabling-x-wing) before updating.
 
 ### Upgrade notes
 
+* **Rebuild the app.** The new `BiometricAvailability.biometricHardware` field changes the result format. Rebuild so the Dart and native code agree.
 * **Key aliases are validated.** `createKeys` returns `invalidInput` without prompting for an empty alias, one containing a NUL character or one longer than 128 UTF-8 bytes. Keys that earlier releases created under such names (except NUL) keep working for signing, decryption, `getKeyInfo` and `deleteKeys` once the key store confirms they exist; an empty name also needs its own entry in `listKeyAliases`. Otherwise `getKeyInfo`, `biometricKeyExists` and `deleteKeys` throw `ArgumentError`, and signing and decryption return `invalidInput`. To rotate a legacy alias, create a key under a valid name and migrate data before deleting the old key.
 * **Windows:** pass `null` for the default key; an empty string no longer selects it. `createKeys` returns `notAvailable` before prompting if the alias can't be recorded, `listKeyAliases` throws `notAvailable` when an alias index can't be read, and `deleteAllKeys` returns `false`. Packaged apps record aliases in app settings with a registry fallback; unpackaged apps use the registry.
 * **Temporary store errors are reported.** `getKeyInfo`, `biometricKeyExists` and `listKeyAliases` can throw a `PlatformException` with code `notAvailable` where they used to report no key. Retry before treating a key as missing. `deleteAllKeys` returns `false` when cleanup is incomplete.
@@ -20,12 +15,15 @@ This minor release adds post-quantum decryption keys (preview), `decryptBytes` a
 
 ### Added
 
+* `BiometricAvailability.biometricHardware` lists the face, fingerprint and iris hardware Android reports, regardless of enrollment or prompt strength. Android returns an empty list when it reports none of these features. Other platforms return `null`.
 * **Post-quantum decryption keys (preview):** `DecryptionAlgorithm.xWing` creates an X-Wing (ML-KEM-768 + X25519) decryption key beside any signing key, used through standard HPKE (RFC 9180). Apps that don't ask for it are unaffected. Android and Apple OS versions before 26 need the opt-in portable engine. See [Post-Quantum Decryption (X-Wing)](https://github.com/chamodanethra/biometric_signature#post-quantum-decryption-x-wing). Its storage and APIs may still change before it leaves preview.
 * **`decryptBytes(payload:)`** returns binary plaintext in `DecryptResult.decryptedBytes`, with every key that can decrypt.
 * **`DecryptConfig.info`** binds an X-Wing payload to its purpose.
 
 ### Fixed
 
+* Android `simplePrompt` now uses the same authenticators it checked for availability. An explicit `BiometricStrength.weak` accepts Class 2 or 3 biometrics. Previously the prompt always requested Class 3. The default and all key operations still require Class 3 for biometric authentication.
+* The example's Device tab refreshes when the strength changes and shows Android hardware separately from the estimated prompt types.
 * Android opens RSA decryption with the padding the key authorizes and fails closed when it can't tell. Invalidation and missing-authentication errors are no longer retried with another padding, and padding failures share one `Decryption failed` message.
 * Apple authenticates and reads a v2.x RSA key before migrating it, so a cancelled prompt changes nothing, and a rollback removes the EC wrapper first. ML-DSA aliases are reserved before their key is saved and keep their marker until deletion is verified.
 * Windows reserves an alias before Windows Hello prompts, never returns a partial alias list, keeps the original credential names so existing keys stay reachable, and still reads the `__default__` marker written before 13.3.0.
