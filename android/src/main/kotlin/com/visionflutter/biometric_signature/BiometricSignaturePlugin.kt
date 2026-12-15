@@ -64,6 +64,7 @@ class BiometricSignaturePlugin : FlutterPlugin, BiometricSignatureApi, ActivityA
         biometricStrength: BiometricStrength?,
         callback: (Result<BiometricAvailability>) -> Unit
     ) {
+        val hardware = biometricPromptHelper.detectBiometricHardware()
         val act = activity
         if (act == null) {
             callback(
@@ -72,7 +73,8 @@ class BiometricSignaturePlugin : FlutterPlugin, BiometricSignatureApi, ActivityA
                         canAuthenticate = false,
                         hasEnrolledBiometrics = false,
                         availableBiometrics = emptyList(),
-                        reason = "NO_ACTIVITY"
+                        reason = "NO_ACTIVITY",
+                        biometricHardware = hardware
                     )
                 )
             )
@@ -91,7 +93,11 @@ class BiometricSignaturePlugin : FlutterPlugin, BiometricSignatureApi, ActivityA
                 canAuth != androidx.biometric.BiometricManager.BIOMETRIC_ERROR_NO_HARDWARE &&
                 canAuth != androidx.biometric.BiometricManager.BIOMETRIC_ERROR_HW_UNAVAILABLE
 
-        val biometricTypes = biometricPromptHelper.detectBiometricTypes(authenticators)
+        val biometricTypes = if (canAuthenticate) {
+            biometricPromptHelper.detectBiometricTypes(manager, authenticators, hardware)
+        } else {
+            emptyList()
+        }
         val reason = if (!canAuthenticate) ErrorMapper.biometricErrorName(canAuth) else null
 
         callback(
@@ -100,7 +106,8 @@ class BiometricSignaturePlugin : FlutterPlugin, BiometricSignatureApi, ActivityA
                     canAuthenticate = canAuthenticate,
                     hasEnrolledBiometrics = hasEnrolledBiometrics,
                     availableBiometrics = biometricTypes,
-                    reason = reason
+                    reason = reason,
+                    biometricHardware = hardware
                 )
             )
         )
@@ -939,38 +946,6 @@ class BiometricSignaturePlugin : FlutterPlugin, BiometricSignatureApi, ActivityA
         return DecryptSuccess(decrypted, successOutcome.authenticationType)
     }
 
-    /**
-     * Opens the cipher used to decrypt an RSA payload, preferring OAEP with both digests pinned.
-     *
-     * `Cipher.getInstance("RSA/ECB/OAEPWithSHA-256AndMGF1Padding")` names only the main digest;
-     * AndroidKeyStore then picks the MGF1 digest itself and has always chosen SHA-1. Relying on
-     * that undocumented default means a future platform change could make already-encrypted data
-     * undecryptable, so the primary path states both digests explicitly via
-     * [Constants.RSA_OAEP_SHA256_MGF1_SHA1]. SHA-1 reproduces the parameters every existing
-     * ciphertext was built with, so pinning is behaviour-preserving.
-     *
-     * Two fallbacks stay in place so no key that decrypts today stops decrypting:
-     * a provider that rejects the explicit spec still gets the previous unparameterised OAEP
-     * call, and keys created before v11.0.0 — which only authorise PKCS#1 v1.5 — still reach
-     * that transformation.
-     */
-    private fun openRsaDecryptCipher(privateKey: PrivateKey): Cipher =
-        try {
-            Cipher.getInstance(Constants.RSA_OAEP_TRANSFORMATION).apply {
-                init(Cipher.DECRYPT_MODE, privateKey, Constants.RSA_OAEP_SHA256_MGF1_SHA1)
-            }
-        } catch (_: GeneralSecurityException) {
-            try {
-                Cipher.getInstance(Constants.RSA_OAEP_SHA256_TRANSFORMATION).apply {
-                    init(Cipher.DECRYPT_MODE, privateKey)
-                }
-            } catch (_: GeneralSecurityException) {
-                Cipher.getInstance(Constants.RSA_PKCS1_TRANSFORMATION).apply {
-                    init(Cipher.DECRYPT_MODE, privateKey)
-                }
-            }
-        }
-
     private suspend fun decryptHybridEc(
         activity: FlutterFragmentActivity,
         keyAlias: String?,
@@ -1219,7 +1194,8 @@ class BiometricSignaturePlugin : FlutterPlugin, BiometricSignatureApi, ActivityA
 
                 val successOutcome = biometricPromptHelper.authenticate(
                     act, promptMessage, config?.subtitle, config?.description,
-                    cancelText, allowDeviceCredentials, null
+                    cancelText, allowDeviceCredentials, cryptoObject = null,
+                    authenticators = authenticators
                 )
 
                 callback(

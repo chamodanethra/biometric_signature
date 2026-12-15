@@ -345,7 +345,7 @@ enum class KeyFormat {
   kPem = 1,
   // Hexadecimal-encoded DER.
   kHex = 2,
-  // Raw DER bytes (returned via `publicKeyBytes`).
+  // Raw DER bytes (returned via publicKeyBytes on [KeyCreationResult]; [KeyInfo] and [SignatureResult] have no byte field and return Base64 in publicKey).
   kRaw = 3
 };
 
@@ -381,7 +381,8 @@ class BiometricAvailability {
     const bool* can_authenticate,
     const bool* has_enrolled_biometrics,
     const flutter::EncodableList* available_biometrics,
-    const std::string* reason);
+    const std::string* reason,
+    const flutter::EncodableList* biometric_hardware);
 
   const bool* can_authenticate() const;
   void set_can_authenticate(const bool* value_arg);
@@ -391,6 +392,8 @@ class BiometricAvailability {
   void set_has_enrolled_biometrics(const bool* value_arg);
   void set_has_enrolled_biometrics(bool value_arg);
 
+  // On Android, the plugin estimates which types the prompt can use at the
+  // requested strength. Use [canAuthenticate] to check availability.
   const flutter::EncodableList* available_biometrics() const;
   void set_available_biometrics(const flutter::EncodableList* value_arg);
   void set_available_biometrics(const flutter::EncodableList& value_arg);
@@ -398,6 +401,14 @@ class BiometricAvailability {
   const std::string* reason() const;
   void set_reason(const std::string_view* value_arg);
   void set_reason(std::string_view value_arg);
+
+  // [Android] Face, fingerprint and iris hardware reported by the system,
+  // regardless of enrollment, requested strength or [canAuthenticate].
+  // This can include sensors that only unlock the device. An empty list
+  // means Android reports none of these features. Other platforms return null.
+  const flutter::EncodableList* biometric_hardware() const;
+  void set_biometric_hardware(const flutter::EncodableList* value_arg);
+  void set_biometric_hardware(const flutter::EncodableList& value_arg);
 
  private:
   static BiometricAvailability FromEncodableList(const flutter::EncodableList& list);
@@ -408,6 +419,7 @@ class BiometricAvailability {
   std::optional<bool> has_enrolled_biometrics_;
   std::optional<flutter::EncodableList> available_biometrics_;
   std::optional<std::string> reason_;
+  std::optional<flutter::EncodableList> biometric_hardware_;
 };
 
 

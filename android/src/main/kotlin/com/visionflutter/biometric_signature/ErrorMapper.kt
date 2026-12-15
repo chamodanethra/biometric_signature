@@ -10,6 +10,8 @@ import java.io.IOException
 import java.security.InvalidKeyException
 import java.security.ProviderException
 import java.security.UnrecoverableKeyException
+import javax.crypto.BadPaddingException
+import javax.crypto.IllegalBlockSizeException
 import kotlinx.coroutines.CancellationException
 
 @RequiresApi(Build.VERSION_CODES.TIRAMISU)
@@ -89,6 +91,9 @@ object ErrorMapper {
             BiometricError.AUTHENTICATION_FAILED -> "Authentication failed, please try again"
             BiometricError.NOT_INTERACTIVE -> "Biometric prompt could not be shown right now"
             else -> {
+                if (e.causeChain().any { it is BadPaddingException || it is IllegalBlockSizeException }) {
+                    return "Decryption failed"
+                }
                 // Preserve the raw BiometricPrompt error code and the original
                 // (localized) message so UNKNOWN failures stay self-classifying in
                 // logs instead of collapsing to a constant.

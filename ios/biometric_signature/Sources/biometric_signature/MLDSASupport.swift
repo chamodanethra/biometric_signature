@@ -69,9 +69,9 @@ struct MLDSAKeyRecord: Codable {
     }
 }
 
-/// Keychain storage for `MLDSAKeyRecord`s: one generic password per alias,
-/// all under one service, so the aliases can be listed without reading (or
-/// prompting for) any key.
+/// One generic password per ML-DSA alias. On a Mac using Data Protection,
+/// a separate file-based marker keeps that alias visible across entitlement
+/// changes without exposing the wrapped key.
 enum MLDSAKeyStore {
 #if os(macOS)
     // The macOS keychain isn't partitioned per app the way the iOS one is.
@@ -91,26 +91,103 @@ enum MLDSAKeyStore {
         keyAlias.map { namedAccountPrefix + $0 } ?? defaultAccount
     }
 
-    private static func query(_ keyAlias: String?) -> [String: Any] {
-        [
+    /// Group the operations so lifecycle tests can use an in-memory keychain.
+    struct Storage {
+        let useDataProtectionOnMac: Bool
+        let contains: ([String: Any]) throws -> Bool
+        let data: ([String: Any]) throws -> Data?
+        let add: ([String: Any]) -> Bool
+        let remove: ([String: Any]) -> Bool
+        let aliases: ([String: Any]) throws -> [String?]
+
+        static var current: Storage {
+#if os(macOS)
+            let useDP = XWingSeedStore.hasEntitlement
+#else
+            let useDP = false
+#endif
+            return Storage(useDataProtectionOnMac: useDP, contains: AppleKeychain.contains,
+                data: AppleKeychain.data, add: { SecItemAdd($0 as CFDictionary, nil) == errSecSuccess },
+                remove: AppleKeychain.remove, aliases: AppleKeychain.aliases)
+        }
+    }
+
+    private static func query(_ keyAlias: String?, dataProtection: Bool) -> [String: Any] {
+        var q: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
             kSecAttrAccount as String: account(keyAlias)
         ]
+        if dataProtection {
+            q[kSecUseDataProtectionKeychain as String] = true
+        }
+        return q
     }
 
-    /// Stores `record` for `keyAlias`, replacing any record already there.
+    private static var markerService: String { service + ".protected" }
+
+    private static func marker(_ keyAlias: String?) -> [String: Any] {
+        AppleKeychain.password(service: markerService, account: account(keyAlias))
+    }
+
+    private static func addProtectionMarker(_ keyAlias: String?, storage: Storage) -> Bool {
+        var reservation = marker(keyAlias)
+        reservation[kSecValueData as String] = Data([1])
+        return storage.add(reservation)
+    }
+
+    static func hasProtectionMarker(_ keyAlias: String?, storage: Storage = .current) throws -> Bool {
+#if os(macOS)
+        return try storage.contains(marker(keyAlias))
+#else
+        return false
+#endif
+    }
+
+    /// The caller has already retired the previous key. Reserve the alias
+    /// before saving the blob so an interrupted write never leaves it hidden.
     @discardableResult
-    static func save(_ record: MLDSAKeyRecord, keyAlias: String?, accessible: CFString) -> Bool {
+    static func save(_ record: MLDSAKeyRecord, keyAlias: String?, accessible: CFString,
+                     storage: Storage = .current) -> Bool {
         guard let data = try? PropertyListEncoder().encode(record) else { return false }
-        var add = query(keyAlias)
+        let useDP = storage.useDataProtectionOnMac
+        if useDP {
+            guard (try? storage.contains(query(keyAlias, dataProtection: false))) == false,
+                  addProtectionMarker(keyAlias, storage: storage) else { return false }
+        } else if (try? hasProtectionMarker(keyAlias, storage: storage)) != false {
+            return false
+        }
+        let target = query(keyAlias, dataProtection: useDP)
+        var add = target
         add[kSecValueData as String] = data
         add[kSecAttrAccessible as String] = accessible
-        return SecItemAdd(add as CFDictionary, nil) == errSecSuccess
+        if storage.add(add) { return true }
+        // Keep the reservation if a blob exists or its status is unknown.
+        if useDP, (try? storage.contains(target)) == false {
+            _ = storage.remove(marker(keyAlias))
+        }
+        return false
     }
 
-    static func record(_ keyAlias: String?) throws -> MLDSAKeyRecord? {
-        guard let data = try AppleKeychain.data(query(keyAlias)) else { return nil }
+    static func record(_ keyAlias: String?, storage: Storage = .current) throws -> MLDSAKeyRecord? {
+        let data: Data?
+        if storage.useDataProtectionOnMac, let dp = try storage.data(query(keyAlias, dataProtection: true)) {
+            // Early Data Protection builds stored only the blob. Repair its
+            // reservation while the entitlement still lets us see the key.
+            guard try hasProtectionMarker(keyAlias, storage: storage)
+                    || addProtectionMarker(keyAlias, storage: storage) else {
+                throw AppleKeychain.Failure(status: errSecNotAvailable)
+            }
+            data = dp
+        } else {
+            // A marked alias may be inaccessible or mid-deletion. Do not
+            // fall through to a different signer under the same name.
+            if try hasProtectionMarker(keyAlias, storage: storage) {
+                throw AppleKeychain.Failure(status: errSecNotAvailable)
+            }
+            data = try storage.data(query(keyAlias, dataProtection: false))
+        }
+        guard let data else { return nil }
         let record = try PropertyListDecoder().decode(MLDSAKeyRecord.self, from: data)
         guard record.publicKey.count == record.parameterSet.publicKeyLength, !record.keyBlob.isEmpty else {
             throw AppleKeychain.Failure(status: errSecDecode)
@@ -118,16 +195,37 @@ enum MLDSAKeyStore {
         return record
     }
 
-    static func exists(_ keyAlias: String?) throws -> Bool {
-        try AppleKeychain.contains(query(keyAlias))
+    static func exists(_ keyAlias: String?, storage: Storage = .current) throws -> Bool {
+        if storage.useDataProtectionOnMac, try storage.contains(query(keyAlias, dataProtection: true)) {
+            return true
+        }
+        return try hasProtectionMarker(keyAlias, storage: storage)
+            || storage.contains(query(keyAlias, dataProtection: false))
     }
 
-    static func delete(_ keyAlias: String?) -> Bool {
-        AppleKeychain.remove(query(keyAlias))
+    static func delete(_ keyAlias: String?, storage: Storage = .current) -> Bool {
+        let useDP = storage.useDataProtectionOnMac
+        if useDP {
+            guard storage.remove(query(keyAlias, dataProtection: true)) else { return false }
+        } else if (try? hasProtectionMarker(keyAlias, storage: storage)) != false {
+            return false
+        }
+        guard storage.remove(query(keyAlias, dataProtection: false)) else { return false }
+        // Retain the marker until the deletion has been verified.
+        return !useDP || storage.remove(marker(keyAlias))
     }
 
-    static func aliases() throws -> [String?] {
-        try AppleKeychain.aliases(AppleKeychain.password(service: service))
+    static func aliases(storage: Storage = .current) throws -> [String?] {
+        var result = Set(try storage.aliases(AppleKeychain.password(service: service)))
+#if os(macOS)
+        result.formUnion(try storage.aliases(AppleKeychain.password(service: markerService)))
+        if storage.useDataProtectionOnMac {
+            var dpQuery = AppleKeychain.password(service: service)
+            dpQuery[kSecUseDataProtectionKeychain as String] = true
+            result.formUnion(try storage.aliases(dpQuery))
+        }
+#endif
+        return Array(result)
     }
 }
 

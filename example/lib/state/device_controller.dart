@@ -38,6 +38,14 @@ class DeviceController extends ExplorerController {
   /// create a key for.
   final Map<DecryptionAlgorithm, bool> decryptionAlgorithmSupport = {};
 
+  /// Discard the previous strength's result before starting the new check.
+  Future<void> selectStrength(BiometricStrength strength) async {
+    if (isBusy(availabilityOp) || strength == biometricStrength) return;
+    biometricStrength = strength;
+    availability = null;
+    await checkAvailability();
+  }
+
   /// Calls `biometricAuthAvailable`.
   Future<void> checkAvailability() => run(availabilityOp, () async {
         availability = await api.biometricAuthAvailable(

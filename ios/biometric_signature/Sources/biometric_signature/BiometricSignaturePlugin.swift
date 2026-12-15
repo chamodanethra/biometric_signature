@@ -11,7 +11,7 @@ import Security
 
 private enum Constants {
 #if os(macOS)
-    private static var appPrefix: String { Bundle.main.bundleIdentifier ?? "com.visionflutter.biometric_signature" }
+    static var appPrefix: String { Bundle.main.bundleIdentifier ?? "com.visionflutter.biometric_signature" }
 
     static func biometricKeyAlias(_ userAlias: String?) -> String {
         if let userAlias = userAlias {
@@ -63,16 +63,42 @@ private enum Constants {
     static let ecKeyPrefix = "com.visionflutter.eckey"
     static let invalidationSettingPrefix = "com.visionflutter.biometric_signature.invalidation_setting"
 #endif
+
+    static var useDataProtectionOnMac: Bool {
+#if os(macOS)
+        return XWingSeedStore.hasEntitlement
+#else
+        return false
+#endif
+    }
 }
 
 // MARK: - Domain State (biometry change detection)
 private enum DomainState {
+#if os(macOS)
+    static var service: String { "\(Constants.appPrefix).domain_state" }
+    private static let legacyUnscopedService = "com.visionflutter.biometric_signature.domain_state"
+#else
     static let service = "com.visionflutter.biometric_signature.domain_state"
+#endif
+
     private static func account(_ userAlias: String?) -> String {
         if let userAlias = userAlias {
             return "biometric_domain_state_v1_\(userAlias)"
         }
         return "biometric_domain_state_v1"
+    }
+
+    private static func query(_ userAlias: String?, service: String = Self.service, dataProtection: Bool) -> [String: Any] {
+        var q: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+            kSecAttrAccount as String: account(userAlias)
+        ]
+        if dataProtection {
+            q[kSecUseDataProtectionKeychain as String] = true
+        }
+        return q
     }
 
     static func saveCurrent(_ userAlias: String?) {
@@ -81,89 +107,121 @@ private enum DomainState {
         guard ctx.canEvaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, error: &err),
               let state = ctx.evaluatedPolicyDomainState else { return }
 
-        let base: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: service,
-            kSecAttrAccount as String: account(userAlias)
+        let base = query(userAlias, dataProtection: Constants.useDataProtectionOnMac)
+        let attrs: [String: Any] = [
+            kSecValueData as String: state,
+            kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
         ]
-        let attrs: [String: Any] = [kSecValueData as String: state]
         let status = SecItemUpdate(base as CFDictionary, attrs as CFDictionary)
+        let writeSuccess: Bool
         if status == errSecItemNotFound {
-            var add = base; add[kSecValueData as String] = state
-            _ = SecItemAdd(add as CFDictionary, nil)
+            var add = base
+            add[kSecValueData as String] = state
+            add[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+            writeSuccess = SecItemAdd(add as CFDictionary, nil) == errSecSuccess
+        } else {
+            writeSuccess = status == errSecSuccess
+        }
+        if writeSuccess && Constants.useDataProtectionOnMac {
+            _ = AppleKeychain.remove(query(userAlias, dataProtection: false))
         }
     }
 
     static func loadSaved(_ userAlias: String?) -> Data? {
-        let q: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: service,
-            kSecAttrAccount as String: account(userAlias),
-            kSecReturnData as String: true,
-            kSecMatchLimit as String: kSecMatchLimitOne
-        ]
-        var out: CFTypeRef?
-        let s = SecItemCopyMatching(q as CFDictionary, &out)
-        if s == errSecSuccess, let d = out as? Data { return d }
+        func read(service: String, dataProtection: Bool) -> Data? {
+            var q = query(userAlias, service: service, dataProtection: dataProtection)
+            let context = LAContext()
+            context.interactionNotAllowed = true
+            q[kSecUseAuthenticationContext as String] = context
+            q[kSecReturnData as String] = true
+            q[kSecMatchLimit as String] = kSecMatchLimitOne
+            var out: CFTypeRef?
+            let s = SecItemCopyMatching(q as CFDictionary, &out)
+            if s == errSecSuccess, let d = out as? Data { return d }
+            return nil
+        }
+        if Constants.useDataProtectionOnMac, let d = read(service: service, dataProtection: true) {
+            return d
+        }
+        if let d = read(service: service, dataProtection: false) {
+            return d
+        }
+#if os(macOS)
+        return read(service: legacyUnscopedService, dataProtection: false)
+#else
         return nil
+#endif
     }
 
     @discardableResult
     static func deleteSaved(_ userAlias: String?) -> Bool {
-        let q: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: service,
-            kSecAttrAccount as String: account(userAlias)
-        ]
-        return AppleKeychain.remove(q)
+        let dpRemoved = !Constants.useDataProtectionOnMac || AppleKeychain.remove(query(userAlias, dataProtection: true))
+        let legacyRemoved = AppleKeychain.remove(query(userAlias, dataProtection: false))
+        return dpRemoved && legacyRemoved
     }
 }
 
 // MARK: - Invalidation Setting Storage
 private enum InvalidationSetting {
-    static func save(_ invalidateOnEnrollment: Bool, userAlias: String?) {
+    private static func query(_ userAlias: String?, dataProtection: Bool) -> [String: Any] {
         let key = Constants.invalidationSettingKey(userAlias)
+        var q = AppleKeychain.password(service: key, account: key)
+        if dataProtection {
+            q[kSecUseDataProtectionKeychain as String] = true
+        }
+        return q
+    }
+
+    @discardableResult
+    static func save(_ invalidateOnEnrollment: Bool, userAlias: String?) -> Bool {
         let data = invalidateOnEnrollment ? Data([1]) : Data([0])
-        let base: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: key,
-            kSecAttrAccount as String: key
+        let base = query(userAlias, dataProtection: Constants.useDataProtectionOnMac)
+        let attrs: [String: Any] = [
+            kSecValueData as String: data,
+            kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
         ]
-        let attrs: [String: Any] = [kSecValueData as String: data]
         let status = SecItemUpdate(base as CFDictionary, attrs as CFDictionary)
+        let writeSuccess: Bool
         if status == errSecItemNotFound {
             var add = base
             add[kSecValueData as String] = data
-            _ = SecItemAdd(add as CFDictionary, nil)
+            add[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+            writeSuccess = SecItemAdd(add as CFDictionary, nil) == errSecSuccess
+        } else {
+            writeSuccess = status == errSecSuccess
         }
+        if writeSuccess && Constants.useDataProtectionOnMac {
+            _ = AppleKeychain.remove(query(userAlias, dataProtection: false))
+        }
+        return writeSuccess
     }
 
     static func load(_ userAlias: String?) -> Bool? {
-        let key = Constants.invalidationSettingKey(userAlias)
-        let q: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: key,
-            kSecAttrAccount as String: key,
-            kSecReturnData as String: true,
-            kSecMatchLimit as String: kSecMatchLimitOne
-        ]
-        var out: CFTypeRef?
-        let s = SecItemCopyMatching(q as CFDictionary, &out)
-        if s == errSecSuccess, let d = out as? Data, let first = d.first {
-            return first == 1
+        func read(dataProtection: Bool) -> Bool? {
+            var q = query(userAlias, dataProtection: dataProtection)
+            let context = LAContext()
+            context.interactionNotAllowed = true
+            q[kSecUseAuthenticationContext as String] = context
+            q[kSecReturnData as String] = true
+            q[kSecMatchLimit as String] = kSecMatchLimitOne
+            var out: CFTypeRef?
+            let s = SecItemCopyMatching(q as CFDictionary, &out)
+            if s == errSecSuccess, let d = out as? Data, let first = d.first {
+                return first == 1
+            }
+            return nil
         }
-        return nil
+        if Constants.useDataProtectionOnMac, let value = read(dataProtection: true) {
+            return value
+        }
+        return read(dataProtection: false)
     }
 
     @discardableResult
     static func delete(_ userAlias: String?) -> Bool {
-        let key = Constants.invalidationSettingKey(userAlias)
-        let q: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: key,
-            kSecAttrAccount as String: key
-        ]
-        return AppleKeychain.remove(q)
+        let dpRemoved = !Constants.useDataProtectionOnMac || AppleKeychain.remove(query(userAlias, dataProtection: true))
+        let legacyRemoved = AppleKeychain.remove(query(userAlias, dataProtection: false))
+        return dpRemoved && legacyRemoved
     }
 }
 
@@ -178,42 +236,85 @@ private enum KeyMetadata: String, CaseIterable {
     case rsaPublicKey
     case rsaPadding
 
+#if os(macOS)
+    var prefix: String { "\(Constants.appPrefix).biometric.\(rawValue)" }
+    private var legacyUnscopedPrefix: String { "com.visionflutter.biometric." + rawValue }
+#else
     var prefix: String { "com.visionflutter.biometric." + rawValue }
+#endif
 
-    private func service(_ alias: String?) -> String {
+    private func service(_ alias: String?, prefix: String) -> String {
         guard let alias else { return prefix + ":unnamed" }
         if alias == "default" { return prefix + ":named-default" }
         return prefix + "." + alias
     }
 
-    private func query(_ alias: String?) -> [String: Any] {
-        let name = service(alias)
-        return AppleKeychain.password(service: name, account: name)
+    private func service(_ alias: String?) -> String {
+        service(alias, prefix: prefix)
     }
 
-    private var quarantine: [String: Any] {
-        let name = prefix + ":ambiguous"
-        return AppleKeychain.password(service: name, account: name)
+    private func query(_ alias: String?, dataProtection: Bool) -> [String: Any] {
+        query(service: service(alias), dataProtection: dataProtection)
     }
 
-    func separateLegacyRecord(owner: LegacyMetadataOwner) throws {
+    private func query(service name: String, dataProtection: Bool) -> [String: Any] {
+        var q = AppleKeychain.password(service: name, account: name)
+        if dataProtection {
+            q[kSecUseDataProtectionKeychain as String] = true
+        }
+        return q
+    }
+
+    private func quarantine(dataProtection: Bool) -> [String: Any] {
+        query(service: prefix + ":ambiguous", dataProtection: dataProtection)
+    }
+
+#if os(macOS)
+    private func legacyQuery(_ serviceName: String) -> [String: Any] {
+        let context = LAContext()
+        context.interactionNotAllowed = true
+        var q = query(service: serviceName, dataProtection: false)
+        q[kSecUseAuthenticationContext as String] = context
+        return q
+    }
+
+    private func readLegacyUnscoped(serviceName: String) throws -> Data? {
+        try AppleKeychain.data(legacyQuery(serviceName))
+    }
+#endif
+
+    private func separateLegacyRecord(owner: LegacyMetadataOwner, dataProtection: Bool) throws {
         let legacy = prefix + ".default"
-        let old = AppleKeychain.password(service: legacy, account: legacy)
+        var old = AppleKeychain.password(service: legacy, account: legacy)
+        if dataProtection {
+            old[kSecUseDataProtectionKeychain as String] = true
+        }
+        let quarantineQuery = quarantine(dataProtection: dataProtection)
         // An earlier upgrade may have quarantined an orphan. Once both
         // signers are gone there is no owner, even if a v2.x RSA key is
         // awaiting migration. That key never carried these records.
-        if owner == .neither, try AppleKeychain.contains(quarantine) {
-            try AppleKeychain.delete(quarantine)
+        if owner == .neither, try AppleKeychain.contains(quarantineQuery) {
+            try AppleKeychain.delete(quarantineQuery)
         }
         guard try AppleKeychain.contains(old) else { return }
         let destination = owner == .ambiguous ? prefix + ":ambiguous" : service(owner == .named ? "default" : nil)
         try owner.separate(move: {
-            let attrs = [kSecAttrService as String: destination, kSecAttrAccount as String: destination]
+            let attrs: [String: Any] = [
+                kSecAttrService as String: destination,
+                kSecAttrAccount as String: destination,
+                kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+            ]
             return SecItemUpdate(old as CFDictionary, attrs as CFDictionary)
         }, refresh: {
             guard let current = try AppleKeychain.data(old) else { return }
-            let target = AppleKeychain.password(service: destination, account: destination)
-            let attrs = [kSecValueData as String: current]
+            var target = AppleKeychain.password(service: destination, account: destination)
+            if dataProtection {
+                target[kSecUseDataProtectionKeychain as String] = true
+            }
+            let attrs: [String: Any] = [
+                kSecValueData as String: current,
+                kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+            ]
             let status = SecItemUpdate(target as CFDictionary, attrs as CFDictionary)
             guard status == errSecSuccess else { throw AppleKeychain.Failure(status: status) }
         }, removeOld: {
@@ -221,26 +322,97 @@ private enum KeyMetadata: String, CaseIterable {
         })
     }
 
-    func isAmbiguous() throws -> Bool { try AppleKeychain.contains(quarantine) }
+    func separateLegacyRecord(owner: LegacyMetadataOwner) throws {
+        let useDP = Constants.useDataProtectionOnMac
+        if useDP {
+            try separateLegacyRecord(owner: owner, dataProtection: true)
+        }
+        try separateLegacyRecord(owner: owner, dataProtection: false)
+#if os(macOS)
+        try owner.importMacDefault(field: rawValue, scopedPrefix: prefix, contains: { name in
+            if useDP, try AppleKeychain.contains(query(service: name, dataProtection: true)) { return true }
+            return try AppleKeychain.contains(query(service: name, dataProtection: false))
+        }, read: readLegacyUnscoped, save: { name, value in
+            var add = query(service: name, dataProtection: useDP)
+            add[kSecValueData as String] = value
+            add[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+            let status = SecItemAdd(add as CFDictionary, nil)
+            guard status == errSecSuccess else { throw AppleKeychain.Failure(status: status) }
+        }, remove: { try AppleKeychain.delete(legacyQuery($0)) })
+#endif
+    }
 
-    func exists(_ alias: String?) throws -> Bool { try AppleKeychain.contains(query(alias)) }
+    func isAmbiguous() throws -> Bool {
+        if Constants.useDataProtectionOnMac, try AppleKeychain.contains(quarantine(dataProtection: true)) {
+            return true
+        }
+        if try AppleKeychain.contains(quarantine(dataProtection: false)) {
+            return true
+        }
+#if os(macOS)
+        return try readLegacyUnscoped(serviceName: legacyUnscopedPrefix + ":ambiguous") != nil
+#else
+        return false
+#endif
+    }
 
-    func read(_ alias: String?) throws -> Data? { try AppleKeychain.data(query(alias)) }
+    func exists(_ alias: String?) throws -> Bool {
+        if Constants.useDataProtectionOnMac, try AppleKeychain.contains(query(alias, dataProtection: true)) {
+            return true
+        }
+        if try AppleKeychain.contains(query(alias, dataProtection: false)) {
+            return true
+        }
+#if os(macOS)
+        return try readLegacyUnscoped(serviceName: service(alias, prefix: legacyUnscopedPrefix)) != nil
+#else
+        return false
+#endif
+    }
 
-    @discardableResult
-    func save(_ data: Data, for alias: String?) -> Bool {
-        let base = query(alias)
-        let attrs = [kSecValueData as String: data]
-        let status = SecItemUpdate(base as CFDictionary, attrs as CFDictionary)
-        if status != errSecItemNotFound { return status == errSecSuccess }
-        var add = base
-        add[kSecValueData as String] = data
-        add[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
-        return SecItemAdd(add as CFDictionary, nil) == errSecSuccess
+    func read(_ alias: String?) throws -> Data? {
+        if Constants.useDataProtectionOnMac, let data = try AppleKeychain.data(query(alias, dataProtection: true)) {
+            return data
+        }
+        if let data = try AppleKeychain.data(query(alias, dataProtection: false)) {
+            return data
+        }
+#if os(macOS)
+        return try readLegacyUnscoped(serviceName: service(alias, prefix: legacyUnscopedPrefix))
+#else
+        return nil
+#endif
     }
 
     @discardableResult
-    func delete(_ alias: String?) -> Bool { AppleKeychain.remove(query(alias)) }
+    func save(_ data: Data, for alias: String?) -> Bool {
+        let base = query(alias, dataProtection: Constants.useDataProtectionOnMac)
+        let attrs: [String: Any] = [
+            kSecValueData as String: data,
+            kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+        ]
+        let status = SecItemUpdate(base as CFDictionary, attrs as CFDictionary)
+        let saved: Bool
+        if status != errSecItemNotFound {
+            saved = status == errSecSuccess
+        } else {
+            var add = base
+            add[kSecValueData as String] = data
+            add[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+            saved = SecItemAdd(add as CFDictionary, nil) == errSecSuccess
+        }
+        if saved && Constants.useDataProtectionOnMac {
+            _ = AppleKeychain.remove(query(alias, dataProtection: false))
+        }
+        return saved
+    }
+
+    @discardableResult
+    func delete(_ alias: String?) -> Bool {
+        let dpRemoved = !Constants.useDataProtectionOnMac || AppleKeychain.remove(query(alias, dataProtection: true))
+        let legacyRemoved = AppleKeychain.remove(query(alias, dataProtection: false))
+        return dpRemoved && legacyRemoved
+    }
 }
 
 private enum DeviceCredentialsSetting {
@@ -374,6 +546,11 @@ public class BiometricSignaturePlugin: NSObject, FlutterPlugin, BiometricSignatu
     ) {
         let occupied: Bool
         do {
+            if config?.failIfExists != true, !XWingSeedStore.hasEntitlement,
+               try MLDSAKeyStore.hasProtectionMarker(keyAlias) {
+                completion(.success(KeyCreationResult(error: "Key records temporarily unavailable", code: .notAvailable)))
+                return
+            }
             try separateLegacyMetadata(keyAlias)
             if config?.failIfExists == true {
                 let state = xWingState(keyAlias)
@@ -659,14 +836,13 @@ public class BiometricSignaturePlugin: NSObject, FlutterPlugin, BiometricSignatu
 
 #if os(iOS)
         if classical == .legacyRSA {
-            migrateToSecureEnclave(prompt: prompt) { result in
+            migrateToSecureEnclave(prompt: prompt, cancelTitle: cancelTitle) { result in
                 switch result {
                 case .success:
-                    self.performRsaSigning(keyAlias: keyAlias, dataToSign: dataToSign, prompt: prompt, cancelTitle: cancelTitle, signatureFormat: signatureFormat, keyFormat: keyFormat, authenticationType: authType, completion: completion)
-                case .failure(let error):
-                    let code: BiometricError = (error as? PigeonError)?.code == "notAvailable" ? .notAvailable : .unknown
-                    let msg = (error as? PigeonError)?.message ?? (error as NSError).localizedDescription
-                    completion(.success(SignatureResult(signature: nil, signatureBytes: nil, publicKey: nil, error: "Migration Error: \(msg)", code: code)))
+                    let migratedAuthType = self.resolveAuthenticationType(keyAlias: keyAlias)
+                    self.performRsaSigning(keyAlias: keyAlias, dataToSign: dataToSign, prompt: prompt, cancelTitle: cancelTitle, signatureFormat: signatureFormat, keyFormat: keyFormat, authenticationType: migratedAuthType, completion: completion)
+                case .failure(let failure):
+                    completion(.success(SignatureResult(signature: nil, signatureBytes: nil, publicKey: nil, error: "Migration Error: \(failure.message)", code: failure.code)))
                 }
             }
             return
@@ -680,14 +856,47 @@ public class BiometricSignaturePlugin: NSObject, FlutterPlugin, BiometricSignatu
     }
 
 #if os(iOS)
-    private func migrateToSecureEnclave(prompt: String, completion: @escaping (Result<Void, Error>) -> Void) {
+    private struct MigrationFailure: Error {
+        let code: BiometricError
+        let message: String
+    }
+
+    private func migrateToSecureEnclave(prompt: String, cancelTitle: String?, completion: @escaping (Result<Void, MigrationFailure>) -> Void) {
+        // Authenticate and read the unencrypted v2.x RSA key first, before
+        // creating any Secure Enclave key or mutating metadata, so cancelling
+        // or failing the prompt leaves Keychain state completely untouched.
+        let context = LAContext()
+        context.localizedReason = prompt
+        Self.applyCancelTitle(cancelTitle, to: context)
+
+        var readQuery = legacyUnwrappedRsaKeyQuery()
+        readQuery[kSecReturnData as String] = true
+        readQuery[kSecUseAuthenticationContext as String] = context
+
+        var rsaItem: CFTypeRef?
+        let status = SecItemCopyMatching(readQuery as CFDictionary, &rsaItem)
+        guard status == errSecSuccess else {
+            let code = mapSecError(status)
+            let message = status == errSecItemNotFound
+                ? "RSA private key not found in Keychain"
+                : "Failed to access legacy RSA private key (\(status))"
+            completion(.failure(MigrationFailure(code: code, message: message)))
+            return
+        }
+        guard var rsaPrivateKeyData = rsaItem as? Data else {
+            completion(.failure(MigrationFailure(code: .unknown, message: "Failed to retrieve RSA private key data")))
+            return
+        }
+        defer { rsaPrivateKeyData.resetBytes(in: 0..<rsaPrivateKeyData.count) }
+
         // A v2.x key predates all padding and credential markers. Clear
         // stale records from a later deleted key before creating its wrapper.
         // A failed cleanup must leave migration retryable.
         guard KeyMetadata.deviceCredentials.delete(nil), KeyMetadata.rsaPadding.delete(nil) else {
-            completion(.failure(PigeonError(code: "notAvailable", message: "Key metadata unavailable", details: nil)))
+            completion(.failure(MigrationFailure(code: .notAvailable, message: "Key metadata unavailable")))
             return
         }
+
         let ecAccessControl = SecAccessControlCreateWithFlags(
             kCFAllocatorDefault,
             kSecAttrAccessibleWhenPasscodeSetThisDeviceOnly,
@@ -695,9 +904,17 @@ public class BiometricSignaturePlugin: NSObject, FlutterPlugin, BiometricSignatu
             nil
         )
 
-        guard let ecAccessControl = ecAccessControl else {
-            completion(.failure(PigeonError(code: "authFailed", message: "Failed to create access control for EC key", details: nil)))
+        guard let ecAccessControl else {
+            completion(.failure(MigrationFailure(code: .unknown, message: "Failed to create access control for EC key")))
             return
+        }
+
+        func rollback() {
+            guard AppleKeychain.removeClassicalKeys(ec: ecQuery(nil),
+                rsa: [wrappedRsaQuery(nil, dataProtection: false)]) else { return }
+            _ = InvalidationSetting.delete(nil)
+            _ = KeyMetadata.requireAuthentication.delete(nil)
+            _ = KeyMetadata.rsaPublicKey.delete(nil)
         }
 
         let ecTag = Constants.ecKeyAlias(nil)
@@ -715,65 +932,45 @@ public class BiometricSignaturePlugin: NSObject, FlutterPlugin, BiometricSignatu
         var error: Unmanaged<CFError>?
         guard let ecPrivateKey = SecKeyCreateRandomKey(ecKeyAttributes as CFDictionary, &error) else {
             let msg = error?.takeRetainedValue().localizedDescription ?? "Unknown error"
-            completion(.failure(PigeonError(code: "authFailed", message: "Error generating EC key: \(msg)", details: nil)))
+            rollback()
+            completion(.failure(MigrationFailure(code: .unknown, message: "Error generating EC key: \(msg)")))
             return
         }
 
         guard let ecPublicKey = SecKeyCopyPublicKey(ecPrivateKey) else {
-            completion(.failure(PigeonError(code: "authFailed", message: "Error getting EC public key", details: nil)))
+            rollback()
+            completion(.failure(MigrationFailure(code: .unknown, message: "Error getting EC public key")))
             return
         }
-
-        InvalidationSetting.save(false, userAlias: nil)
-        // Migration always produces a `.biometryAny` key, so it is interactive
-        // regardless of any record left behind by a previous key on this alias.
-        RequireAuthenticationSetting.save(nil, requiresAuthentication: true)
-
-        let unencryptedKeyTag = Constants.biometricKeyAlias(nil)
-        let unencryptedKeyTagData = unencryptedKeyTag.data(using: .utf8)!
-        let unencryptedKeyQuery: [String: Any] = [
-            kSecClass as String: kSecClassKey,
-            kSecAttrApplicationTag as String: unencryptedKeyTagData,
-            kSecAttrKeyType as String: kSecAttrKeyTypeRSA,
-            kSecReturnData as String: true
-        ]
-
-        var rsaItem: CFTypeRef?
-        let status = SecItemCopyMatching(unencryptedKeyQuery as CFDictionary, &rsaItem)
-        guard status == errSecSuccess else {
-            completion(.failure(PigeonError(code: "authFailed", message: "RSA private key not found in Keychain", details: nil)))
-            return
-        }
-        guard var rsaPrivateKeyData = rsaItem as? Data else {
-             completion(.failure(PigeonError(code: "authFailed", message: "Failed to retrieve RSA private key data", details: nil)))
-            return
-        }
-        defer { rsaPrivateKeyData.resetBytes(in: 0..<rsaPrivateKeyData.count) }
 
         let algorithm: SecKeyAlgorithm = .eciesEncryptionStandardX963SHA256AESGCM
         guard SecKeyIsAlgorithmSupported(ecPublicKey, .encrypt, algorithm) else {
-            completion(.failure(PigeonError(code: "authFailed", message: "EC encryption algorithm not supported", details: nil)))
+            rollback()
+            completion(.failure(MigrationFailure(code: .unknown, message: "EC encryption algorithm not supported")))
             return
         }
 
         guard let encryptedRSAKeyData = SecKeyCreateEncryptedData(ecPublicKey, algorithm, rsaPrivateKeyData as CFData, &error) as Data? else {
             let msg = error?.takeRetainedValue().localizedDescription ?? "Unknown error"
-            completion(.failure(PigeonError(code: "authFailed", message: "Error encrypting RSA private key: \(msg)", details: nil)))
+            rollback()
+            completion(.failure(MigrationFailure(code: .unknown, message: "Error encrypting RSA private key: \(msg)")))
             return
         }
 
-        let encryptedKeyAttributes: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: unencryptedKeyTag,
-            kSecAttrAccount as String: unencryptedKeyTag,
-            kSecValueData as String: encryptedRSAKeyData,
-            kSecAttrAccessible as String: kSecAttrAccessibleWhenPasscodeSetThisDeviceOnly
-        ]
+        let wrappedQuery = wrappedRsaQuery(nil, dataProtection: false)
+        guard AppleKeychain.remove(wrappedQuery) else {
+            rollback()
+            completion(.failure(MigrationFailure(code: .notAvailable, message: "Failed to prepare wrapped RSA Keychain slot")))
+            return
+        }
 
-        SecItemDelete(encryptedKeyAttributes as CFDictionary)
+        var encryptedKeyAttributes = wrappedQuery
+        encryptedKeyAttributes[kSecValueData as String] = encryptedRSAKeyData
+        encryptedKeyAttributes[kSecAttrAccessible as String] = kSecAttrAccessibleWhenPasscodeSetThisDeviceOnly
         let storeStatus = SecItemAdd(encryptedKeyAttributes as CFDictionary, nil)
-        if storeStatus != errSecSuccess {
-            completion(.failure(PigeonError(code: "authFailed", message: "Error storing encrypted RSA private key in Keychain", details: nil)))
+        guard storeStatus == errSecSuccess else {
+            rollback()
+            completion(.failure(MigrationFailure(code: mapSecError(storeStatus), message: "Error storing encrypted RSA private key in Keychain")))
             return
         }
 
@@ -781,12 +978,27 @@ public class BiometricSignaturePlugin: NSObject, FlutterPlugin, BiometricSignatu
             kSecAttrKeyType as String: kSecAttrKeyTypeRSA,
             kSecAttrKeyClass as String: kSecAttrKeyClassPrivate
         ]
-        if let rsaPrivateKey = SecKeyCreateWithData(rsaPrivateKeyData as CFData, rsaPrivateKeyAttrs as CFDictionary, nil),
-           let rsaPublicKey = SecKeyCopyPublicKey(rsaPrivateKey) {
-            RsaPublicKeyStore.save(nil, publicKey: rsaPublicKey)
+        // Migration always produces a `.biometryAny` key, so it is interactive
+        // regardless of any record left behind by a previous key on this alias.
+        guard InvalidationSetting.save(false, userAlias: nil),
+              RequireAuthenticationSetting.save(nil, requiresAuthentication: true),
+              let rsaPrivateKey = SecKeyCreateWithData(rsaPrivateKeyData as CFData, rsaPrivateKeyAttrs as CFDictionary, nil),
+              let rsaPublicKey = SecKeyCopyPublicKey(rsaPrivateKey),
+              RsaPublicKeyStore.save(nil, publicKey: rsaPublicKey) else {
+            rollback()
+            completion(.failure(MigrationFailure(code: .notAvailable, message: "Failed to record migrated RSA key metadata")))
+            return
         }
 
-        SecItemDelete(unencryptedKeyQuery as CFDictionary)
+        let source = legacyUnwrappedRsaKeyQuery()
+        guard AppleKeychain.finishRsaMigration(
+            deleteSource: { try AppleKeychain.delete(source) },
+            sourceExists: { try !AppleKeychain.attributes(source).isEmpty },
+            rollback: rollback
+        ) else {
+            completion(.failure(MigrationFailure(code: .notAvailable, message: "Failed to remove legacy RSA key after migration")))
+            return
+        }
 
         completion(.success(()))
     }
@@ -912,14 +1124,13 @@ public class BiometricSignaturePlugin: NSObject, FlutterPlugin, BiometricSignatu
 
 #if os(iOS)
         if classical == .legacyRSA {
-            migrateToSecureEnclave(prompt: prompt) { result in
+            migrateToSecureEnclave(prompt: prompt, cancelTitle: cancelTitle) { result in
                 switch result {
                 case .success:
-                    self.performRsaDecryption(keyAlias: keyAlias, ciphertext: ciphertext, prompt: prompt, cancelTitle: cancelTitle, authenticationType: authType, asText: asText, completion: completion)
-                case .failure(let error):
-                    let code: BiometricError = (error as? PigeonError)?.code == "notAvailable" ? .notAvailable : .unknown
-                    let msg = (error as? PigeonError)?.message ?? (error as NSError).localizedDescription
-                    completion(.success(DecryptResult(decryptedData: nil, error: "Migration Error: \(msg)", code: code)))
+                    let migratedAuthType = self.resolveAuthenticationType(keyAlias: keyAlias)
+                    self.performRsaDecryption(keyAlias: keyAlias, ciphertext: ciphertext, prompt: prompt, cancelTitle: cancelTitle, authenticationType: migratedAuthType, asText: asText, completion: completion)
+                case .failure(let failure):
+                    completion(.success(DecryptResult(decryptedData: nil, error: "Migration Error: \(failure.message)", code: failure.code)))
                 }
             }
             return
@@ -997,11 +1208,19 @@ public class BiometricSignaturePlugin: NSObject, FlutterPlugin, BiometricSignatu
         let ecKey: SecKey?
         let rsaKeyExists: Bool
         let rsaPublicKey: SecKey?
+        let hasLegacyRsa: Bool
         do {
             record = try MLDSAKeyStore.record(keyAlias)
             ecKey = record == nil ? try AppleKeychain.keyReference(ecQuery(keyAlias)) : nil
             rsaKeyExists = try ecKey != nil && hasRsaKey(keyAlias)
             rsaPublicKey = rsaKeyExists ? try RsaPublicKeyStore.load(keyAlias) : nil
+#if os(iOS)
+            hasLegacyRsa = record == nil && ecKey == nil && keyAlias == nil
+                ? try hasLegacyUnwrappedRsaKeyForMigration()
+                : false
+#else
+            hasLegacyRsa = false
+#endif
         } catch {
             completion(.failure(PigeonError(code: "notAvailable", message: "Key records temporarily unavailable", details: nil)))
             return
@@ -1023,6 +1242,20 @@ public class BiometricSignaturePlugin: NSObject, FlutterPlugin, BiometricSignatu
         }
 
         guard let ecKey else {
+#if os(iOS)
+            if hasLegacyRsa {
+                completion(.success(KeyInfo(
+                    exists: true,
+                    isValid: checkValidity ? !isInvalidatedByEnrollmentChange(keyAlias) : nil,
+                    keyType: .rsa2048,
+                    isHybridMode: false,
+                    decryptionAlgorithm: .classical,
+                    securityLevel: .software,
+                    requiresAuthentication: true
+                )))
+                return
+            }
+#endif
             completion(.success(KeyInfo(exists: false)))
             return
         }
@@ -1414,10 +1647,20 @@ public class BiometricSignaturePlugin: NSObject, FlutterPlugin, BiometricSignatu
 
     // MARK: - Private Implementations
 
-    /// Whether any key exists for the alias: an EC key (the signing key in EC
-    /// mode, the wrapping key in RSA mode) or an ML-DSA key.
-    private func hasAnyKey(_ keyAlias: String?) throws -> Bool {
+    /// Whether a modern signer exists for the alias: an EC key (the signing key
+    /// in EC mode, the wrapping key in RSA mode) or an ML-DSA key.
+    private func hasModernSigner(_ keyAlias: String?) throws -> Bool {
         try AppleKeychain.contains(ecQuery(keyAlias)) || MLDSAKeyStore.exists(keyAlias)
+    }
+
+    /// Whether any key exists for the alias, including wrapped RSA blobs and
+    /// unmigrated iOS v2.x RSA keys.
+    private func hasAnyKey(_ keyAlias: String?) throws -> Bool {
+        if try hasModernSigner(keyAlias) || hasRsaKey(keyAlias) { return true }
+#if os(iOS)
+        if keyAlias == nil, try hasLegacyUnwrappedRsaKeyForMigration() { return true }
+#endif
+        return false
     }
 
     private enum ClassicalKey { case ec, rsa, legacyRSA }
@@ -1434,44 +1677,18 @@ public class BiometricSignaturePlugin: NSObject, FlutterPlugin, BiometricSignatu
     }
 
 #if os(iOS)
-    /// Detects whether a v2.x-era unwrapped RSA private key still lives in the
-    /// keychain under the default `biometric_key` tag.
-    ///
-    /// Such a key is the *source* for `migrateToSecureEnclave`. If it isn't
-    /// there, no migration should be attempted — historically, callers signaled
-    /// migration intent via `CreateSignatureConfig.shouldMigrate` /
-    /// `DecryptConfig.shouldMigrate`, but that flag misfired when set against a
-    /// v10+ EC-only key (issue #65). Auto-detecting here removes the foot-gun.
-    ///
-    /// **Existence-only probe** — the legacy v2.x key was stored with
-    /// biometric ACL, and `SecItemCopyMatching` defaults to
-    /// `kSecUseAuthenticationUIAllow` which would put up a FaceID prompt just
-    /// to evaluate the match. We override that to
-    /// `kSecUseAuthenticationUIFail` so the system returns
-    /// `errSecInteractionNotAllowed` (item exists, would need auth) without
-    /// any UI. The actual authentication is performed exactly once inside
-    /// `migrateToSecureEnclave`, matching the v11.x `shouldMigrate: true`
-    /// prompt count.
-    private func hasLegacyUnwrappedRsaKeyForMigration() throws -> Bool {
-        let unencryptedKeyTag = Constants.biometricKeyAlias(nil)
-        let unencryptedKeyTagData = unencryptedKeyTag.data(using: .utf8)!
-
-        let query: [String: Any] = [
+    private func legacyUnwrappedRsaKeyQuery() -> [String: Any] {
+        [
             kSecClass as String: kSecClassKey,
-            kSecAttrApplicationTag as String: unencryptedKeyTagData,
-            kSecAttrKeyType as String: kSecAttrKeyTypeRSA,
-            kSecReturnRef as String: false,
-            kSecUseAuthenticationUI as String: kSecUseAuthenticationUIFail
+            kSecAttrApplicationTag as String: Constants.biometricKeyAlias(nil).data(using: .utf8)!,
+            kSecAttrKeyType as String: kSecAttrKeyTypeRSA
         ]
+    }
 
-        var item: CFTypeRef?
-        let status = SecItemCopyMatching(query as CFDictionary, &item)
-        // `errSecInteractionNotAllowed` means a matching biometric-protected
-        // item is present but we declined to show UI for it — exactly the
-        // outcome we want for an existence probe of an auth-protected legacy
-        // key. `errSecSuccess` would only occur if the legacy key isn't ACL'd
-        // (rare/unexpected for v2.x), but treating it as "exists" is harmless.
-        return try AppleKeychain.found(status, probing: true)
+    /// Detects whether a v2.x-era unwrapped RSA private key still lives in the
+    /// keychain under the default `biometric_key` tag without prompting.
+    private func hasLegacyUnwrappedRsaKeyForMigration() throws -> Bool {
+        try AppleKeychain.contains(legacyUnwrappedRsaKeyQuery())
     }
 #endif
 
@@ -1614,17 +1831,15 @@ public class BiometricSignaturePlugin: NSObject, FlutterPlugin, BiometricSignatu
         }
 
         // Save Wrapped Key
-        let tag = Constants.biometricKeyAlias(keyAlias)
-        let saveQuery: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: tag,
-            kSecAttrAccount as String: tag,
-            kSecValueData as String: encryptedRsa,
-            kSecAttrAccessible as String: secAccessible
-        ]
+        var saveQuery = wrappedRsaQuery(keyAlias, dataProtection: Constants.useDataProtectionOnMac)
+        saveQuery[kSecValueData as String] = encryptedRsa
+        saveQuery[kSecAttrAccessible as String] = secAccessible
         guard SecItemAdd(saveQuery as CFDictionary, nil) == errSecSuccess else {
             completion(.success(KeyCreationResult(error: "Failed to store wrapped RSA key", code: .unknown)))
             return
+        }
+        if Constants.useDataProtectionOnMac {
+            _ = AppleKeychain.remove(wrappedRsaQuery(keyAlias, dataProtection: false))
         }
 
         guard let rsaPublicKey = SecKeyCopyPublicKey(rsaPrivateKey) else {
@@ -1854,22 +2069,27 @@ public class BiometricSignaturePlugin: NSObject, FlutterPlugin, BiometricSignatu
                return
         }
 
-        var oaepError: Unmanaged<CFError>?
         let decryptedData: Data
-        if let oaepResult = SecKeyCreateDecryptedData(rsaPrivateKey, .rsaEncryptionOAEPSHA256, ciphertext as CFData, &oaepError) as Data? {
+        if let oaepResult = SecKeyCreateDecryptedData(rsaPrivateKey, .rsaEncryptionOAEPSHA256, ciphertext as CFData, nil) as Data? {
+            guard AppleKeyPolicy.pinOaep(
+                hasPadding: { try KeyMetadata.rsaPadding.exists(keyAlias) },
+                save: { RsaPaddingSetting.saveOaepOnly(keyAlias) }
+            ) else {
+                completion(.success(DecryptResult(error: "RSA padding policy unavailable", code: .notAvailable)))
+                return
+            }
             decryptedData = oaepResult
         } else {
-            let oaepMessage = oaepError?.takeRetainedValue().localizedDescription ?? "Unknown"
             guard mayHoldPkcs1Ciphertext(keyAlias),
                   let pkcs1Result = Self.decryptPkcs1v15(rsaPrivateKey, ciphertext) else {
-                completion(.success(DecryptResult(decryptedData: nil, error: "Decryption Error: \(oaepMessage)", code: .unknown)))
+                completion(.success(DecryptResult(decryptedData: nil, error: "Decryption failed", code: .unknown)))
                 return
             }
             decryptedData = pkcs1Result
         }
 
         guard let result = Self.decryptedResult(decryptedData, asText: asText, authenticationType: authenticationType) else {
-            completion(.success(DecryptResult(decryptedData: nil, error: "Decryption Error: Invalid UTF-8", code: .unknown)))
+            completion(.success(DecryptResult(decryptedData: nil, error: "Decryption failed", code: .unknown)))
             return
         }
 
@@ -1949,8 +2169,51 @@ public class BiometricSignaturePlugin: NSObject, FlutterPlugin, BiometricSignatu
             hasCredentials: { try KeyMetadata.deviceCredentials.exists(keyAlias) },
             ambiguous: {
                 guard keyAlias == nil || keyAlias == "default" else { return false }
-                return try KeyMetadata.rsaPadding.isAmbiguous() || KeyMetadata.deviceCredentials.isAmbiguous()
+                return try KeyMetadata.rsaPadding.isAmbiguous()
+                    || KeyMetadata.deviceCredentials.isAmbiguous()
+                    || KeyMetadata.requireAuthentication.isAmbiguous()
+            },
+            requiresAuthentication: {
+                try AppleKeyPolicy.flag(KeyMetadata.requireAuthentication.read(keyAlias))
+            },
+            wrappedRequiresPasscode: {
+                try wrappedRsaRequiresPasscode(keyAlias)
             })
+    }
+
+    private func wrappedRsaRequiresPasscode(_ keyAlias: String?) throws -> Bool {
+        func readAttributes(dataProtection: Bool) throws -> [String: Any]? {
+            var query = wrappedRsaQuery(keyAlias, dataProtection: dataProtection)
+            let context = LAContext()
+            context.interactionNotAllowed = true
+            query[kSecUseAuthenticationContext as String] = context
+            query[kSecReturnAttributes as String] = true
+            query[kSecMatchLimit as String] = kSecMatchLimitOne
+            var item: CFTypeRef?
+            let status = SecItemCopyMatching(query as CFDictionary, &item)
+            if status == errSecItemNotFound { return nil }
+            guard status == errSecSuccess else {
+                throw AppleKeychain.Failure(status: status)
+            }
+            guard let attrs = item as? [String: Any] else {
+                throw AppleKeychain.Failure(status: errSecDecode)
+            }
+            return attrs
+        }
+
+        let attrs: [String: Any]?
+        if Constants.useDataProtectionOnMac, let dpAttrs = try readAttributes(dataProtection: true) {
+            attrs = dpAttrs
+        } else {
+            attrs = try readAttributes(dataProtection: false)
+        }
+        guard let attrs else {
+            throw AppleKeychain.Failure(status: errSecItemNotFound)
+        }
+        if let accessible = attrs[kSecAttrAccessible as String] as? String {
+            return accessible != (kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly as String)
+        }
+        return true
     }
 
     /// RSAES-PKCS1-v1_5 decryption with explicit rejection (RFC 8017 §7.2.2).
@@ -2063,9 +2326,18 @@ public class BiometricSignaturePlugin: NSObject, FlutterPlugin, BiometricSignatu
         ]
     }
 
+    private func wrappedRsaQuery(_ keyAlias: String?, dataProtection: Bool) -> [String: Any] {
+        let tag = Constants.biometricKeyAlias(keyAlias)
+        var query = AppleKeychain.password(service: tag, account: tag)
+        if dataProtection {
+            query[kSecUseDataProtectionKeychain as String] = true
+        }
+        return query
+    }
+
     private func separateLegacyMetadata(_ alias: String?) throws {
         guard alias == nil || alias == "default" else { return }
-        let owner = try LegacyMetadataOwner(hasSigner: hasAnyKey)
+        let owner = try LegacyMetadataOwner(hasSigner: hasModernSigner)
         for item in KeyMetadata.allCases {
             try item.separateLegacyRecord(owner: owner)
         }
@@ -2074,9 +2346,9 @@ public class BiometricSignaturePlugin: NSObject, FlutterPlugin, BiometricSignatu
     private func deleteExistingKeys(_ keyAlias: String?) -> Bool {
         let hasEntitlement = XWingSeedStore.hasEntitlement
         if !hasEntitlement {
-            // A Mac that lost the entitlement must not claim to have
-            // removed a key whose seed is now inaccessible.
+            // Refuse deletion before touching any accessible components.
             do {
+                if try MLDSAKeyStore.hasProtectionMarker(keyAlias) { return false }
                 if try XWingKeyStore.load(keyAlias) != nil { return false }
             } catch {
                 return false
@@ -2084,9 +2356,14 @@ public class BiometricSignaturePlugin: NSObject, FlutterPlugin, BiometricSignatu
         }
         // Keep the public record and binding until the signer and the seed
         // have both been removed. A retry can recover any interrupted step.
-        let tag = Constants.biometricKeyAlias(keyAlias)
-        guard AppleKeychain.remove(ecQuery(keyAlias)),
-              AppleKeychain.remove(AppleKeychain.password(service: tag, account: tag)),
+        var rsaQueries = [wrappedRsaQuery(keyAlias, dataProtection: false)]
+#if os(macOS)
+        if hasEntitlement { rsaQueries.append(wrappedRsaQuery(keyAlias, dataProtection: true)) }
+#endif
+#if os(iOS)
+        if keyAlias == nil { rsaQueries.append(legacyUnwrappedRsaKeyQuery()) }
+#endif
+        guard AppleKeychain.removeClassicalKeys(ec: ecQuery(keyAlias), rsa: rsaQueries),
               MLDSAKeyStore.delete(keyAlias),
               !hasEntitlement || XWingSeedStore.delete(keyAlias),
               XWingKeyStore.delete(keyAlias),
@@ -2105,6 +2382,11 @@ public class BiometricSignaturePlugin: NSObject, FlutterPlugin, BiometricSignatu
             aliases.formUnion(try XWingSeedStore.aliases())
             aliases.formUnion(try XWingBindingStore.aliases())
         }
+#if os(iOS)
+        if try hasLegacyUnwrappedRsaKeyForMigration() {
+            aliases.insert(nil)
+        }
+#endif
         let keys = try AppleKeychain.attributes([
             kSecClass as String: kSecClassKey,
             kSecAttrKeyType as String: kSecAttrKeyTypeECSECPrimeRandom
@@ -2119,16 +2401,29 @@ public class BiometricSignaturePlugin: NSObject, FlutterPlugin, BiometricSignatu
                 addTag(tag, prefix: Constants.ecKeyPrefix)
             }
         }
-        for item in try AppleKeychain.attributes([kSecClass as String: kSecClassGenericPassword]) {
-            guard let name = item[kSecAttrService as String] as? String,
-                  (item[kSecAttrAccount as String] as? String) == name else { continue }
-            addTag(name, prefix: Constants.biometricKeyPrefix)
+        var genericQueries: [[String: Any]] = [[kSecClass as String: kSecClassGenericPassword]]
+        if Constants.useDataProtectionOnMac {
+            genericQueries.append([
+                kSecClass as String: kSecClassGenericPassword,
+                kSecUseDataProtectionKeychain as String: true
+            ])
+        }
+        for query in genericQueries {
+            for item in try AppleKeychain.attributes(query) {
+                guard let name = item[kSecAttrService as String] as? String,
+                      (item[kSecAttrAccount as String] as? String) == name else { continue }
+                addTag(name, prefix: Constants.biometricKeyPrefix)
+            }
         }
         return aliases
     }
 
-    private func removeOrphanMetadata() throws -> Bool {
-        for item in try AppleKeychain.attributes([kSecClass as String: kSecClassGenericPassword]) {
+    private func removeOrphanMetadata(dataProtection: Bool) throws -> Bool {
+        var query: [String: Any] = [kSecClass as String: kSecClassGenericPassword]
+        if dataProtection {
+            query[kSecUseDataProtectionKeychain as String] = true
+        }
+        for item in try AppleKeychain.attributes(query) {
             guard let name = item[kSecAttrService as String] as? String,
                   let account = item[kSecAttrAccount as String] as? String else { continue }
             let domain = name == DomainState.service &&
@@ -2138,16 +2433,53 @@ public class BiometricSignaturePlugin: NSObject, FlutterPlugin, BiometricSignatu
                 name.hasPrefix(Constants.invalidationSettingPrefix + "_") ||
                 KeyMetadata.allCases.contains { name.hasPrefix($0.prefix + ".") || name.hasPrefix($0.prefix + ":") }
             )
-            if (domain || setting) && !AppleKeychain.remove(AppleKeychain.password(service: name, account: account)) {
-                return false
+            if domain || setting {
+                var deleteQuery = AppleKeychain.password(service: name, account: account)
+                if dataProtection {
+                    deleteQuery[kSecUseDataProtectionKeychain as String] = true
+                }
+                if !AppleKeychain.remove(deleteQuery) {
+                    return false
+                }
             }
         }
         return true
     }
 
+    private func removeOrphanMetadata() throws -> Bool {
+        if Constants.useDataProtectionOnMac {
+            guard try removeOrphanMetadata(dataProtection: true) else { return false }
+        }
+        return try removeOrphanMetadata(dataProtection: false)
+    }
+
     private func hasRsaKey(_ keyAlias: String?) throws -> Bool {
-        let tag = Constants.biometricKeyAlias(keyAlias)
-        return try AppleKeychain.contains(AppleKeychain.password(service: tag, account: tag))
+        if Constants.useDataProtectionOnMac,
+           try AppleKeychain.contains(wrappedRsaQuery(keyAlias, dataProtection: true)) {
+            return true
+        }
+        return try AppleKeychain.contains(wrappedRsaQuery(keyAlias, dataProtection: false))
+    }
+
+    private func fetchWrappedRsaData(_ keyAlias: String?) -> (data: Data?, status: OSStatus) {
+        func read(dataProtection: Bool) -> (Data?, OSStatus) {
+            var query = wrappedRsaQuery(keyAlias, dataProtection: dataProtection)
+            query[kSecReturnData as String] = true
+            query[kSecMatchLimit as String] = kSecMatchLimitOne
+            var item: CFTypeRef?
+            let status = SecItemCopyMatching(query as CFDictionary, &item)
+            if status == errSecSuccess {
+                return (item as? Data, errSecSuccess)
+            }
+            return (nil, status)
+        }
+        if Constants.useDataProtectionOnMac {
+            let dp = read(dataProtection: true)
+            if dp.1 != errSecItemNotFound {
+                return dp
+            }
+        }
+        return read(dataProtection: false)
     }
 
     private func getEcPrivateKey(keyAlias: String?, prompt: String, cancelTitle: String?) -> (key: SecKey?, error: BiometricError) {
@@ -2174,17 +2506,8 @@ public class BiometricSignaturePlugin: NSObject, FlutterPlugin, BiometricSignatu
 
     private func unwrapRsaKey(keyAlias: String?, prompt: String, cancelTitle: String?) -> (key: SecKey?, error: BiometricError) {
         // 1. Get Wrapped Data
-        let tag = Constants.biometricKeyAlias(keyAlias)
-        let query: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: tag,
-            kSecAttrAccount as String: tag,
-            kSecReturnData as String: true,
-            kSecMatchLimit as String: kSecMatchLimitOne
-        ]
-        var item: CFTypeRef?
-        let fetchStatus = SecItemCopyMatching(query as CFDictionary, &item)
-        guard fetchStatus == errSecSuccess, let wrappedData = item as? Data else {
+        let (wrappedData, fetchStatus) = fetchWrappedRsaData(keyAlias)
+        guard fetchStatus == errSecSuccess, let wrappedData else {
             return (nil, mapSecError(fetchStatus))
         }
 
@@ -2450,8 +2773,13 @@ extension BiometricSignaturePlugin {
     /// `spki` is nil only for an RSA key whose public copy is missing.
     private func signerIdentity(_ alias: String?) throws -> (identity: Data, spki: Data?)? {
         let ec = try AppleKeychain.keyReference(ecQuery(alias))
-        let tag = Constants.biometricKeyAlias(alias)
-        let rsa = try AppleKeychain.data(AppleKeychain.password(service: tag, account: tag))
+        let rsa: Data?
+        if Constants.useDataProtectionOnMac,
+           let dpRsa = try AppleKeychain.data(wrappedRsaQuery(alias, dataProtection: true)) {
+            rsa = dpRsa
+        } else {
+            rsa = try AppleKeychain.data(wrappedRsaQuery(alias, dataProtection: false))
+        }
         if let ml = try MLDSAKeyStore.record(alias) {
             guard ec == nil, rsa == nil else { return nil }
             return (ml.subjectPublicKeyInfo + Data(SHA256.hash(data: ml.keyBlob)), ml.subjectPublicKeyInfo)

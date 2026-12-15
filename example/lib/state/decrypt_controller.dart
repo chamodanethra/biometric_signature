@@ -83,6 +83,9 @@ class DecryptController extends ExplorerController {
   /// Alias the [scheme] was resolved for.
   KeyAlias? schemeAlias;
 
+  /// [ExplorerState.keyEpoch] of [schemeAlias] when [scheme] was resolved.
+  int? schemeEpoch;
+
   /// The scheme for [schemeAlias].
   EncryptionScheme? scheme;
 
@@ -104,6 +107,10 @@ class DecryptController extends ExplorerController {
   /// Alias [ciphertext] was made for.
   KeyAlias? ciphertextAlias;
 
+  /// [ExplorerState.keyEpoch] of [ciphertextAlias] when [ciphertext] was
+  /// sealed.
+  int? ciphertextEpoch;
+
   /// Last `decrypt` or `decryptBytes` result.
   DecryptResult? result;
 
@@ -124,9 +131,12 @@ class DecryptController extends ExplorerController {
   /// The plaintext expected back for [result] (encrypt-here mode only).
   String? expectedPlaintext;
 
-  /// Whether [scheme] belongs to the selected alias.
+  /// Whether [scheme] belongs to the key now under the selected alias. A
+  /// `createKeys` or `deleteKeys` since then may have replaced that key.
   bool get schemeIsCurrent =>
-      scheme != null && schemeAlias == state.selectedAlias;
+      scheme != null &&
+      schemeAlias == state.selectedAlias &&
+      schemeEpoch == state.keyEpoch(state.selectedAlias);
 
   /// UTF-8 length of [plaintext].
   int get plaintextBytes => utf8.encode(plaintext.text).length;
@@ -156,9 +166,11 @@ class DecryptController extends ExplorerController {
         : constantTimeEquals(bytes, utf8.encode(expected));
   }
 
-  /// Whether [ciphertext] belongs to the selected alias.
+  /// Whether [ciphertext] was sealed to the key now under the selected alias.
   bool get ciphertextIsCurrent =>
-      ciphertext != null && ciphertextAlias == state.selectedAlias;
+      ciphertext != null &&
+      ciphertextAlias == state.selectedAlias &&
+      ciphertextEpoch == state.keyEpoch(state.selectedAlias);
 
   /// Reads the key with `getKeyInfo` (falling back to the createKeys result
   /// recorded in this session) and resolves the encryption scheme.
@@ -166,6 +178,7 @@ class DecryptController extends ExplorerController {
 
   Future<void> _resolve() async {
     final alias = state.selectedAlias;
+    final epoch = state.keyEpoch(alias);
     final info = await api.getKeyInfo(keyAlias: alias.value);
     final record = state.recordFor(alias)?.result;
     final notes = <String>[];
@@ -199,6 +212,7 @@ class DecryptController extends ExplorerController {
       );
     }
     schemeAlias = alias;
+    schemeEpoch = epoch;
     keyInfo = info;
     scheme = resolved;
     schemeNotes = notes;
@@ -225,7 +239,8 @@ class DecryptController extends ExplorerController {
             : s;
         ciphertext = sealer.encrypt(text);
         encryptedPlaintext = text;
-        ciphertextAlias = state.selectedAlias;
+        ciphertextAlias = schemeAlias;
+        ciphertextEpoch = schemeEpoch;
       });
 
   /// The payload string for [format]. `raw` is base64-decoded by every

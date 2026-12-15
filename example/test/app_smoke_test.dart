@@ -116,6 +116,47 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
+  testWidgets('changing strength immediately refreshes the Device result',
+      (tester) async {
+    final fake = await _pumpExplorer(tester, DevicePlatform.android);
+    expect(fake.lastBiometricStrength, BiometricStrength.strong);
+    expect(find.text('[fingerprint]'), findsOneWidget);
+
+    final strong = fake.availability;
+    fake.availability = BiometricAvailability(
+      canAuthenticate: true,
+      hasEnrolledBiometrics: true,
+      availableBiometrics: [BiometricType.face, BiometricType.fingerprint],
+    );
+    await _choose(tester, 'device.biometricStrength', 'weak');
+    expect(fake.lastBiometricStrength, BiometricStrength.weak);
+    expect(find.text('[face, fingerprint]'), findsOneWidget);
+    expect(find.text('[fingerprint]'), findsNothing);
+
+    fake.availability = strong;
+    await _choose(tester, 'device.biometricStrength', 'strong');
+    expect(fake.lastBiometricStrength, BiometricStrength.strong);
+    expect(find.text('[fingerprint]'), findsOneWidget);
+    expect(find.text('[face, fingerprint]'), findsNothing);
+  });
+
+  testWidgets('Android hardware stays separate from prompt availability',
+      (tester) async {
+    final fake = await _pumpExplorer(tester, DevicePlatform.android);
+    expect(find.text('biometricHardware'), findsNothing);
+    fake.availability.biometricHardware = [
+      BiometricType.face,
+      BiometricType.fingerprint,
+    ];
+    await _choose(tester, 'device.biometricStrength', 'weak');
+    expect(fake.lastBiometricStrength, BiometricStrength.weak);
+    expect(find.text('availableBiometrics'), findsOneWidget);
+    expect(find.text('[fingerprint]'), findsOneWidget);
+    expect(find.text('biometricHardware'), findsOneWidget);
+    expect(find.text('[face, fingerprint]'), findsOneWidget);
+    expect(find.textContaining('Class 1'), findsOneWidget);
+  });
+
   testWidgets('the Device screen asks for the supported key types on launch',
       (tester) async {
     final fake = await _pumpExplorer(tester, DevicePlatform.ios);
@@ -229,6 +270,45 @@ void main() {
     await _tapKey(tester, 'decrypt.run');
     expect(find.textContaining('invalidInput'), findsWidgets);
     expect(find.byKey(const ValueKey('decrypt.roundtrip')), findsNothing);
+  });
+
+  testWidgets('a replaced X-Wing key is resealed to, not sent old payloads',
+      (tester) async {
+    final fake = await _pumpExplorer(tester, DevicePlatform.android);
+
+    await _go(tester, ExplorerDestination.keys);
+    await _tapKey(tester, 'keys.preset.postQuantumDecryption');
+    await _tapKey(tester, 'keys.create');
+    final first = fake.keyFor('explorer_a')!.xWingKey;
+    expect(first, isNotNull);
+
+    await _go(tester, ExplorerDestination.decrypt);
+    await _tapKey(tester, 'decrypt.encrypt');
+    await _tapKey(tester, 'decrypt.run');
+    expect(find.text('Round trip OK: decryptedData equals the plaintext'),
+        findsOneWidget);
+
+    // Another preset replaces the key under the same alias.
+    await _go(tester, ExplorerDestination.keys);
+    await _tapKey(tester, 'keys.preset.bestAvailable');
+    await _tapKey(tester, 'keys.create');
+    final second = fake.keyFor('explorer_a')!.xWingKey;
+    expect(second, isNotNull);
+    expect(second, isNot(same(first)));
+
+    // The payload sealed to the old key is no longer offered.
+    await _go(tester, ExplorerDestination.decrypt);
+    final calls = fake.calls.length;
+    await _tapKey(tester, 'decrypt.run');
+    expect(fake.calls.length, calls);
+    expect(find.byType(ErrorBanner), findsNothing);
+
+    // Encrypting again seals to the new key, which opens it.
+    await _tapKey(tester, 'decrypt.encrypt');
+    await _tapKey(tester, 'decrypt.run');
+    expect(find.text('Round trip OK: decryptedData equals the plaintext'),
+        findsOneWidget);
+    expect(find.byType(ErrorBanner), findsNothing);
   });
 
   testWidgets('X-Wing on a device without it is flagged and rejected',

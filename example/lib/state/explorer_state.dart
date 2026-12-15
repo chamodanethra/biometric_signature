@@ -125,7 +125,8 @@ class ExplorerState extends ChangeNotifier {
   })  : log = CallLog(),
         inspectAttestation =
             attestationInspector ?? inspectAttestationInIsolate {
-    this.api = TracedApi(api ?? BiometricSignature(), log);
+    this.api = TracedApi(api ?? BiometricSignature(), log,
+        onKeysChanged: _noteKeysChanged);
     probeAliasText.addListener(_onProbeChanged);
     device = DeviceController(this);
     keys = KeysController(this);
@@ -232,6 +233,23 @@ class ExplorerState extends ChangeNotifier {
       ];
 
   final Map<KeyAlias, KeyRecord> _records = {};
+
+  final Map<String?, int> _keyEpochs = {};
+  int _allKeysEpoch = 0;
+
+  /// Changes whenever a call may have replaced or removed the key under
+  /// [alias]: anything derived from that key earlier, such as a public key
+  /// or a payload sealed to it, is stale once this differs.
+  int keyEpoch(KeyAlias alias) =>
+      _allKeysEpoch + (_keyEpochs[alias.value] ?? 0);
+
+  void _noteKeysChanged(String? alias, {bool all = false}) {
+    if (all) {
+      _allKeysEpoch++;
+    } else {
+      _keyEpochs[alias] = (_keyEpochs[alias] ?? 0) + 1;
+    }
+  }
 
   /// The key created under [alias] in this session, if any.
   KeyRecord? recordFor(KeyAlias alias) => _records[alias];

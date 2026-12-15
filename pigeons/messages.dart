@@ -200,8 +200,17 @@ enum KeySecurityLevel {
 class BiometricAvailability {
   bool? canAuthenticate;
   bool? hasEnrolledBiometrics;
+
+  /// On Android, the plugin estimates which types the prompt can use at the
+  /// requested strength. Use [canAuthenticate] to check availability.
   List<BiometricType?>? availableBiometrics;
   String? reason;
+
+  /// [Android] Face, fingerprint and iris hardware reported by the system,
+  /// regardless of enrollment, requested strength or [canAuthenticate].
+  /// This can include sensors that only unlock the device. An empty list
+  /// means Android reports none of these features. Other platforms return null.
+  List<BiometricType>? biometricHardware;
 }
 
 class KeyCreationResult {
@@ -763,7 +772,7 @@ enum KeyFormat {
   /// Hexadecimal-encoded DER.
   hex,
 
-  /// Raw DER bytes (returned via `publicKeyBytes`).
+  /// Raw DER bytes (returned via publicKeyBytes on [KeyCreationResult]; [KeyInfo] and [SignatureResult] have no byte field and return Base64 in publicKey).
   raw,
 }
 

@@ -36,11 +36,13 @@ BiometricAvailability::BiometricAvailability(
   const bool* can_authenticate,
   const bool* has_enrolled_biometrics,
   const EncodableList* available_biometrics,
-  const std::string* reason)
+  const std::string* reason,
+  const EncodableList* biometric_hardware)
  : can_authenticate_(can_authenticate ? std::optional<bool>(*can_authenticate) : std::nullopt),
     has_enrolled_biometrics_(has_enrolled_biometrics ? std::optional<bool>(*has_enrolled_biometrics) : std::nullopt),
     available_biometrics_(available_biometrics ? std::optional<EncodableList>(*available_biometrics) : std::nullopt),
-    reason_(reason ? std::optional<std::string>(*reason) : std::nullopt) {}
+    reason_(reason ? std::optional<std::string>(*reason) : std::nullopt),
+    biometric_hardware_(biometric_hardware ? std::optional<EncodableList>(*biometric_hardware) : std::nullopt) {}
 
 const bool* BiometricAvailability::can_authenticate() const {
   return can_authenticate_ ? &(*can_authenticate_) : nullptr;
@@ -94,13 +96,27 @@ void BiometricAvailability::set_reason(std::string_view value_arg) {
 }
 
 
+const EncodableList* BiometricAvailability::biometric_hardware() const {
+  return biometric_hardware_ ? &(*biometric_hardware_) : nullptr;
+}
+
+void BiometricAvailability::set_biometric_hardware(const EncodableList* value_arg) {
+  biometric_hardware_ = value_arg ? std::optional<EncodableList>(*value_arg) : std::nullopt;
+}
+
+void BiometricAvailability::set_biometric_hardware(const EncodableList& value_arg) {
+  biometric_hardware_ = value_arg;
+}
+
+
 EncodableList BiometricAvailability::ToEncodableList() const {
   EncodableList list;
-  list.reserve(4);
+  list.reserve(5);
   list.push_back(can_authenticate_ ? EncodableValue(*can_authenticate_) : EncodableValue());
   list.push_back(has_enrolled_biometrics_ ? EncodableValue(*has_enrolled_biometrics_) : EncodableValue());
   list.push_back(available_biometrics_ ? EncodableValue(*available_biometrics_) : EncodableValue());
   list.push_back(reason_ ? EncodableValue(*reason_) : EncodableValue());
+  list.push_back(biometric_hardware_ ? EncodableValue(*biometric_hardware_) : EncodableValue());
   return list;
 }
 
@@ -121,6 +137,10 @@ BiometricAvailability BiometricAvailability::FromEncodableList(const EncodableLi
   auto& encodable_reason = list[3];
   if (!encodable_reason.IsNull()) {
     decoded.set_reason(std::get<std::string>(encodable_reason));
+  }
+  auto& encodable_biometric_hardware = list[4];
+  if (!encodable_biometric_hardware.IsNull()) {
+    decoded.set_biometric_hardware(std::get<EncodableList>(encodable_biometric_hardware));
   }
   return decoded;
 }

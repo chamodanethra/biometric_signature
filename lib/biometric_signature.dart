@@ -1,4 +1,7 @@
+import 'dart:convert';
 import 'dart:typed_data';
+
+import 'package:flutter/services.dart' show PlatformException;
 
 import 'biometric_signature_platform_interface.dart';
 
@@ -28,12 +31,79 @@ export 'biometric_signature_platform_interface.dart'
 
 /// High-level API for interacting with the Biometric Signature plugin.
 class BiometricSignature {
+  static const int _maxKeyAliasUtf8Bytes = 128;
+
+  /// Validates [keyAlias] before passing it across the platform channel.
+  ///
+  /// Returns `null` when valid, or an error message describing the violation.
+  static String? _validateKeyAlias(String? keyAlias) {
+    if (keyAlias == null) {
+      return null;
+    }
+    if (keyAlias.isEmpty) {
+      return 'keyAlias must not be empty; pass null for the default alias';
+    }
+    if (keyAlias.codeUnits.contains(0)) {
+      return 'keyAlias must not contain NUL characters';
+    }
+    if (utf8.encode(keyAlias).length > _maxKeyAliasUtf8Bytes) {
+      return 'keyAlias must be at most 128 UTF-8 bytes';
+    }
+    return null;
+  }
+
+  // Older versions allowed empty and long aliases. Only use such an alias if
+  // the device confirms that it already names a key. A long alias can be known
+  // to the app even if the device no longer has an inventory entry for it.
+  static Future<KeyInfo?> _legacyKeyInfo(
+    String alias, {
+    bool checkValidity = false,
+    KeyFormat keyFormat = KeyFormat.base64,
+  }) async {
+    if (alias.contains('\u0000')) return null;
+    final platform = BiometricSignaturePlatform.instance;
+    // Windows previously mapped an empty string to the default key. Require
+    // a distinct named entry before allowing an empty alias on any platform.
+    if (alias.isEmpty && !(await platform.listKeyAliases()).contains('')) {
+      return null;
+    }
+    final info = await platform.getKeyInfo(alias, checkValidity, keyFormat);
+    return info.exists == true ? info : null;
+  }
+
+  // Signing and decryption report store errors in their result objects.
+  static Future<({BiometricError code, String message})?> _legacyAliasError(
+    String alias,
+    String validationError,
+  ) async {
+    try {
+      if (await _legacyKeyInfo(alias) != null) return null;
+    } on PlatformException catch (error) {
+      if (error.code != 'notAvailable') rethrow;
+      return (
+        code: BiometricError.notAvailable,
+        message: 'Key metadata unavailable'
+      );
+    }
+    return (code: BiometricError.invalidInput, message: validationError);
+  }
+
+  Future<bool> _canRetireLegacyAlias(String alias) async {
+    if (alias.contains('\u0000')) return false;
+    if (alias.isNotEmpty && await _legacyKeyInfo(alias) != null) return true;
+    // Interrupted deletion may leave a listed blob without a signer.
+    // Its exact inventory entry is sufficient for a cleanup retry.
+    return (await listKeyAliases()).contains(alias);
+  }
+
   /// Creates a new biometric-protected key pair.
   ///
   /// [keyAlias] is an optional name for this key pair. Different aliases
   /// create independent key pairs, allowing apps to manage multiple keys
   /// (e.g., one for auth, one for payment signing). When null, the default
-  /// alias is used.
+  /// alias is used. When non-null, it must be non-empty, contain no NUL
+  /// characters, and be at most 128 UTF-8 bytes; otherwise
+  /// [BiometricError.invalidInput] is returned without prompting.
   /// [config] contains platform-specific options. See [CreateKeysConfig] for
   /// available options and which platforms they apply to.
   /// [keyFormat] specifies the output format for the public key.
@@ -46,6 +116,13 @@ class BiometricSignature {
     KeyFormat keyFormat = KeyFormat.base64,
     String? promptMessage,
   }) async {
+    final aliasError = _validateKeyAlias(keyAlias);
+    if (aliasError != null) {
+      return KeyCreationResult(
+        code: BiometricError.invalidInput,
+        error: aliasError,
+      );
+    }
     return BiometricSignaturePlatform.instance.createKeys(
       keyAlias,
       config,
@@ -60,6 +137,9 @@ class BiometricSignature {
   /// [BiometricError.invalidInput] without showing a prompt; Android also
   /// rejects a whitespace-only one.
   /// [keyAlias] specifies which key to sign with. Defaults to the default alias.
+  /// It must follow the [createKeys] alias rules or name an existing key
+  /// with a legacy alias (see [listKeyAliases]). Otherwise the result is
+  /// [BiometricError.invalidInput].
   /// [config] contains platform-specific options. See [CreateSignatureConfig].
   /// [signatureFormat] specifies the output format for the signature.
   /// [keyFormat] specifies the output format for the public key.
@@ -74,6 +154,13 @@ class BiometricSignature {
     KeyFormat keyFormat = KeyFormat.base64,
     String? promptMessage,
   }) async {
+    final aliasError = _validateKeyAlias(keyAlias);
+    if (aliasError != null) {
+      final failure = await _legacyAliasError(keyAlias!, aliasError);
+      if (failure != null) {
+        return SignatureResult(code: failure.code, error: failure.message);
+      }
+    }
     return BiometricSignaturePlatform.instance.createSignature(
       payload,
       keyAlias,
@@ -89,6 +176,9 @@ class BiometricSignature {
   /// [payload] is the raw byte data to sign. An empty payload returns
   /// [BiometricError.invalidInput] without showing a prompt.
   /// [keyAlias] specifies which key to sign with. Defaults to the default alias.
+  /// It must follow the [createKeys] alias rules or name an existing key
+  /// with a legacy alias (see [listKeyAliases]). Otherwise the result is
+  /// [BiometricError.invalidInput].
   /// [config] contains platform-specific options. See [CreateSignatureConfig].
   /// [signatureFormat] specifies the output format for the signature.
   /// [keyFormat] specifies the output format for the public key.
@@ -103,6 +193,13 @@ class BiometricSignature {
     KeyFormat keyFormat = KeyFormat.base64,
     String? promptMessage,
   }) async {
+    final aliasError = _validateKeyAlias(keyAlias);
+    if (aliasError != null) {
+      final failure = await _legacyAliasError(keyAlias!, aliasError);
+      if (failure != null) {
+        return SignatureResult(code: failure.code, error: failure.message);
+      }
+    }
     return BiometricSignaturePlatform.instance.createSignatureFromBytes(
       payload,
       keyAlias,
@@ -123,6 +220,9 @@ class BiometricSignature {
   /// standard alphabet: spaces, tabs and line breaks are ignored, and any other
   /// character outside it makes the payload invalid.
   /// [keyAlias] specifies which key to decrypt with. Defaults to the default alias.
+  /// It must follow the [createKeys] alias rules or name an existing key
+  /// with a legacy alias (see [listKeyAliases]). Otherwise the result is
+  /// [BiometricError.invalidInput].
   /// [payloadFormat] specifies the format of the encrypted data.
   /// [config] contains platform-specific options. See [DecryptConfig].
   /// [promptMessage] is the message shown during biometric authentication.
@@ -135,6 +235,13 @@ class BiometricSignature {
     DecryptConfig? config,
     String? promptMessage,
   }) async {
+    final aliasError = _validateKeyAlias(keyAlias);
+    if (aliasError != null) {
+      final failure = await _legacyAliasError(keyAlias!, aliasError);
+      if (failure != null) {
+        return DecryptResult(code: failure.code, error: failure.message);
+      }
+    }
     return BiometricSignaturePlatform.instance.decrypt(
       payload,
       keyAlias,
@@ -158,6 +265,9 @@ class BiometricSignature {
   /// [payload] is the encrypted data. An empty payload returns
   /// [BiometricError.invalidInput] without showing a prompt.
   /// [keyAlias] specifies which key to decrypt with. Defaults to the default alias.
+  /// It must follow the [createKeys] alias rules or name an existing key
+  /// with a legacy alias (see [listKeyAliases]). Otherwise the result is
+  /// [BiometricError.invalidInput].
   /// [config] contains platform-specific options. See [DecryptConfig].
   /// [promptMessage] is the message shown during biometric authentication.
   ///
@@ -170,6 +280,13 @@ class BiometricSignature {
     DecryptConfig? config,
     String? promptMessage,
   }) async {
+    final aliasError = _validateKeyAlias(keyAlias);
+    if (aliasError != null) {
+      final failure = await _legacyAliasError(keyAlias!, aliasError);
+      if (failure != null) {
+        return DecryptResult(code: failure.code, error: failure.message);
+      }
+    }
     return BiometricSignaturePlatform.instance.decryptBytes(
       payload,
       keyAlias,
@@ -219,10 +336,23 @@ class BiometricSignature {
   /// Deletes biometric key material for a specific alias.
   ///
   /// [keyAlias] specifies which key to delete. When null, deletes the
-  /// default alias only. Other aliases are not affected.
+  /// default alias only. Other aliases are not affected. It must follow the
+  /// [createKeys] alias rules or name an existing key with a legacy alias
+  /// (see [listKeyAliases]). Otherwise this throws [ArgumentError].
   ///
-  /// Returns `true` if keys were deleted or no keys existed for the alias.
+  /// Returns `true` if keys were deleted or no keys existed for a valid alias.
   Future<bool> deleteKeys({String? keyAlias}) async {
+    final aliasError = _validateKeyAlias(keyAlias);
+    if (aliasError != null) {
+      try {
+        if (!await _canRetireLegacyAlias(keyAlias!)) {
+          throw ArgumentError.value(keyAlias, 'keyAlias', aliasError);
+        }
+      } on PlatformException catch (error) {
+        if (error.code != 'notAvailable') rethrow;
+        return false;
+      }
+    }
     return BiometricSignaturePlatform.instance.deleteKeys(keyAlias);
   }
 
@@ -244,6 +374,12 @@ class BiometricSignature {
   /// of, e.g. on iOS/macOS, where keychain keys survive an uninstall that
   /// clears the app's preferences.
   ///
+  /// Keys created by older versions with aliases over 128 UTF-8 bytes can
+  /// still be used, inspected and deleted when the key store confirms they
+  /// exist. Empty aliases also require an explicit empty string in this list.
+  /// Use `null` for the default key, including on Windows where an empty
+  /// string used to select it. NUL characters are always rejected.
+  ///
   /// On Android, an X-Wing alias can still be listed after losing its
   /// signer. Older digest-only remnants without an alias index cannot be
   /// enumerated. Use [deleteKeys] with the original alias if known.
@@ -251,9 +387,9 @@ class BiometricSignature {
   /// Temporary store errors can throw a `PlatformException` with code
   /// `notAvailable`. Retry before treating the inventory as empty.
   ///
-  /// On Windows, the plugin tracks aliases in the app's local settings,
-  /// which are deleted on uninstall while Windows Hello keys are not. After a
-  /// reinstall only the default key is found there.
+  /// Windows Hello cannot enumerate keys. The plugin combines packaged app
+  /// settings with registry markers for unpackaged apps and fallback writes.
+  /// If those records are lost, only the default key is discovered.
   Future<List<String?>> listKeyAliases() async {
     return BiometricSignaturePlatform.instance.listKeyAliases();
   }
@@ -267,7 +403,9 @@ class BiometricSignature {
   /// biometrics: a Class 2 biometric can never unlock a key (see
   /// [BiometricStrength.weak]).
   ///
-  /// Returns a [BiometricAvailability] with details about available biometrics.
+  /// On Android, [BiometricAvailability.biometricHardware] also lists the
+  /// hardware Android reports, including sensors limited to the lock screen.
+  /// Check [BiometricAvailability.canAuthenticate] for prompt availability.
   Future<BiometricAvailability> biometricAuthAvailable({
     BiometricStrength biometricStrength = BiometricStrength.strong,
   }) async {
@@ -278,6 +416,9 @@ class BiometricSignature {
   /// Gets detailed information about existing biometric keys.
   ///
   /// [keyAlias] specifies which key to query. Defaults to the default alias.
+  /// It must follow the [createKeys] alias rules or name an existing key
+  /// with a legacy alias (see [listKeyAliases]). Otherwise this throws
+  /// [ArgumentError].
   /// [checkValidity] whether to verify key hasn't been invalidated.
   /// [keyFormat] output format for the public key.
   ///
@@ -294,6 +435,18 @@ class BiometricSignature {
     bool checkValidity = false,
     KeyFormat keyFormat = KeyFormat.base64,
   }) async {
+    final aliasError = _validateKeyAlias(keyAlias);
+    if (aliasError != null) {
+      final info = await _legacyKeyInfo(
+        keyAlias!,
+        checkValidity: checkValidity,
+        keyFormat: keyFormat,
+      );
+      if (info == null) {
+        throw ArgumentError.value(keyAlias, 'keyAlias', aliasError);
+      }
+      return info;
+    }
     return BiometricSignaturePlatform.instance.getKeyInfo(
       keyAlias,
       checkValidity,
@@ -304,6 +457,9 @@ class BiometricSignature {
   /// Checks whether a hardware-backed signing key currently exists.
   ///
   /// [keyAlias] specifies which key to check. Defaults to the default alias.
+  /// It must follow the [createKeys] alias rules or name an existing key
+  /// with a legacy alias (see [listKeyAliases]). Otherwise this throws
+  /// [ArgumentError].
   /// This is a convenience wrapper around [getKeyInfo]. A temporary store
   /// error can throw a `PlatformException` with code `notAvailable`. Retry
   /// before treating the key as missing.

@@ -200,14 +200,16 @@ Future<KeyCreationResult> reproduce() {
     final fields = resultFields(BiometricAvailability(
       canAuthenticate: true,
       hasEnrolledBiometrics: false,
-      availableBiometrics: [BiometricType.face, BiometricType.fingerprint],
+      availableBiometrics: [BiometricType.fingerprint],
       reason: 'test',
+      biometricHardware: [BiometricType.face, BiometricType.fingerprint],
     ));
     expect(fields.map((f) => '${f.name}=${f.value}'), [
       'canAuthenticate=true',
       'hasEnrolledBiometrics=false',
-      'availableBiometrics=[face, fingerprint]',
+      'availableBiometrics=[fingerprint]',
       'reason=test',
+      'biometricHardware=[face, fingerprint]',
     ]);
   });
 }

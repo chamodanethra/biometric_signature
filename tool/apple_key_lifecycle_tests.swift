@@ -64,6 +64,111 @@ struct AppleKeyLifecycleTests {
         precondition(removed == 2)
     }
 
+    private static func checkRsaRetirement() {
+        let failure = AppleKeychain.Failure(status: errSecNotAvailable)
+        // Deletion can succeed even when verification cannot reach Keychain.
+        var source = true
+        var wrapped = true
+        let verified = AppleKeychain.finishRsaMigration(deleteSource: {
+            source = false
+        }, sourceExists: {
+            precondition(!source)
+            throw failure
+        }, rollback: { wrapped = false })
+        precondition(!verified && !source && wrapped)
+        precondition(AppleKeychain.finishRsaMigration(deleteSource: {},
+            sourceExists: { source }, rollback: { fatalError() }))
+        precondition(!AppleKeychain.finishRsaMigration(deleteSource: { throw failure },
+            sourceExists: { throw failure }, rollback: { fatalError() }))
+        source = true
+        precondition(!AppleKeychain.finishRsaMigration(deleteSource: { throw failure },
+            sourceExists: { source }, rollback: { wrapped = false }))
+        precondition(source && !wrapped)
+
+        // Exercise both wrapped locations and stop at the first failed delete.
+        let names = ["ec", "wrapped", "protected"]
+        for failing in 0...names.count {
+            var calls = [String]()
+            let removed = AppleKeychain.removeClassicalKeys(
+                ec: ["id": "ec"], rsa: [["id": "wrapped"], ["id": "protected"]]
+            ) { query in
+                calls.append(query["id"] as! String)
+                return calls.count != failing + 1
+            }
+            precondition(removed == (failing == names.count))
+            precondition(calls == Array(names.prefix(failing + 1)))
+        }
+    }
+
+    private static func checkUnscopedDefaults() throws {
+        for field in ["deviceCredentials", "requireAuthentication", "rsaPublicKey", "rsaPadding"] {
+            let old = "com.visionflutter.biometric." + field + ".default"
+            let prefix = "org.example.app.biometric." + field
+            let value = Data(field.utf8)
+            for (owner, suffix) in [(LegacyMetadataOwner.unnamed, ":unnamed"),
+                                    (.named, ":named-default"), (.ambiguous, ":ambiguous")] {
+                var records = [old: value]
+                let target = prefix + suffix
+                func migrate(failWrite: Bool) throws {
+                    try owner.importMacDefault(field: field, scopedPrefix: prefix,
+                        contains: { records[$0] != nil }, read: { records[$0] },
+                        save: { name, data in
+                            if failWrite { throw AppleKeychain.Failure(status: errSecNotAvailable) }
+                            records[name] = data
+                        }, remove: { name in
+                            precondition(records[target] == value)
+                            records.removeValue(forKey: name)
+                        })
+                }
+                do {
+                    try migrate(failWrite: true)
+                    preconditionFailure("Failed import must be retryable")
+                } catch is AppleKeychain.Failure {
+                    precondition(records == [old: value])
+                }
+                try migrate(failWrite: false)
+                precondition(records == [target: value])
+                // A new record in another application's shared namespace
+                // must not replace data already separated for this bundle.
+                records[old] = Data([0])
+                try migrate(failWrite: true)
+                precondition(records[target] == value && records[old] == Data([0]))
+            }
+            try LegacyMetadataOwner.neither.importMacDefault(field: field, scopedPrefix: prefix,
+                contains: { _ in fatalError() }, read: { _ in fatalError() },
+                save: { _, _ in fatalError() }, remove: { _ in fatalError() })
+        }
+    }
+
+    private static func checkPaddingTransitions() throws {
+        // A noninteractive legacy read must distinguish a missing marker
+        // from one whose file-based Keychain ACL refused access.
+        for status in [errSecItemNotFound, errSecAuthFailed, errSecInteractionNotAllowed] {
+            let allowed = AppleKeyPolicy.mayHoldPkcs1Ciphertext(
+                hasPadding: { try AppleKeychain.dataResult(status, nil) != nil },
+                hasCredentials: { false }, ambiguous: { false })
+            precondition(allowed == (status == errSecItemNotFound))
+        }
+
+        // The default quarantine must not suppress pinning on other aliases.
+        var markers: Set<String> = [":ambiguous"]
+        func pin(_ alias: String, writable: Bool) -> Bool {
+            AppleKeyPolicy.pinOaep(hasPadding: { markers.contains(alias) }, save: {
+                guard writable else { return false }
+                return markers.insert(alias).inserted
+            })
+        }
+        precondition(!pin("alice", writable: false))
+        precondition(pin("alice", writable: true))
+        precondition(pin("alice", writable: false))
+        precondition(markers == [":ambiguous", "alice"])
+        precondition(!AppleKeyPolicy.mayHoldPkcs1Ciphertext(hasPadding: { markers.contains("alice") },
+            hasCredentials: { false }, ambiguous: { false }))
+        precondition(!AppleKeyPolicy.pinOaep(hasPadding: {
+            throw AppleKeychain.Failure(status: errSecNotAvailable)
+        }, save: { fatalError() }))
+    }
+
     private static func checkPolicy() throws {
         let failure = AppleKeychain.Failure(status: errSecNotAvailable)
         // A v2.x key has no newer records. Either marker, a quarantine
@@ -81,6 +186,30 @@ struct AppleKeyLifecycleTests {
         }
         precondition(AppleKeyPolicy.mayHoldPkcs1Ciphertext(
             hasPadding: { false }, hasCredentials: { false }, ambiguous: { false }))
+        // Pre-11.1.0 and v2.x-migrated keys may have nil or true for requiresAuthentication,
+        // provided the wrapped key still requires a device passcode.
+        precondition(AppleKeyPolicy.mayHoldPkcs1Ciphertext(
+            hasPadding: { false }, hasCredentials: { false }, ambiguous: { false },
+            requiresAuthentication: { true }, wrappedRequiresPasscode: { true }))
+        precondition(AppleKeyPolicy.mayHoldPkcs1Ciphertext(
+            hasPadding: { false }, hasCredentials: { false }, ambiguous: { false },
+            requiresAuthentication: { nil }, wrappedRequiresPasscode: { true }))
+        // Non-interactive keys, AfterFirstUnlock wrapped keys, or unreadable checks fail closed.
+        precondition(!AppleKeyPolicy.mayHoldPkcs1Ciphertext(
+            hasPadding: { false }, hasCredentials: { false }, ambiguous: { false },
+            requiresAuthentication: { false }, wrappedRequiresPasscode: { true }))
+        precondition(!AppleKeyPolicy.mayHoldPkcs1Ciphertext(
+            hasPadding: { false }, hasCredentials: { false }, ambiguous: { false },
+            requiresAuthentication: { true }, wrappedRequiresPasscode: { false }))
+        precondition(!AppleKeyPolicy.mayHoldPkcs1Ciphertext(
+            hasPadding: { false }, hasCredentials: { false }, ambiguous: { false },
+            requiresAuthentication: { nil }, wrappedRequiresPasscode: { false }))
+        precondition(!AppleKeyPolicy.mayHoldPkcs1Ciphertext(
+            hasPadding: { false }, hasCredentials: { false }, ambiguous: { false },
+            requiresAuthentication: { throw failure }, wrappedRequiresPasscode: { true }))
+        precondition(!AppleKeyPolicy.mayHoldPkcs1Ciphertext(
+            hasPadding: { false }, hasCredentials: { false }, ambiguous: { false },
+            requiresAuthentication: { true }, wrappedRequiresPasscode: { throw failure }))
 
         // A missing or malformed flag must never be taken as evidence
         // that the key performed an interactive authentication.
@@ -102,6 +231,9 @@ struct AppleKeyLifecycleTests {
 
     static func main() throws {
         try checkReadsAndMigration()
+        checkRsaRetirement()
+        try checkUnscopedDefaults()
+        try checkPaddingTransitions()
         try checkPolicy()
         let key = Data(repeating: 3, count: 1216)
         let signer = Data([4, 5, 6])

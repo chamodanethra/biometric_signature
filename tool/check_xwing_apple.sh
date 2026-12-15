@@ -16,6 +16,10 @@ xcrun --sdk macosx swiftc "$swift/AppleKeyLifecycle.swift" \
     tool/apple_key_lifecycle_tests.swift -o "$build/lifecycle"
 "$build/lifecycle"
 
+xcrun --sdk macosx swiftc "$swift/AppleKeyLifecycle.swift" "$swift/XWingEngine.swift" \
+    "$swift/XWingSupport.swift" "$swift/MLDSASupport.swift" tool/apple_mldsa_tests.swift -o "$build/mldsa"
+"$build/mldsa"
+
 engine=(-DDEBUG "$swift/XWingEngine.swift" tool/check_xwing_apple.swift)
 echo 'Checking the CryptoKit-only build'
 xcrun --sdk macosx swiftc "${engine[@]}" -o "$build/platform"

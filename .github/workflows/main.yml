@@ -26,6 +26,11 @@ jobs:
 
       - run: flutter test
 
+      - name: Test Windows alias compatibility and storage failures
+        run: |
+          c++ -std=c++17 -Wall -Wextra -Werror -pedantic -pthread tool/windows_alias_index_tests.cpp -o "$RUNNER_TEMP/alias_tests"
+          "$RUNNER_TEMP/alias_tests"
+
   examples:
     name: examples (${{ matrix.package }})
     runs-on: ubuntu-latest

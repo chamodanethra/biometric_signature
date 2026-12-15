@@ -31,6 +31,8 @@
 import 'dart:convert';
 
 import 'package:biometric_signature/biometric_signature.dart';
+import 'package:biometric_signature/biometric_signature_platform_interface.dart'
+    show BiometricSignaturePlatform;
 import 'package:examples_shared/crypto.dart';
 import 'package:examples_shared/ui.dart' show currentDevicePlatform;
 import 'package:flutter/foundation.dart';
@@ -137,6 +139,43 @@ void main() {
   testWidgets('every type is in the table', (_) async {
     expect(_expected.keys, KeyType.values);
   });
+
+  testWidgets('a legacy long alias still signs, decrypts and retires',
+      (_) async {
+    // Simulate an older Dart client by provisioning directly through Pigeon.
+    final alias = _alias.padRight(129, 'x');
+    final platform = BiometricSignaturePlatform.instance;
+    final created = await platform.createKeys(
+      alias,
+      CreateKeysConfig(
+        keyTypes: [KeyType.rsa2048],
+        decryptionAlgorithms: [DecryptionAlgorithm.classical],
+        requireAuthentication: false,
+        failIfExists: true,
+      ),
+      KeyFormat.base64,
+      null,
+    );
+    expect(created.code, BiometricError.success, reason: created.error);
+    addTearDown(() => platform.deleteKeys(alias));
+    expect(await plugin.listKeyAliases(), contains(alias));
+    expect((await plugin.createKeys(keyAlias: alias)).code,
+        BiometricError.invalidInput);
+    expect((await plugin.getKeyInfo(keyAlias: alias)).publicKey,
+        created.publicKey);
+    final signed =
+        await plugin.createSignature(keyAlias: alias, payload: 'challenge');
+    expect(signed.code, BiometricError.success, reason: signed.error);
+    expect(signed.publicKey, created.publicKey);
+    final opened = await plugin.decrypt(
+      keyAlias: alias,
+      payload: schemeOf(created).encryptToBase64('existing ciphertext'),
+      payloadFormat: PayloadFormat.base64,
+    );
+    expect(opened.decryptedData, 'existing ciphertext', reason: opened.error);
+    expect(await plugin.deleteKeys(keyAlias: alias), isTrue);
+    expect(await plugin.listKeyAliases(), isNot(contains(alias)));
+  }, skip: isWindows);
 
   for (final type in KeyType.values) {
     final description = _expected[type]!;

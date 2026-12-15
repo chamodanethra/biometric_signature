@@ -23,6 +23,7 @@ class DeviceScreen extends StatelessWidget {
       listenable: c,
       builder: (context, _) {
         final platform = state.platform;
+        final checking = c.isBusy(DeviceController.availabilityOp);
         return ScreenList(
           children: [
             ScreenIntro(
@@ -48,7 +49,7 @@ class DeviceScreen extends StatelessWidget {
                 label: 'Check',
                 icon: Icons.refresh,
                 tonal: true,
-                busy: c.isBusy(DeviceController.availabilityOp),
+                busy: checking,
                 onPressed: c.checkAvailability,
               ),
               child: Column(
@@ -60,25 +61,30 @@ class DeviceScreen extends StatelessWidget {
                     platforms: androidOnly,
                     values: BiometricStrength.values,
                     selected: c.biometricStrength,
-                    description: 'strong (Class 3) is what keys need. weak '
-                        '(Class 2) is only for simplePrompt: a Class 2 '
-                        'biometric, such as some face unlock implementations, '
-                        'can never unlock a key.',
-                    onChanged: (v) => c.update(() => c.biometricStrength = v),
+                    description: 'strong requires Class 3 for key operations. '
+                        'weak accepts Class 2 or 3 for simplePrompt, so a '
+                        'strong fingerprint qualifies for both.',
+                    onChanged: checking ? null : c.selectStrength,
                   ),
                   const SizedBox(height: 8),
                   if (c.availability == null)
-                    const Text('Not checked yet.')
+                    Text(checking ? 'Checking…' : 'Not checked yet.')
                   else ...[
                     for (final f in resultFieldsOf(c.availability))
                       ResultFieldRow(field: f),
                     const SizedBox(height: 8),
-                    const NoteList([
-                      'canAuthenticate: whether a biometric prompt can '
-                          'succeed right now (enrolled, not locked out).',
-                      'availableBiometrics lists sensor types; '
-                          '"multiple" means more than one kind.',
-                      'reason explains a false canAuthenticate.',
+                    NoteList([
+                      if (platform == DevicePlatform.android) ...[
+                        'availableBiometrics estimates which types the prompt '
+                            'can use at the selected strength.',
+                        'biometricHardware lists sensors Android reports, '
+                            'even if unenrolled or limited to the lock screen '
+                            'like Pixel 7 Face Unlock (Class 1).',
+                      ] else
+                        'availableBiometrics lists sensor types. '
+                            '“multiple” means more than one kind.',
+                      'canAuthenticate tells you whether a prompt can '
+                          'succeed now. If false, check reason.',
                     ]),
                   ],
                 ],
