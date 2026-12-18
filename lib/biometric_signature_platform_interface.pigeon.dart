@@ -168,6 +168,10 @@ enum BiometricError {
   /// The prompt could not be shown because UI is not currently allowed
   /// (e.g. the app is backgrounded). Works again once the app is foreground.
   notInteractive,
+
+  /// The user tapped the fallback button. On Android this requires an active
+  /// fallbackButtonText. The default and custom cancel buttons return [userCanceled].
+  userFallback,
 }
 
 /// Where a key's private material is stored and used.
@@ -913,6 +917,7 @@ class CreateKeysConfig {
     this.requireAuthentication,
     this.attestationChallenge,
     this.attestationMode,
+    this.fallbackButtonText,
   });
 
   /// The key types `createKeys` may create, in order of preference.
@@ -1072,6 +1077,13 @@ class CreateKeysConfig {
   /// [AttestationMode.enforceOnChallenge]. Has no effect without a challenge.
   AttestationMode? attestationMode;
 
+  /// [Android/iOS/macOS] Optional label for the fallback button.
+  /// Overrides [cancelButtonText] on Android. Apple platforms keep Cancel
+  /// separate and decide when to show the fallback button. Tapping the
+  /// button returns [BiometricError.userFallback].
+  /// Ignored when [useDeviceCredentials] is true or the label is blank.
+  String? fallbackButtonText;
+
   List<Object?> _toList() {
     return <Object?>[
       keyTypes,
@@ -1086,6 +1098,7 @@ class CreateKeysConfig {
       requireAuthentication,
       attestationChallenge,
       attestationMode,
+      fallbackButtonText,
     ];
   }
 
@@ -1109,6 +1122,7 @@ class CreateKeysConfig {
       requireAuthentication: result[9] as bool?,
       attestationChallenge: result[10] as Uint8List?,
       attestationMode: result[11] as AttestationMode?,
+      fallbackButtonText: result[12] as String?,
     );
   }
 
@@ -1138,6 +1152,7 @@ class CreateSignatureConfig {
     this.promptDescription,
     this.cancelButtonText,
     this.allowDeviceCredentials,
+    this.fallbackButtonText,
   });
 
   /// [Android] Subtitle text for the biometric prompt.
@@ -1153,12 +1168,21 @@ class CreateSignatureConfig {
   /// [Android] Whether to allow device credentials (PIN/pattern) as fallback.
   bool? allowDeviceCredentials;
 
+  /// [Android/iOS/macOS] Optional label for the fallback button.
+  /// Overrides [cancelButtonText] on Android. Apple platforms keep Cancel
+  /// separate and decide when to show the fallback button. Tapping the
+  /// button returns [BiometricError.userFallback].
+  /// Ignored when [allowDeviceCredentials] is true or the label is blank.
+  /// Also ignored for Apple keys created with device credentials enabled.
+  String? fallbackButtonText;
+
   List<Object?> _toList() {
     return <Object?>[
       promptSubtitle,
       promptDescription,
       cancelButtonText,
       allowDeviceCredentials,
+      fallbackButtonText,
     ];
   }
 
@@ -1173,6 +1197,7 @@ class CreateSignatureConfig {
       promptDescription: result[1] as String?,
       cancelButtonText: result[2] as String?,
       allowDeviceCredentials: result[3] as bool?,
+      fallbackButtonText: result[4] as String?,
     );
   }
 
@@ -1204,6 +1229,7 @@ class DecryptConfig {
     this.cancelButtonText,
     this.allowDeviceCredentials,
     this.info,
+    this.fallbackButtonText,
   });
 
   /// [Android] Subtitle text for the biometric prompt.
@@ -1231,6 +1257,14 @@ class DecryptConfig {
   /// before any prompt.
   Uint8List? info;
 
+  /// [Android/iOS/macOS] Optional label for the fallback button.
+  /// Overrides [cancelButtonText] on Android. Apple platforms keep Cancel
+  /// separate and decide when to show the fallback button. Tapping the
+  /// button returns [BiometricError.userFallback].
+  /// Ignored when [allowDeviceCredentials] is true or the label is blank.
+  /// Also ignored for Apple keys created with device credentials enabled.
+  String? fallbackButtonText;
+
   List<Object?> _toList() {
     return <Object?>[
       promptSubtitle,
@@ -1238,6 +1272,7 @@ class DecryptConfig {
       cancelButtonText,
       allowDeviceCredentials,
       info,
+      fallbackButtonText,
     ];
   }
 
@@ -1253,6 +1288,7 @@ class DecryptConfig {
       cancelButtonText: result[2] as String?,
       allowDeviceCredentials: result[3] as bool?,
       info: result[4] as Uint8List?,
+      fallbackButtonText: result[5] as String?,
     );
   }
 
@@ -1283,6 +1319,7 @@ class SimplePromptConfig {
     this.cancelButtonText,
     this.allowDeviceCredentials,
     this.biometricStrength,
+    this.fallbackButtonText,
   });
 
   /// [Android] Subtitle text displayed below the title in the biometric prompt.
@@ -1320,6 +1357,13 @@ class SimplePromptConfig {
   /// Default: strong
   BiometricStrength? biometricStrength;
 
+  /// [Android/iOS/macOS] Optional label for the fallback button.
+  /// Overrides [cancelButtonText] on Android. Apple platforms keep Cancel
+  /// separate and decide when to show the fallback button. Tapping the
+  /// button returns [BiometricError.userFallback].
+  /// Ignored when [allowDeviceCredentials] is true or the label is blank.
+  String? fallbackButtonText;
+
   List<Object?> _toList() {
     return <Object?>[
       subtitle,
@@ -1327,6 +1371,7 @@ class SimplePromptConfig {
       cancelButtonText,
       allowDeviceCredentials,
       biometricStrength,
+      fallbackButtonText,
     ];
   }
 
@@ -1342,6 +1387,7 @@ class SimplePromptConfig {
       cancelButtonText: result[2] as String?,
       allowDeviceCredentials: result[3] as bool?,
       biometricStrength: result[4] as BiometricStrength?,
+      fallbackButtonText: result[5] as String?,
     );
   }
 

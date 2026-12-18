@@ -107,6 +107,15 @@ ErrorGuidance guidanceFor(BiometricError? code) {
         isTransient: true,
         emittedOn: _all,
       );
+    case BiometricError.userFallback:
+      return ErrorGuidance(
+        code: c,
+        title: 'Fallback selected',
+        message: 'You tapped the fallback button.',
+        action: RecoveryAction.retry,
+        isTransient: true,
+        emittedOn: _mobileAndMac,
+      );
     case BiometricError.notAvailable:
       return ErrorGuidance(
         code: c,

@@ -380,6 +380,7 @@ class _CodeTile extends StatelessWidget {
         BiometricError.success => 'Any call that completes.',
         BiometricError.userCanceled =>
           'Dismiss any prompt — one-tap trigger above.',
+        BiometricError.userFallback => 'Tap the fallback button when offered.',
         BiometricError.notAvailable => 'Use a device without a usable '
             'sensor, or disable it. Also: decrypt() on Windows, and an '
             'attestation request the keystore cannot serve yet (Android 13+, '

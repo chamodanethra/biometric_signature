@@ -75,6 +75,7 @@ object ErrorMapper {
     fun safeErrorMessage(e: Throwable): String {
         return when (val code = mapToBiometricError(e)) {
             BiometricError.USER_CANCELED -> "Authentication was canceled"
+            BiometricError.USER_FALLBACK -> "Fallback button pressed"
             BiometricError.SYSTEM_CANCELED -> "Authentication was canceled by the system"
             BiometricError.NOT_AVAILABLE -> "Biometric authentication is not available"
             BiometricError.NOT_ENROLLED -> "No biometrics enrolled on this device"
@@ -137,7 +138,11 @@ object ErrorMapper {
             causeCode == 10 -> BiometricError.USER_CANCELED
             causeCode == 11 -> BiometricError.NOT_ENROLLED
             causeCode == 12 -> BiometricError.NOT_AVAILABLE
-            causeCode == 13 -> BiometricError.USER_CANCELED
+            causeCode == 13 -> if (e is PromptException && e.button.isFallback) {
+                BiometricError.USER_FALLBACK
+            } else {
+                BiometricError.USER_CANCELED
+            }
             causeCode == 14 -> BiometricError.PASSCODE_NOT_SET
             causeCode == 15 -> BiometricError.SECURITY_UPDATE_REQUIRED
 
