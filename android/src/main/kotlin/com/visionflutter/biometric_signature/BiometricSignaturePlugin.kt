@@ -257,7 +257,7 @@ class BiometricSignaturePlugin : FlutterPlugin, BiometricSignatureApi, ActivityA
                 val prompt = promptMessage ?: "Authenticate to create keys"
                 val promptSubtitle = config?.promptSubtitle
                 val promptDescription = config?.promptDescription
-                val cancelButtonText = config?.cancelButtonText ?: "Cancel"
+                val button = NegativeButton(config?.cancelButtonText, config?.fallbackButtonText, useDeviceCredentials)
 
                 // An RSA key decrypts by itself. An EC key can't, so decryption
                 // there means hybrid mode: a second, software ECIES key.
@@ -274,7 +274,7 @@ class BiometricSignaturePlugin : FlutterPlugin, BiometricSignatureApi, ActivityA
                         prompt,
                         promptSubtitle,
                         promptDescription,
-                        cancelButtonText,
+                        button,
                         requireAuthentication,
                         attestationChallenge,
                         attestationMode
@@ -294,7 +294,7 @@ class BiometricSignaturePlugin : FlutterPlugin, BiometricSignatureApi, ActivityA
                         prompt,
                         promptSubtitle,
                         promptDescription,
-                        cancelButtonText,
+                        button,
                         requireAuthentication,
                         attestationChallenge,
                         attestationMode
@@ -344,7 +344,7 @@ class BiometricSignaturePlugin : FlutterPlugin, BiometricSignatureApi, ActivityA
         promptMessage: String,
         promptSubtitle: String?,
         promptDescription: String?,
-        cancelButtonText: String,
+        button: NegativeButton,
         requireAuthentication: Boolean,
         attestationChallenge: ByteArray?,
         attestationMode: AttestationMode
@@ -353,7 +353,7 @@ class BiometricSignaturePlugin : FlutterPlugin, BiometricSignatureApi, ActivityA
         if (enforceBiometric) {
             biometricPromptHelper.checkBiometricAvailability(activity, useDeviceCredentials)
             val outcome = biometricPromptHelper.authenticate(
-                activity, promptMessage, promptSubtitle, promptDescription, cancelButtonText,
+                activity, promptMessage, promptSubtitle, promptDescription, button,
                 useDeviceCredentials, null
             )
             authType = outcome.authenticationType
@@ -415,7 +415,7 @@ class BiometricSignaturePlugin : FlutterPlugin, BiometricSignatureApi, ActivityA
         promptMessage: String,
         promptSubtitle: String?,
         promptDescription: String?,
-        cancelButtonText: String,
+        button: NegativeButton,
         requireAuthentication: Boolean,
         attestationChallenge: ByteArray?,
         attestationMode: AttestationMode
@@ -423,7 +423,7 @@ class BiometricSignaturePlugin : FlutterPlugin, BiometricSignatureApi, ActivityA
         if (enforceBiometric) {
             biometricPromptHelper.checkBiometricAvailability(activity, useDeviceCredentials)
             biometricPromptHelper.authenticate(
-                activity, promptMessage, promptSubtitle, promptDescription, cancelButtonText,
+                activity, promptMessage, promptSubtitle, promptDescription, button,
                 useDeviceCredentials, null
             )
         }
@@ -461,7 +461,7 @@ class BiometricSignaturePlugin : FlutterPlugin, BiometricSignatureApi, ActivityA
             if (requireAuthentication) {
                 biometricPromptHelper.checkBiometricAvailability(activity, useDeviceCredentials)
                 val wrapSuccess = biometricPromptHelper.authenticate(
-                    activity, promptMessage, promptSubtitle, promptDescription, cancelButtonText,
+                    activity, promptMessage, promptSubtitle, promptDescription, button,
                     useDeviceCredentials, BiometricPrompt.CryptoObject(cipherForWrap)
                 )
                 authenticatedCipher = wrapSuccess.cryptoObject?.cipher
@@ -674,7 +674,7 @@ class BiometricSignaturePlugin : FlutterPlugin, BiometricSignatureApi, ActivityA
 
                         val successOutcome = biometricPromptHelper.authenticate(
                             act, promptMessage ?: "Authenticate", config?.promptSubtitle, config?.promptDescription,
-                            config?.cancelButtonText ?: "Cancel", allowDeviceCredentials, cryptoObject
+                            NegativeButton(config?.cancelButtonText, config?.fallbackButtonText, allowDeviceCredentials), allowDeviceCredentials, cryptoObject
                         )
 
                         val authenticatedCrypto = successOutcome.cryptoObject
@@ -865,7 +865,7 @@ class BiometricSignaturePlugin : FlutterPlugin, BiometricSignatureApi, ActivityA
                 val prompt = promptMessage ?: "Authenticate"
                 val subtitle = config?.promptSubtitle
                 val description = config?.promptDescription
-                val cancel = config?.cancelButtonText ?: "Cancel"
+                val button = NegativeButton(config?.cancelButtonText, config?.fallbackButtonText, allowDeviceCredentials)
 
                 val success = when (mode) {
                     KeyMode.RSA -> decryptRsa(
@@ -875,7 +875,7 @@ class BiometricSignaturePlugin : FlutterPlugin, BiometricSignatureApi, ActivityA
                         prompt,
                         subtitle,
                         description,
-                        cancel,
+                        button,
                         allowDeviceCredentials
                     )
 
@@ -886,7 +886,7 @@ class BiometricSignaturePlugin : FlutterPlugin, BiometricSignatureApi, ActivityA
                         prompt,
                         subtitle,
                         description,
-                        cancel,
+                        button,
                         allowDeviceCredentials
                     )
 
@@ -919,7 +919,7 @@ class BiometricSignaturePlugin : FlutterPlugin, BiometricSignatureApi, ActivityA
         prompt: String,
         subtitle: String?,
         description: String?,
-        cancel: String,
+        button: NegativeButton,
         allowDeviceCredentials: Boolean
     ): DecryptSuccess {
         val cipher = withContext(Dispatchers.IO) {
@@ -933,7 +933,7 @@ class BiometricSignaturePlugin : FlutterPlugin, BiometricSignatureApi, ActivityA
         biometricPromptHelper.checkBiometricAvailability(activity, allowDeviceCredentials)
 
         val successOutcome = biometricPromptHelper.authenticate(
-            activity, prompt, subtitle, description, cancel, allowDeviceCredentials,
+            activity, prompt, subtitle, description, button, allowDeviceCredentials,
             BiometricPrompt.CryptoObject(cipher)
         )
 
@@ -953,7 +953,7 @@ class BiometricSignaturePlugin : FlutterPlugin, BiometricSignatureApi, ActivityA
         prompt: String,
         subtitle: String?,
         description: String?,
-        cancel: String,
+        button: NegativeButton,
         allowDeviceCredentials: Boolean
     ): DecryptSuccess {
         val cipher = withContext(Dispatchers.IO) { cryptoOperations.getCipherForDecryption(keyAlias) }
@@ -964,7 +964,7 @@ class BiometricSignaturePlugin : FlutterPlugin, BiometricSignatureApi, ActivityA
         biometricPromptHelper.checkBiometricAvailability(activity, allowDeviceCredentials)
 
         val successOutcome = biometricPromptHelper.authenticate(
-            activity, prompt, subtitle, description, cancel, allowDeviceCredentials,
+            activity, prompt, subtitle, description, button, allowDeviceCredentials,
             BiometricPrompt.CryptoObject(cipher)
         )
 
@@ -1190,11 +1190,11 @@ class BiometricSignaturePlugin : FlutterPlugin, BiometricSignatureApi, ActivityA
                     return@launchKeyOperation
                 }
 
-                val cancelText = config?.cancelButtonText ?: "Cancel"
+                val button = NegativeButton(config?.cancelButtonText, config?.fallbackButtonText, allowDeviceCredentials)
 
                 val successOutcome = biometricPromptHelper.authenticate(
                     act, promptMessage, config?.subtitle, config?.description,
-                    cancelText, allowDeviceCredentials, cryptoObject = null,
+                    button, allowDeviceCredentials, cryptoObject = null,
                     authenticators = authenticators
                 )
 
@@ -1403,7 +1403,7 @@ class BiometricSignaturePlugin : FlutterPlugin, BiometricSignatureApi, ActivityA
 
             val outcome = biometricPromptHelper.authenticate(
                 act, promptMessage ?: "Authenticate", config?.promptSubtitle, config?.promptDescription,
-                config?.cancelButtonText ?: "Cancel", allowDeviceCredentials,
+                NegativeButton(config?.cancelButtonText, config?.fallbackButtonText, allowDeviceCredentials), allowDeviceCredentials,
                 BiometricPrompt.CryptoObject(unsealCipher)
             )
             plaintext = withContext(Dispatchers.IO) {

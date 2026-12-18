@@ -1107,6 +1107,44 @@ void main() {
     const codec = BiometricSignatureApi.pigeonChannelCodec;
     const channelPrefix =
         'dev.flutter.pigeon.biometric_signature.BiometricSignatureApi';
+
+    test('fallback labels round-trip for every prompt configuration', () {
+      T roundTrip<T>(T config) =>
+          codec.decodeMessage(codec.encodeMessage(config)) as T;
+      expect(
+          roundTrip(CreateKeysConfig(fallbackButtonText: 'Other'))
+              .fallbackButtonText,
+          'Other');
+      expect(
+          roundTrip(CreateSignatureConfig(fallbackButtonText: 'Other'))
+              .fallbackButtonText,
+          'Other');
+      expect(
+          roundTrip(DecryptConfig(fallbackButtonText: 'Other'))
+              .fallbackButtonText,
+          'Other');
+      final prompt = roundTrip(SimplePromptConfig(
+        cancelButtonText: 'Close',
+        fallbackButtonText: 'Other',
+      ));
+      expect(prompt.cancelButtonText, 'Close');
+      expect(prompt.fallbackButtonText, 'Other');
+      expect(roundTrip(SimplePromptConfig()).fallbackButtonText, isNull);
+    });
+
+    test('prompt outcomes keep distinct wire indexes', () {
+      expect(BiometricError.userCanceled.index, 1);
+      expect(BiometricError.notInteractive.index, 17);
+      expect(BiometricError.userFallback.index, 18);
+      for (final code in [
+        BiometricError.userCanceled,
+        BiometricError.userFallback,
+      ]) {
+        final data = codec.encodeMessage(SimplePromptResult(code: code));
+        expect((codec.decodeMessage(data) as SimplePromptResult).code, code);
+      }
+    });
+
     final challenge = Uint8List.fromList(
       List<int>.generate(128, (i) => 255 - i),
     );

@@ -969,7 +969,8 @@ CreateKeysConfig::CreateKeysConfig(
   const bool* fail_if_exists,
   const bool* require_authentication,
   const std::vector<uint8_t>* attestation_challenge,
-  const AttestationMode* attestation_mode)
+  const AttestationMode* attestation_mode,
+  const std::string* fallback_button_text)
  : key_types_(key_types ? std::optional<EncodableList>(*key_types) : std::nullopt),
     enforce_biometric_(enforce_biometric ? std::optional<bool>(*enforce_biometric) : std::nullopt),
     set_invalidated_by_biometric_enrollment_(set_invalidated_by_biometric_enrollment ? std::optional<bool>(*set_invalidated_by_biometric_enrollment) : std::nullopt),
@@ -981,7 +982,8 @@ CreateKeysConfig::CreateKeysConfig(
     fail_if_exists_(fail_if_exists ? std::optional<bool>(*fail_if_exists) : std::nullopt),
     require_authentication_(require_authentication ? std::optional<bool>(*require_authentication) : std::nullopt),
     attestation_challenge_(attestation_challenge ? std::optional<std::vector<uint8_t>>(*attestation_challenge) : std::nullopt),
-    attestation_mode_(attestation_mode ? std::optional<AttestationMode>(*attestation_mode) : std::nullopt) {}
+    attestation_mode_(attestation_mode ? std::optional<AttestationMode>(*attestation_mode) : std::nullopt),
+    fallback_button_text_(fallback_button_text ? std::optional<std::string>(*fallback_button_text) : std::nullopt) {}
 
 const EncodableList* CreateKeysConfig::key_types() const {
   return key_types_ ? &(*key_types_) : nullptr;
@@ -1139,9 +1141,22 @@ void CreateKeysConfig::set_attestation_mode(const AttestationMode& value_arg) {
 }
 
 
+const std::string* CreateKeysConfig::fallback_button_text() const {
+  return fallback_button_text_ ? &(*fallback_button_text_) : nullptr;
+}
+
+void CreateKeysConfig::set_fallback_button_text(const std::string_view* value_arg) {
+  fallback_button_text_ = value_arg ? std::optional<std::string>(*value_arg) : std::nullopt;
+}
+
+void CreateKeysConfig::set_fallback_button_text(std::string_view value_arg) {
+  fallback_button_text_ = value_arg;
+}
+
+
 EncodableList CreateKeysConfig::ToEncodableList() const {
   EncodableList list;
-  list.reserve(12);
+  list.reserve(13);
   list.push_back(key_types_ ? EncodableValue(*key_types_) : EncodableValue());
   list.push_back(enforce_biometric_ ? EncodableValue(*enforce_biometric_) : EncodableValue());
   list.push_back(set_invalidated_by_biometric_enrollment_ ? EncodableValue(*set_invalidated_by_biometric_enrollment_) : EncodableValue());
@@ -1154,6 +1169,7 @@ EncodableList CreateKeysConfig::ToEncodableList() const {
   list.push_back(require_authentication_ ? EncodableValue(*require_authentication_) : EncodableValue());
   list.push_back(attestation_challenge_ ? EncodableValue(*attestation_challenge_) : EncodableValue());
   list.push_back(attestation_mode_ ? CustomEncodableValue(*attestation_mode_) : EncodableValue());
+  list.push_back(fallback_button_text_ ? EncodableValue(*fallback_button_text_) : EncodableValue());
   return list;
 }
 
@@ -1207,6 +1223,10 @@ CreateKeysConfig CreateKeysConfig::FromEncodableList(const EncodableList& list) 
   if (!encodable_attestation_mode.IsNull()) {
     decoded.set_attestation_mode(std::any_cast<const AttestationMode&>(std::get<CustomEncodableValue>(encodable_attestation_mode)));
   }
+  auto& encodable_fallback_button_text = list[12];
+  if (!encodable_fallback_button_text.IsNull()) {
+    decoded.set_fallback_button_text(std::get<std::string>(encodable_fallback_button_text));
+  }
   return decoded;
 }
 
@@ -1218,11 +1238,13 @@ CreateSignatureConfig::CreateSignatureConfig(
   const std::string* prompt_subtitle,
   const std::string* prompt_description,
   const std::string* cancel_button_text,
-  const bool* allow_device_credentials)
+  const bool* allow_device_credentials,
+  const std::string* fallback_button_text)
  : prompt_subtitle_(prompt_subtitle ? std::optional<std::string>(*prompt_subtitle) : std::nullopt),
     prompt_description_(prompt_description ? std::optional<std::string>(*prompt_description) : std::nullopt),
     cancel_button_text_(cancel_button_text ? std::optional<std::string>(*cancel_button_text) : std::nullopt),
-    allow_device_credentials_(allow_device_credentials ? std::optional<bool>(*allow_device_credentials) : std::nullopt) {}
+    allow_device_credentials_(allow_device_credentials ? std::optional<bool>(*allow_device_credentials) : std::nullopt),
+    fallback_button_text_(fallback_button_text ? std::optional<std::string>(*fallback_button_text) : std::nullopt) {}
 
 const std::string* CreateSignatureConfig::prompt_subtitle() const {
   return prompt_subtitle_ ? &(*prompt_subtitle_) : nullptr;
@@ -1276,13 +1298,27 @@ void CreateSignatureConfig::set_allow_device_credentials(bool value_arg) {
 }
 
 
+const std::string* CreateSignatureConfig::fallback_button_text() const {
+  return fallback_button_text_ ? &(*fallback_button_text_) : nullptr;
+}
+
+void CreateSignatureConfig::set_fallback_button_text(const std::string_view* value_arg) {
+  fallback_button_text_ = value_arg ? std::optional<std::string>(*value_arg) : std::nullopt;
+}
+
+void CreateSignatureConfig::set_fallback_button_text(std::string_view value_arg) {
+  fallback_button_text_ = value_arg;
+}
+
+
 EncodableList CreateSignatureConfig::ToEncodableList() const {
   EncodableList list;
-  list.reserve(4);
+  list.reserve(5);
   list.push_back(prompt_subtitle_ ? EncodableValue(*prompt_subtitle_) : EncodableValue());
   list.push_back(prompt_description_ ? EncodableValue(*prompt_description_) : EncodableValue());
   list.push_back(cancel_button_text_ ? EncodableValue(*cancel_button_text_) : EncodableValue());
   list.push_back(allow_device_credentials_ ? EncodableValue(*allow_device_credentials_) : EncodableValue());
+  list.push_back(fallback_button_text_ ? EncodableValue(*fallback_button_text_) : EncodableValue());
   return list;
 }
 
@@ -1304,6 +1340,10 @@ CreateSignatureConfig CreateSignatureConfig::FromEncodableList(const EncodableLi
   if (!encodable_allow_device_credentials.IsNull()) {
     decoded.set_allow_device_credentials(std::get<bool>(encodable_allow_device_credentials));
   }
+  auto& encodable_fallback_button_text = list[4];
+  if (!encodable_fallback_button_text.IsNull()) {
+    decoded.set_fallback_button_text(std::get<std::string>(encodable_fallback_button_text));
+  }
   return decoded;
 }
 
@@ -1316,12 +1356,14 @@ DecryptConfig::DecryptConfig(
   const std::string* prompt_description,
   const std::string* cancel_button_text,
   const bool* allow_device_credentials,
-  const std::vector<uint8_t>* info)
+  const std::vector<uint8_t>* info,
+  const std::string* fallback_button_text)
  : prompt_subtitle_(prompt_subtitle ? std::optional<std::string>(*prompt_subtitle) : std::nullopt),
     prompt_description_(prompt_description ? std::optional<std::string>(*prompt_description) : std::nullopt),
     cancel_button_text_(cancel_button_text ? std::optional<std::string>(*cancel_button_text) : std::nullopt),
     allow_device_credentials_(allow_device_credentials ? std::optional<bool>(*allow_device_credentials) : std::nullopt),
-    info_(info ? std::optional<std::vector<uint8_t>>(*info) : std::nullopt) {}
+    info_(info ? std::optional<std::vector<uint8_t>>(*info) : std::nullopt),
+    fallback_button_text_(fallback_button_text ? std::optional<std::string>(*fallback_button_text) : std::nullopt) {}
 
 const std::string* DecryptConfig::prompt_subtitle() const {
   return prompt_subtitle_ ? &(*prompt_subtitle_) : nullptr;
@@ -1388,14 +1430,28 @@ void DecryptConfig::set_info(const std::vector<uint8_t>& value_arg) {
 }
 
 
+const std::string* DecryptConfig::fallback_button_text() const {
+  return fallback_button_text_ ? &(*fallback_button_text_) : nullptr;
+}
+
+void DecryptConfig::set_fallback_button_text(const std::string_view* value_arg) {
+  fallback_button_text_ = value_arg ? std::optional<std::string>(*value_arg) : std::nullopt;
+}
+
+void DecryptConfig::set_fallback_button_text(std::string_view value_arg) {
+  fallback_button_text_ = value_arg;
+}
+
+
 EncodableList DecryptConfig::ToEncodableList() const {
   EncodableList list;
-  list.reserve(5);
+  list.reserve(6);
   list.push_back(prompt_subtitle_ ? EncodableValue(*prompt_subtitle_) : EncodableValue());
   list.push_back(prompt_description_ ? EncodableValue(*prompt_description_) : EncodableValue());
   list.push_back(cancel_button_text_ ? EncodableValue(*cancel_button_text_) : EncodableValue());
   list.push_back(allow_device_credentials_ ? EncodableValue(*allow_device_credentials_) : EncodableValue());
   list.push_back(info_ ? EncodableValue(*info_) : EncodableValue());
+  list.push_back(fallback_button_text_ ? EncodableValue(*fallback_button_text_) : EncodableValue());
   return list;
 }
 
@@ -1421,6 +1477,10 @@ DecryptConfig DecryptConfig::FromEncodableList(const EncodableList& list) {
   if (!encodable_info.IsNull()) {
     decoded.set_info(std::get<std::vector<uint8_t>>(encodable_info));
   }
+  auto& encodable_fallback_button_text = list[5];
+  if (!encodable_fallback_button_text.IsNull()) {
+    decoded.set_fallback_button_text(std::get<std::string>(encodable_fallback_button_text));
+  }
   return decoded;
 }
 
@@ -1433,12 +1493,14 @@ SimplePromptConfig::SimplePromptConfig(
   const std::string* description,
   const std::string* cancel_button_text,
   const bool* allow_device_credentials,
-  const BiometricStrength* biometric_strength)
+  const BiometricStrength* biometric_strength,
+  const std::string* fallback_button_text)
  : subtitle_(subtitle ? std::optional<std::string>(*subtitle) : std::nullopt),
     description_(description ? std::optional<std::string>(*description) : std::nullopt),
     cancel_button_text_(cancel_button_text ? std::optional<std::string>(*cancel_button_text) : std::nullopt),
     allow_device_credentials_(allow_device_credentials ? std::optional<bool>(*allow_device_credentials) : std::nullopt),
-    biometric_strength_(biometric_strength ? std::optional<BiometricStrength>(*biometric_strength) : std::nullopt) {}
+    biometric_strength_(biometric_strength ? std::optional<BiometricStrength>(*biometric_strength) : std::nullopt),
+    fallback_button_text_(fallback_button_text ? std::optional<std::string>(*fallback_button_text) : std::nullopt) {}
 
 const std::string* SimplePromptConfig::subtitle() const {
   return subtitle_ ? &(*subtitle_) : nullptr;
@@ -1505,14 +1567,28 @@ void SimplePromptConfig::set_biometric_strength(const BiometricStrength& value_a
 }
 
 
+const std::string* SimplePromptConfig::fallback_button_text() const {
+  return fallback_button_text_ ? &(*fallback_button_text_) : nullptr;
+}
+
+void SimplePromptConfig::set_fallback_button_text(const std::string_view* value_arg) {
+  fallback_button_text_ = value_arg ? std::optional<std::string>(*value_arg) : std::nullopt;
+}
+
+void SimplePromptConfig::set_fallback_button_text(std::string_view value_arg) {
+  fallback_button_text_ = value_arg;
+}
+
+
 EncodableList SimplePromptConfig::ToEncodableList() const {
   EncodableList list;
-  list.reserve(5);
+  list.reserve(6);
   list.push_back(subtitle_ ? EncodableValue(*subtitle_) : EncodableValue());
   list.push_back(description_ ? EncodableValue(*description_) : EncodableValue());
   list.push_back(cancel_button_text_ ? EncodableValue(*cancel_button_text_) : EncodableValue());
   list.push_back(allow_device_credentials_ ? EncodableValue(*allow_device_credentials_) : EncodableValue());
   list.push_back(biometric_strength_ ? CustomEncodableValue(*biometric_strength_) : EncodableValue());
+  list.push_back(fallback_button_text_ ? EncodableValue(*fallback_button_text_) : EncodableValue());
   return list;
 }
 
@@ -1537,6 +1613,10 @@ SimplePromptConfig SimplePromptConfig::FromEncodableList(const EncodableList& li
   auto& encodable_biometric_strength = list[4];
   if (!encodable_biometric_strength.IsNull()) {
     decoded.set_biometric_strength(std::any_cast<const BiometricStrength&>(std::get<CustomEncodableValue>(encodable_biometric_strength)));
+  }
+  auto& encodable_fallback_button_text = list[5];
+  if (!encodable_fallback_button_text.IsNull()) {
+    decoded.set_fallback_button_text(std::get<std::string>(encodable_fallback_button_text));
   }
   return decoded;
 }
