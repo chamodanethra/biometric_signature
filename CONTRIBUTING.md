@@ -87,3 +87,7 @@ keys, seeds, PINs or sensitive payloads to an issue.
 ## License
 
 By contributing, you agree that your contributions will be licensed under its MIT License.
+
+## AI-assisted work and security
+
+Follow the [review policy](AI_GOVERNANCE.md) and [private reporting procedure](SECURITY.md).

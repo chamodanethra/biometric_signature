@@ -33,7 +33,7 @@ Even if an attacker bypasses or hooks biometric APIs, your backend will still re
 
 ## Example apps
 
-The repository has four example apps. Each scenario app runs a mock "server" in-process, so you
+The repository has five example apps. Each scenario app runs a mock "server" in-process, so you
 can see, and tamper with, everything a real backend has to check. See
 [EXAMPLES.md](https://github.com/chamodanethra/biometric_signature/blob/main/EXAMPLES.md) for a
 walkthrough of each.
@@ -44,6 +44,7 @@ walkthrough of each.
 | [Passwordless Login](https://github.com/chamodanethra/biometric_signature/tree/main/passwordless_login) | Per-account keys, Android key attestation verified by the server, replay-resistant challenge-response sign-in, re-binding after a biometric enrollment change, and a server algorithm policy with in-app upgrades to a stronger key type |
 | [Step-up Banking](https://github.com/chamodanethra/biometric_signature/tree/main/banking_app) | A silent device key that signs every API request, a biometric key that approves transfers, and risk tiers that require an attested biometric-only key for large amounts |
 | [Secure Vault](https://github.com/chamodanethra/biometric_signature/tree/main/secure_vault) | Secrets sealed to the device key and revealed only by biometric decryption (ECIES, RSA-OAEP or post-quantum HPKE with X-Wing), sharing between devices, moving a vault to a post-quantum key, and what an enrollment change does to sealed data |
+| [Agent Approval](https://github.com/chamodanethra/biometric_signature/tree/main/ai_agent_approval) | Simulate an agent requesting deployment, review the action, and sign a single-use approval |
 
 ## Security Architecture
 

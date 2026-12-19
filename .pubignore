@@ -21,3 +21,9 @@ CLAUDE.md
 
 # Build artifacts
 build/
+
+/ai_agent_approval/
+/AGENTS.md
+/AI_GOVERNANCE.md
+/SECURITY.md
+/docs/governance/

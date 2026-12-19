@@ -43,6 +43,7 @@ jobs:
           - passwordless_login
           - banking_app
           - secure_vault
+          - ai_agent_approval
     defaults:
       run:
         working-directory: ${{ matrix.package }}
@@ -76,6 +77,7 @@ jobs:
           - passwordless_login
           - banking_app
           - secure_vault
+          - ai_agent_approval
     defaults:
       run:
         working-directory: ${{ matrix.package }}

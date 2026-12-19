@@ -3,7 +3,7 @@
 A biometric prompt that returns `true` only protects your app's UI: anything that can hook or
 patch the app can fake that `true`. `biometric_signature` instead gives you a key pair in secure
 hardware whose private key only works after the user authenticates, so your **server** can check
-a signature instead of trusting the app. The four example apps show what that makes possible,
+a signature instead of trusting the app. The five example apps show what that makes possible,
 and what the server has to check for it to hold.
 
 | App | Story | What it shows | Platforms |
@@ -12,13 +12,14 @@ and what the server has to check for it to hold.
 | [`passwordless_login/`](passwordless_login/) | Sign in without a password: each account gets its own device-bound key | Android key attestation verified by the server, per-account aliases, single-use challenge-response with `createSignatureFromBytes`, re-binding after `keyInvalidated`, a server algorithm policy and upgrading a key to a stronger type | Android (attested); iOS, macOS, Windows with attestation turned off |
 | [`banking_app/`](banking_app/) | Step-up transaction signing | A silent key (`requireAuthentication: false`) signs every API request; a biometric key approves transfers by signing the exact bytes the bank issued; risk tiers, where the largest transfers need a key *attested* as biometric-only | Android (all tiers); iOS, macOS, Windows capped below the top tier |
 | [`secure_vault/`](secure_vault/) | Secrets only the enrolled user can reveal | `decrypt` with the right scheme per platform (Android hybrid ECIES, Android RSA-OAEP, Apple Secure Enclave ECIES, Apple RSA-OAEP), `decryptBytes` with a post-quantum X-Wing key (HPKE), envelopes for large items, sharing between devices, moving a vault to a post-quantum key, what an enrollment change does to sealed data | Android, iOS, macOS (Windows can't decrypt) |
+| [Agent Approval](ai_agent_approval/README.md) | Review a simulated deployment | Per-action policy, biometric signing, expiry, replay rejection and session audit | Android, iOS |
 
 ## Running them
 
 Each directory is a normal Flutter app that depends on the plugin by path:
 
 ```bash
-cd passwordless_login   # or example, banking_app, secure_vault
+cd passwordless_login   # or example, banking_app, secure_vault, ai_agent_approval
 flutter run
 ```
 
