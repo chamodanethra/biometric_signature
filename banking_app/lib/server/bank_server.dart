@@ -650,6 +650,10 @@ class BankServer with Observable {
     final amount = body['amountCents'];
     final fromId = body['fromAccount'];
     final payeeId = body['payeeId'];
+    final initiator = body['initiator'];
+    if (initiator != 'customer' && initiator != 'invoice-agent') {
+      return _reject('Unknown payment initiator.');
+    }
     if (amount is! int || amount <= 0) {
       return _reject('The amount must be a positive number of cents.');
     }
@@ -666,7 +670,8 @@ class BankServer with Observable {
       return _reject('Insufficient funds: ${account.name} has '
           '${formatCents(account.balanceCents)}.');
     }
-    final decision = _policy.evaluate(amount, device);
+    final decision = _policy.evaluate(amount, device,
+        agentProposal: initiator == 'invoice-agent');
     if (!decision.allowed) {
       await audit.record(device.deviceId, 'transfer.declined',
           detail: '${formatCents(amount)} to ${payee.name} (tier '
@@ -678,12 +683,18 @@ class BankServer with Observable {
       };
     }
     final now = clock.now();
-    final expires = now.add(Duration(seconds: _policy.approvalTtlSeconds));
+    // Match the exact second encoded in the signed expiry.
+    final expires = DateTime.fromMillisecondsSinceEpoch(
+        (now.millisecondsSinceEpoch ~/ 1000 + _policy.approvalTtlSeconds) *
+            1000,
+        isUtc: true);
     final txnId = 'TX-${toHex(secureRandomBytes(4)).toUpperCase()}';
     // What you see is what you sign: the bank builds the canonical bytes,
     // the app shows exactly these fields and signs exactly these bytes.
     final bytes = canonicalJsonBytes({
-      'v': 1,
+      'v': 2,
+      'initiator': initiator,
+      'payeeId': payee.id,
       'txnId': txnId,
       'amountCents': amount,
       'currency': 'USD',
@@ -708,7 +719,8 @@ class BankServer with Observable {
       expiresAt: expires,
     );
     await audit.record(device.deviceId, 'transfer.prepared',
-        detail: '$txnId: ${formatCents(amount)} to ${payee.name}, tier '
+        detail:
+            '$txnId ($initiator): ${formatCents(amount)} to ${payee.name}, tier '
             '${decision.tier.label}; ${bytes.length} payload bytes issued, '
             'valid ${_policy.approvalTtlSeconds} s.');
     notifyListeners();

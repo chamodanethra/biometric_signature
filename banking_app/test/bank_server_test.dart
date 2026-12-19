@@ -279,13 +279,37 @@ void main() {
       expect(h.checkingBalance, afterFirst);
     });
 
+    test('agent cannot use the silent tier and needs approval', () async {
+      final h = Harness();
+      await h.enroll();
+      Future<PreparedTransfer> propose(int amount) => h.client.prepareTransfer(
+          fromAccount: 'CHK-4821',
+          payeeId: 'p-alice',
+          amountCents: amount,
+          agentProposal: true);
+      await expectLater(propose(4500), throwsA(isA<BankError>()));
+      final prepared = await propose(125000);
+      expect(prepared.payload.initiator, 'invoice-agent');
+      expect((await h.approve(prepared) as ApprovalSubmitted).result.accepted,
+          isTrue);
+      expect(h.checkingBalance, 400000);
+    });
+
     test('the payload expires after the approval window', () async {
       final h = Harness();
       await h.enroll();
       final prepared = await h.prepare(125000);
+      final p = prepared.payload;
+      final signed = await h.client.api.createSignatureFromBytes(
+          payload: p.bytes, keyAlias: KeyAliases.approval);
       h.clock.advance(const Duration(seconds: 121));
-      final outcome = await h.approve(prepared);
-      final result = (outcome as ApprovalSubmitted).result;
+      expect(await h.approve(prepared), isA<ApprovalFailed>());
+      final result = await h.client.confirmTransfer(
+          txnId: p.txnId,
+          payload: p.bytes,
+          signature: signed.signature!,
+          signer: KeyAliases.approval,
+          authenticationType: signed.authenticationType);
       expect(result.requestOk, isTrue);
       expect(result.accepted, isFalse);
       expect(check(result.checks, 'txn.expiry').failed, isTrue);

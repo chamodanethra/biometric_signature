@@ -41,6 +41,7 @@ jobs:
           - example/packages/examples_shared
           - example
           - passwordless_login
+          - packages/biometric_signature_finance
           - banking_app
           - secure_vault
     defaults:
@@ -74,6 +75,7 @@ jobs:
           - example/packages/examples_shared
           - example
           - passwordless_login
+          - packages/biometric_signature_finance
           - banking_app
           - secure_vault
     defaults:
