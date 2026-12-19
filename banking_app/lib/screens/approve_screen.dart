@@ -103,8 +103,10 @@ class _ApproveScreenState extends State<ApproveScreen> {
                 const SizedBox(height: 8),
                 KeyValueRow(
                     label: 'Pay to',
-                    value: '${p.payee} ${p.payeeAccount}',
+                    value: '${p.payee} ${p.payeeAccount} (${p.payeeId})',
                     copyable: false),
+                KeyValueRow(
+                    label: 'Proposed by', value: p.initiator, copyable: false),
                 KeyValueRow(
                     label: 'From',
                     value: account == null

@@ -23,6 +23,7 @@ class _TransferScreenState extends State<TransferScreen> {
   String? _fromAccount;
   String? _payeeId;
   bool _busy = false;
+  bool _agentProposal = false;
   BankError? _error;
 
   @override
@@ -50,6 +51,7 @@ class _TransferScreenState extends State<TransferScreen> {
         fromAccount: _fromAccount!,
         payeeId: _payeeId!,
         amountCents: cents,
+        agentProposal: _agentProposal,
       );
       if (!mounted) return;
       await Navigator.of(context).push(
@@ -154,6 +156,17 @@ class _TransferScreenState extends State<TransferScreen> {
             ),
           ),
           gap,
+          SwitchListTile(
+            title: const Text('Simulate an invoice agent proposal'),
+            subtitle: const Text('Requires tier B or C and your approval.'),
+            value: _agentProposal,
+            onChanged: _busy
+                ? null
+                : (value) => setState(() {
+                      _agentProposal = value;
+                      _error = null;
+                    }),
+          ),
           if (cents == null)
             SectionCard(
               title: 'Risk tier',
@@ -162,7 +175,8 @@ class _TransferScreenState extends State<TransferScreen> {
             )
           else
             _TierPreview(
-                decision: policy.evaluate(cents, snapshot.device),
+                decision: policy.evaluate(cents, snapshot.device,
+                    agentProposal: _agentProposal),
                 policy: policy,
                 fetchedAt: snapshot.fetchedAt),
           if (_error != null) ...[

@@ -643,10 +643,12 @@ class BankClient {
     required String fromAccount,
     required String payeeId,
     required int amountCents,
+    bool agentProposal = false,
   }) async {
     final response = await _signed(BankRoutes.prepare, {
       'fromAccount': fromAccount,
       'payeeId': payeeId,
+      'initiator': agentProposal ? 'invoice-agent' : 'customer',
       'amountCents': amountCents,
       'currency': 'USD',
     });
@@ -654,6 +656,12 @@ class BankClient {
     final TransactionPayload payload;
     try {
       payload = TransactionPayload.decodeBase64(response['payload'] as String);
+      payload.payment.checkIntent(
+          fromAccount: fromAccount,
+          payeeId: payeeId,
+          amountCents: amountCents,
+          currency: 'USD',
+          initiator: agentProposal ? 'invoice-agent' : 'customer');
     } on FormatException catch (e) {
       throw BankError(BankErrorKind.rejected,
           'The app refused the bank\'s payload: ${e.message}');

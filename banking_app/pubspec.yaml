@@ -17,6 +17,8 @@ dependencies:
     sdk: flutter
   biometric_signature:
     path: ../
+  biometric_signature_finance:
+    path: ../packages/biometric_signature_finance
   examples_shared:
     path: ../example/packages/examples_shared
   shared_preferences: ^2.3.0

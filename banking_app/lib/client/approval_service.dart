@@ -3,6 +3,7 @@ library;
 
 import 'package:biometric_signature/biometric_signature.dart';
 import 'package:examples_shared/ui.dart';
+import 'package:flutter/services.dart';
 
 import '../server/models.dart';
 import 'bank_client.dart';
@@ -102,21 +103,24 @@ class ApprovalService {
         promptMessage: p.promptMessage,
       );
     } else {
-      sig = await api.createSignatureFromBytes(
-        payload: p.bytes,
-        keyAlias: KeyAliases.approval,
-        // iOS and macOS show only promptMessage, so it carries the amount.
-        promptMessage: p.promptMessage,
-        config: CreateSignatureConfig(
-          promptSubtitle: p.promptSubtitle,
-          promptDescription: p.promptDescription,
-          cancelButtonText: "Don't approve",
-          allowDeviceCredentials: allowDeviceCredential,
-        ),
-      );
+      try {
+        sig = await p.payment.authorize(
+            api: api,
+            keyAlias: KeyAliases.approval,
+            clock: client.clock.now,
+            allowDeviceCredentials: allowDeviceCredential);
+      } on PlatformException {
+        return const ApprovalFailed(
+            'Could not access the approval key. Try again.',
+            code: BiometricError.notAvailable);
+      } on FormatException catch (error) {
+        return ApprovalFailed(error.message);
+      }
     }
     final signature = sig.signature;
-    if (sig.code != BiometricError.success || signature == null) {
+    if (sig.code != BiometricError.success ||
+        signature == null ||
+        signature.isEmpty) {
       return _classifyFailure(alias, sig);
     }
 

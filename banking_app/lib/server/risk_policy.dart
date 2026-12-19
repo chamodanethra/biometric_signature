@@ -83,7 +83,8 @@ class RiskPolicy {
   ///
   /// The client runs the same function on the policy and device record the
   /// server sent, to preview the tier; the server's decision is final.
-  TierDecision evaluate(int amountCents, DeviceRecord? device) {
+  TierDecision evaluate(int amountCents, DeviceRecord? device,
+      {bool agentProposal = false}) {
     final tier = tierFor(amountCents);
     final requirement = requirementFor(tier);
     TierDecision deny(String reason) => TierDecision(
@@ -98,6 +99,9 @@ class RiskPolicy {
     }
     if (!device.deviceKey.isActive) {
       return deny('The device-binding key was revoked.');
+    }
+    if (agentProposal && tier == RiskTier.a) {
+      return deny('Agent proposals require an interactive approval tier.');
     }
     if (tier == RiskTier.a) {
       return TierDecision(
