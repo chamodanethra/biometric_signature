@@ -14,6 +14,8 @@ final request = PaymentRequest.decode(bankBytes);
 request.checkIntent(
   fromAccount: selectedAccount,
   payeeId: selectedPayeeId,
+  payee: selectedPayeeName,
+  payeeAccount: selectedPayeeAccount,
   amountCents: selectedAmount,
   currency: 'LKR',
   initiator: 'customer',
@@ -24,9 +26,20 @@ request.checkIntent(
 final result = await request.authorize(
   api: BiometricSignature(),
   keyAlias: 'txn_approval',
+  allowDeviceCredentials: allowPinForTierB,
+  clock: estimatedBankTime,
 );
 ```
 
+Supply a clock that estimates bank time. The example records the difference
+between the prepare response's `serverTimeMs` and device time on receipt and
+applies it to later readings. Network delay can still make this estimate
+late. The server enforces expiry independently. Without a clock callback the
+package uses device time.
+
+Handle `ApprovalKeyPolicyUnknown` by offering re-verification and replacement
+of a legacy key whose authentication requirement cannot be established.
+Route `keyInvalidated` and `keyNotFound` results to recovery too.
 Handle FormatException by abandoning the request. Handle platform errors,
 cancellation and missing keys before submission. Only submit a successful,
 nonempty signature with the original request bytes and transaction ID.
@@ -38,13 +51,22 @@ Version 2 uses a flat UTF-8 JSON object up to 4096 bytes with sorted keys,
 integer amounts in hundredths of USD or LKR, UTC epoch seconds for iat and
 exp, a base64 nonce of at least 16 bytes, and a hex SHA-256 device key
 fingerprint. See [the test fixture](test/payment_test.dart) for all fields.
+Encode keys in ascending order with no whitespace between tokens. Use
+Dart `jsonEncode` escaping and leave non-ASCII characters as UTF-8. Strings
+must be nonempty, trimmed, at most 128 UTF-16 code units and displayable.
+Bidi controls, lone surrogates and misplaced joiners are rejected. A joiner
+may follow a letter and its combining marks before another letter.
+
 Both sides must upgrade together. Discard pending v1 requests and prepare
 them again. No existing plugin API or stored key changes.
 
 Tier A is reserved for customer requests under the bank's silent device
 policy and cannot use authorize(). Tier B needs an interactive key. Tier C
-also requires an explicit biometric-only key setting. The device clock is
-an early check. Server time decides final acceptance.
+also requires an explicit biometric-only key setting. Set
+`allowDeviceCredentials: true` for a PIN-capable tier B key. It defaults to
+false. A biometric-only key never requests PIN fallback, even if the saved
+preference is true. Windows Hello cannot establish biometric-only status,
+so the example limits Windows to tier B.
 
 ## Trust boundaries
 

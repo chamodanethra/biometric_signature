@@ -3,6 +3,11 @@ import 'dart:typed_data';
 
 import 'package:biometric_signature/biometric_signature.dart';
 
+/// The key cannot be used safely until the customer registers a replacement.
+final class ApprovalKeyPolicyUnknown implements Exception {
+  const ApprovalKeyPolicyUnknown();
+}
+
 /// A snapshot of the payment displayed for review. Only flat, sorted v2
 /// objects are accepted. The original bytes are retained for signing.
 final class PaymentRequest {
@@ -26,6 +31,21 @@ final class PaymentRequest {
     'txnId',
     'v'
   };
+
+  static final _unsafe = RegExp(
+      r'[\x00-\x1f\x7f-\x9f\u061c\u200b\u200e\u200f\u2028-\u202e\u2060-\u206f\ufeff\ud800-\udfff]',
+      unicode: true);
+  static final _visible =
+      RegExp(r'[^\s\p{C}\p{M}\u115f\u1160\u2800\u3164\uffa0]', unicode: true);
+  static final _joiner = RegExp(r'[\u200c\u200d]');
+  static final _wordJoin =
+      RegExp(r'(\p{L}\p{M}*)[\u200c\u200d](?=\p{L})', unicode: true);
+
+  static bool _displayable(String value) {
+    if (_unsafe.hasMatch(value) || !_visible.hasMatch(value)) return false;
+    // A virama may separate the preceding letter from the joiner.
+    return !_joiner.hasMatch(value.replaceAll(_wordJoin, ''));
+  }
 
   factory PaymentRequest.decode(Uint8List input) {
     if (input.length > 4096) throw const FormatException('Oversized payment');
@@ -52,8 +72,7 @@ final class PaymentRequest {
           value.trim() != value ||
           value.isEmpty ||
           value.length > 128 ||
-          RegExp(r'[\x00-\x1f\x7f-\x9f\u200b-\u200f\u2028-\u202e\u2060-\u206f\ufeff]')
-              .hasMatch(value)) {
+          !_displayable(value)) {
         throw FormatException('Invalid $name');
       }
     }
@@ -100,11 +119,15 @@ final class PaymentRequest {
   void checkIntent(
       {required String fromAccount,
       required String payeeId,
+      String? payeeAccount,
+      String? payee,
       required int amountCents,
       required String currency,
       required String initiator}) {
     if (this.fromAccount != fromAccount ||
         this.payeeId != payeeId ||
+        (payeeAccount != null && this.payeeAccount != payeeAccount) ||
+        (payee != null && this.payee != payee) ||
         this.amountCents != amountCents ||
         this.currency != currency ||
         this.initiator != initiator) {
@@ -126,6 +149,14 @@ final class PaymentRequest {
   String get promptDescription =>
       'Ref $txnId from ••${fromAccount.length > 4 ? fromAccount.substring(fromAccount.length - 4) : fromAccount}';
 
+  /// Validates the half-open approval window for any signing tier.
+  void checkWindow(DateTime time) {
+    if (time.isBefore(issuedAt) || !time.isBefore(expiresAt)) {
+      throw const FormatException(
+          'Payment outside approval window. Prepare it again.');
+    }
+  }
+
   /// Call only after the user has reviewed this request. The bank must
   /// independently enforce key policy, expiry, replay and account ownership.
   Future<SignatureResult> authorize(
@@ -134,32 +165,31 @@ final class PaymentRequest {
       bool allowDeviceCredentials = false,
       DateTime Function()? clock}) async {
     final now = clock ?? DateTime.now;
-    void checkWindow() {
-      final time = now();
-      if (time.isBefore(issuedAt) || !time.isBefore(expiresAt)) {
-        throw const FormatException(
-            'Payment outside approval window. Prepare it again.');
-      }
-    }
 
-    if (tier == 'A' ||
-        keyAlias.trim().isEmpty ||
-        (tier == 'C' && allowDeviceCredentials)) {
+    if (tier == 'A' || keyAlias.trim().isEmpty) {
       throw const FormatException('Incompatible approval policy');
     }
-    checkWindow();
-    final info = await api.getKeyInfo(keyAlias: keyAlias);
+    checkWindow(now());
+    final info = await api.getKeyInfo(keyAlias: keyAlias, checkValidity: true);
     if (info.exists == false) {
       return SignatureResult(code: BiometricError.keyNotFound);
     }
-    if (info.exists != true ||
-        info.requiresAuthentication != true ||
+    if (info.exists != true) {
+      return SignatureResult(code: BiometricError.notAvailable);
+    }
+    if (info.isValid == false) {
+      return SignatureResult(code: BiometricError.keyInvalidated);
+    }
+    if (info.requiresAuthentication == null) {
+      throw const ApprovalKeyPolicyUnknown();
+    }
+    if (info.requiresAuthentication != true ||
         (tier == 'C' && info.allowsDeviceCredentials != false) ||
         (!allowDeviceCredentials && info.allowsDeviceCredentials == true)) {
       throw const FormatException(
           'Key policy does not meet approval requirements');
     }
-    checkWindow();
+    checkWindow(now());
     final result = await api.createSignatureFromBytes(
         payload: bytes,
         keyAlias: keyAlias,
@@ -168,8 +198,10 @@ final class PaymentRequest {
             promptSubtitle: promptSubtitle,
             promptDescription: promptDescription,
             cancelButtonText: "Don't approve",
-            allowDeviceCredentials: allowDeviceCredentials));
-    if (result.code == BiometricError.success) checkWindow();
+            allowDeviceCredentials: tier == 'B' &&
+                allowDeviceCredentials &&
+                info.allowsDeviceCredentials != false));
+    if (result.code == BiometricError.success) checkWindow(now());
     return result;
   }
 }

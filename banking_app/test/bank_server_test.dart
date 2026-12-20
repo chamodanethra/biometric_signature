@@ -287,12 +287,88 @@ void main() {
           payeeId: 'p-alice',
           amountCents: amount,
           agentProposal: true);
-      await expectLater(propose(4500), throwsA(isA<BankError>()));
+      await expectLater(
+          propose(4500),
+          throwsA(isA<BankError>()
+              .having((e) => e.reasonCode, 'server refusal', 'tier')));
+      expect(h.server.audit.entries.last.detail, contains('invoice-agent'));
       final prepared = await propose(125000);
       expect(prepared.payload.initiator, 'invoice-agent');
       expect((await h.approve(prepared) as ApprovalSubmitted).result.accepted,
           isTrue);
       expect(h.checkingBalance, 400000);
+    });
+
+    test('a policy change cannot move an agent proposal to tier A', () async {
+      final h = Harness();
+      await h.enroll();
+      final prepared = await h.client.prepareTransfer(
+          fromAccount: 'CHK-4821',
+          payeeId: 'p-alice',
+          amountCents: 125000,
+          agentProposal: true);
+      await h.server
+          .updatePolicy(h.server.policy.copyWith(tierALimitCents: 150000));
+      final result = (await h.approve(prepared) as ApprovalSubmitted).result;
+      expect(result.accepted, isTrue);
+      expect(check(result.checks, 'tier.policy').title, 'Tier B policy');
+      expect(check(result.checks, 'tier.policy').detail,
+          isNot(contains('silent key')));
+      final record =
+          TransferRecord.fromJson(h.server.transfers.single.toJson());
+      expect(record.initiator, 'invoice-agent');
+      expect(h.server.audit.entries.last.detail, contains('invoice-agent'));
+    });
+
+    test('approval follows bank time and uses whole seconds for receipts',
+        () async {
+      final h = Harness();
+      await h.enroll();
+      h.clock.advance(const Duration(milliseconds: 500));
+      for (final seconds in [-30, 30]) {
+        h.deviceClock.skew = Duration(seconds: seconds);
+        final prepared = await h.prepare(125000);
+        h.clock.advance(Duration(seconds: seconds < 0 ? 10 : 100));
+        final result = (await h.approve(prepared) as ApprovalSubmitted).result;
+        expect(result.accepted, isTrue);
+        expect(
+            check(result.checks, 'txn.expiry').title, 'Approved within 120 s');
+      }
+    });
+
+    test('Windows remains capped at B with optional attestation', () async {
+      final h = Harness(platform: DevicePlatform.windows);
+      await h.enroll();
+      await h.server.updatePolicy(h.server.policy
+          .copyWith(requireAttestedBiometricOnlyForTierC: false));
+      await expectLater(
+          h.prepare(240000),
+          throwsA(isA<BankError>()
+              .having((e) => e.message, 'reason', contains('Windows Hello'))));
+      expect((await h.transfer(125000)).accepted, isTrue);
+    });
+
+    test('prepare compares selected account with the issued destination',
+        () async {
+      final h = Harness();
+      await h.enroll();
+      await expectLater(
+          h.client.prepareTransfer(
+              fromAccount: 'CHK-4821',
+              payeeId: 'p-alice',
+              amountCents: 125000,
+              selectedPayee: const Payee(
+                  id: 'p-alice', name: 'Alice Chen', account: '••9999')),
+          throwsA(isA<BankError>()
+              .having((e) => e.message, 'reason', contains('differs'))));
+    });
+
+    test('expired tier A requests fail locally', () async {
+      final h = Harness();
+      await h.enroll();
+      final prepared = await h.prepare(4500);
+      h.clock.advance(const Duration(seconds: 120));
+      expect(await h.approve(prepared), isA<ApprovalRefused>());
     });
 
     test('the payload expires after the approval window', () async {
@@ -303,7 +379,7 @@ void main() {
       final signed = await h.client.api.createSignatureFromBytes(
           payload: p.bytes, keyAlias: KeyAliases.approval);
       h.clock.advance(const Duration(seconds: 121));
-      expect(await h.approve(prepared), isA<ApprovalFailed>());
+      expect(await h.approve(prepared), isA<ApprovalRefused>());
       final result = await h.client.confirmTransfer(
           txnId: p.txnId,
           payload: p.bytes,
@@ -379,8 +455,16 @@ void main() {
       final start = await reverify.begin();
       expect(check(start.checks, 'reverify.device').status, CheckStatus.pass);
       final code = h.server.outbox.latestFor(start.reverifyId)!.code;
+      await expectLater(
+          reverify.complete(
+              otp: code == '000000' ? '111111' : '000000',
+              allowDeviceCredential: true),
+          throwsA(isA<BankError>()));
+      final firstKey = reverify.newKey!;
+      expect(firstKey.useDeviceCredentials, isTrue);
       final result =
           await reverify.complete(otp: code, allowDeviceCredential: false);
+      expect(reverify.newKey, isNot(same(firstKey)));
       await h.services.session.completeReverification(result,
           key: reverify.newKey!, allowDeviceCredential: false);
 
@@ -464,7 +548,7 @@ void main() {
       final h = Harness();
       await h.enroll();
       final transfer = await h.prepare(125000);
-      h.fake.storeUnavailable = true;
+      h.fake.onSign = () => h.fake.storeUnavailable = true;
       h.fake.enqueueResult(FakeOperation.sign, BiometricError.unknown);
       final outcome = await h.approve(transfer);
       expect(outcome, isA<ApprovalFailed>());

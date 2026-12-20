@@ -47,7 +47,14 @@ class _TransferScreenState extends State<TransferScreen> {
       _error = null;
     });
     try {
+      final selected = services.session.snapshot?.payees
+          .where((payee) => payee.id == _payeeId)
+          .firstOrNull;
+      if (selected == null) {
+        throw BankError(BankErrorKind.rejected, 'Select a saved payee again.');
+      }
       final prepared = await services.client.prepareTransfer(
+        selectedPayee: selected,
         fromAccount: _fromAccount!,
         payeeId: _payeeId!,
         amountCents: cents,
@@ -238,13 +245,14 @@ class _TierPreview extends StatelessWidget {
         children: [
           KeyValueRow(
               label: 'Requires', value: decision.requirement, copyable: false),
-          KeyValueRow(
-            label: 'Signed by',
-            value: tier == RiskTier.a
-                ? '${KeyAliases.deviceBinding} — silently, no prompt'
-                : '${KeyAliases.approval} — biometric prompt',
-            copyable: false,
-          ),
+          if (decision.allowed)
+            KeyValueRow(
+              label: 'Signed by',
+              value: tier == RiskTier.a
+                  ? '${KeyAliases.deviceBinding} — silently, no prompt'
+                  : '${KeyAliases.approval} — biometric prompt',
+              copyable: false,
+            ),
           if (decision.allowed)
             KeyValueRow(
                 label: 'Assurance', value: decision.assurance, copyable: false)
@@ -252,7 +260,7 @@ class _TierPreview extends StatelessWidget {
             const SizedBox(height: 8),
             CapabilityBanner(
               kind: StatusKind.warning,
-              title: 'Not allowed on this device',
+              title: 'Not allowed for this transfer',
               message: decision.reason!,
             ),
           ],

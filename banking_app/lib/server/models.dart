@@ -477,6 +477,7 @@ enum TransferStatus {
 class TransferRecord {
   /// Creates a record.
   const TransferRecord({
+    this.initiator = 'customer',
     required this.txnId,
     required this.deviceId,
     required this.amountCents,
@@ -497,6 +498,7 @@ class TransferRecord {
   /// Restores a record from [toJson].
   factory TransferRecord.fromJson(Map<String, dynamic> json) => TransferRecord(
         txnId: json['txnId'] as String,
+        initiator: json['initiator'] as String? ?? 'customer',
         deviceId: json['deviceId'] as String,
         amountCents: json['amountCents'] as int,
         currency: json['currency'] as String,
@@ -515,6 +517,9 @@ class TransferRecord {
 
   /// Transaction id.
   final String txnId;
+
+  /// Who proposed this transfer.
+  final String initiator;
 
   /// Device that confirmed it.
   final String deviceId;
@@ -564,6 +569,7 @@ class TransferRecord {
   /// JSON form.
   Map<String, dynamic> toJson() => {
         'txnId': txnId,
+        'initiator': initiator,
         'deviceId': deviceId,
         'amountCents': amountCents,
         'currency': currency,

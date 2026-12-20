@@ -434,7 +434,12 @@ List<Posting> _postings(Object? json) => [
 
 /// `/transfers/prepare` response.
 class PreparedTransfer {
-  const PreparedTransfer._(this.payload, this.decision);
+  const PreparedTransfer._(this.payload, this.decision, this._bankOffset);
+
+  final Duration _bankOffset;
+
+  /// Anchor local elapsed time to the bank's prepare response.
+  DateTime estimatedBankTime(DateTime localTime) => localTime.add(_bankOffset);
 
   /// The issued payload, decoded and validated.
   final TransactionPayload payload;
@@ -643,8 +648,12 @@ class BankClient {
     required String fromAccount,
     required String payeeId,
     required int amountCents,
+    Payee? selectedPayee,
     bool agentProposal = false,
   }) async {
+    if (selectedPayee != null && selectedPayee.id != payeeId) {
+      throw BankError(BankErrorKind.rejected, 'Saved payee ID mismatch.');
+    }
     final response = await _signed(BankRoutes.prepare, {
       'fromAccount': fromAccount,
       'payeeId': payeeId,
@@ -657,6 +666,8 @@ class BankClient {
     try {
       payload = TransactionPayload.decodeBase64(response['payload'] as String);
       payload.payment.checkIntent(
+          payee: selectedPayee?.name,
+          payeeAccount: selectedPayee?.account,
           fromAccount: fromAccount,
           payeeId: payeeId,
           amountCents: amountCents,
@@ -666,8 +677,16 @@ class BankClient {
       throw BankError(BankErrorKind.rejected,
           'The app refused the bank\'s payload: ${e.message}');
     }
-    return PreparedTransfer._(payload,
-        TierDecision.fromJson(response['decision'] as Map<String, dynamic>));
+    final decision =
+        TierDecision.fromJson(response['decision'] as Map<String, dynamic>);
+    if (!decision.allowed || decision.tier != payload.tier) {
+      throw BankError(BankErrorKind.rejected, 'Inconsistent payment policy.');
+    }
+    final serverTime = DateTime.fromMillisecondsSinceEpoch(
+        response['serverTimeMs'] as int,
+        isUtc: true);
+    return PreparedTransfer._(
+        payload, decision, serverTime.difference(clock.now()));
   }
 
   /// Sends an approval signature. A rejection is returned (not thrown) so

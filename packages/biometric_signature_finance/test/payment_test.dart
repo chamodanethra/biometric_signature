@@ -11,6 +11,7 @@ class FakeSigner extends BiometricSignature {
       requiresAuthentication: true,
       allowsDeviceCredentials: false);
   Uint8List? received;
+  CreateSignatureConfig? usedConfig;
   void Function()? duringPrompt;
 
   @override
@@ -28,6 +29,7 @@ class FakeSigner extends BiometricSignature {
       SignatureFormat signatureFormat = SignatureFormat.base64,
       KeyFormat keyFormat = KeyFormat.base64,
       String? promptMessage}) async {
+    usedConfig = config;
     received = payload;
     duringPrompt?.call();
     return SignatureResult(code: BiometricError.success, signature: 'demo');
@@ -95,6 +97,20 @@ void main() {
           throwsFormatException);
     }
   });
+  test('compare saved recipient details even when the ID matches', () {
+    void compare(String name, String account) => request.checkIntent(
+        fromAccount: request.fromAccount,
+        payeeId: request.payeeId,
+        payee: name,
+        payeeAccount: account,
+        amountCents: request.amountCents,
+        currency: request.currency,
+        initiator: request.initiator);
+    compare(request.payee, request.payeeAccount);
+    expect(() => compare('Other', request.payeeAccount), throwsFormatException);
+    expect(() => compare(request.payee, '••1234'), throwsFormatException);
+  });
+
   test('reject unsafe or unsupported requests', () {
     for (final change in <Map<String, Object>>[
       {'tier': 'A'},
@@ -108,6 +124,46 @@ void main() {
     ]) {
       expect(() => PaymentRequest.decode(issue(change)), throwsFormatException);
     }
+  });
+  test('displayable names support script joiners and emoji', () {
+    for (final name in ['ශ්‍රී', 'می\u200cروم', 'Alice 😀']) {
+      expect(PaymentRequest.decode(issue({'payee': name})).payee, name);
+    }
+    for (final name in [
+      '\ud83d',
+      '\udc00',
+      '\u3164',
+      '\u2800',
+      '\u0300',
+      'A\u061cB',
+      'A\u200eB',
+      'A\u200fB',
+      '\u200dAlice',
+      'A\u200c'
+    ]) {
+      expect(() => PaymentRequest.decode(issue({'payee': name})),
+          throwsFormatException);
+    }
+  });
+  test('unknown and invalid keys require recovery before signing', () async {
+    api.info.requiresAuthentication = null;
+    await expectLater(sign(), throwsA(isA<ApprovalKeyPolicyUnknown>()));
+    api.info.isValid = false;
+    expect((await sign()).code, BiometricError.keyInvalidated);
+    expect(api.received, isNull);
+  });
+  test('effective biometric-only policy overrides requested PIN setting',
+      () async {
+    request = PaymentRequest.decode(issue({'tier': 'C'}));
+    final result = await request.authorize(
+        api: api,
+        keyAlias: 'approval',
+        clock: () => now,
+        allowDeviceCredentials: true);
+    expect(result.code, BiometricError.success);
+    expect(api.usedConfig!.allowDeviceCredentials, isFalse);
+    api.info.allowsDeviceCredentials = true;
+    await expectLater(sign(), throwsFormatException);
   });
   test('reject silent key before prompting', () async {
     api.info.requiresAuthentication = false;

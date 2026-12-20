@@ -108,7 +108,11 @@ class _PendingReverify {
 
 /// A transfer payload issued by `/transfers/prepare`, awaiting approval.
 class PendingTransfer {
+  /// Customer or simulated invoice agent that proposed the transfer.
+  final String initiator;
+
   PendingTransfer._({
+    required this.initiator,
     required this.txnId,
     required this.deviceId,
     required this.bytes,
@@ -674,7 +678,7 @@ class BankServer with Observable {
         agentProposal: initiator == 'invoice-agent');
     if (!decision.allowed) {
       await audit.record(device.deviceId, 'transfer.declined',
-          detail: '${formatCents(amount)} to ${payee.name} (tier '
+          detail: '$initiator: ${formatCents(amount)} to ${payee.name} (tier '
               '${decision.tier.label}): ${decision.reason}',
           severity: AuditSeverity.warning);
       return {
@@ -682,12 +686,10 @@ class BankServer with Observable {
         'decision': decision.toJson(),
       };
     }
-    final now = clock.now();
-    // Match the exact second encoded in the signed expiry.
-    final expires = DateTime.fromMillisecondsSinceEpoch(
-        (now.millisecondsSinceEpoch ~/ 1000 + _policy.approvalTtlSeconds) *
-            1000,
+    final now = DateTime.fromMillisecondsSinceEpoch(
+        clock.now().millisecondsSinceEpoch ~/ 1000 * 1000,
         isUtc: true);
+    final expires = now.add(Duration(seconds: _policy.approvalTtlSeconds));
     final txnId = 'TX-${toHex(secureRandomBytes(4)).toUpperCase()}';
     // What you see is what you sign: the bank builds the canonical bytes,
     // the app shows exactly these fields and signs exactly these bytes.
@@ -708,6 +710,7 @@ class BankServer with Observable {
       'deviceKey': device.deviceKey.fingerprint,
     });
     _pending[txnId] = PendingTransfer._(
+      initiator: initiator as String,
       txnId: txnId,
       deviceId: device.deviceId,
       bytes: bytes,
@@ -727,6 +730,7 @@ class BankServer with Observable {
     return {
       'ok': true,
       'txnId': txnId,
+      'serverTimeMs': clock.now().millisecondsSinceEpoch,
       'payload': base64.encode(bytes),
       'decision': decision.toJson(),
     };
@@ -867,7 +871,8 @@ class BankServer with Observable {
 
     // 6. Does the tier's policy still hold (keys can be rotated and the
     //    policy edited between prepare and confirm)?
-    final decision = _policy.evaluate(pending.amountCents, device);
+    final decision = _policy.evaluate(pending.amountCents, device,
+        agentProposal: pending.initiator == 'invoice-agent', issuedTier: tier);
     if (!decision.allowed) {
       checks.add(ServerCheck.fail(
           'tier.policy', 'Tier ${tier.label} policy', decision.reason!));
@@ -946,6 +951,7 @@ class BankServer with Observable {
     final failure = checks.where((c) => c.failed).firstOrNull;
     final record = TransferRecord(
       txnId: pending.txnId,
+      initiator: pending.initiator,
       deviceId: device.deviceId,
       amountCents: pending.amountCents,
       currency: 'USD',
@@ -965,7 +971,8 @@ class BankServer with Observable {
     _transfers.add(record);
     if (_transfers.length > 100) _transfers.removeAt(0);
     await store.write('transfers', [for (final t in _transfers) t.toJson()]);
-    final summary = '${pending.txnId}: ${formatCents(pending.amountCents)} to '
+    final summary =
+        '${pending.txnId} (${pending.initiator}): ${formatCents(pending.amountCents)} to '
         '${pending.payee.name}, tier ${tier.label}, signed by $signer, '
         'reported "${reported ?? 'none'}"';
     if (failure == null) {

@@ -59,6 +59,7 @@ class _ApproveScreenState extends State<ApproveScreen> {
         await session.bindingLost(reason);
         services.navigatorKey.currentState?.popUntil((r) => r.isFirst);
       case ApprovalCancelled():
+      case ApprovalRefused():
       case ApprovalFailed():
         setState(() => _problem = outcome);
     }
@@ -160,9 +161,9 @@ class _ApproveScreenState extends State<ApproveScreen> {
                           value: p.promptDescription,
                           copyable: false),
                       KeyValueRow(
-                          label: 'allowDeviceCredentials',
+                          label: 'Requested PIN fallback',
                           value:
-                              '${session.enrollment?.allowDeviceCredential ?? false}',
+                              '${p.tier == RiskTier.b && (session.enrollment?.allowDeviceCredential ?? false)}',
                           copyable: false),
                     ],
                   )
@@ -236,6 +237,15 @@ class _ApproveScreenState extends State<ApproveScreen> {
           message: 'Nothing was sent. You can approve until '
               '${formatTime(widget.prepared.payload.expiresAt)}.',
         ),
+      ApprovalRefused(:final message) => Column(children: [
+          CapabilityBanner(
+              kind: StatusKind.warning,
+              title: 'Approval stopped on this device',
+              message: message),
+          TextButton(
+              onPressed: () => Navigator.of(context).pop(),
+              child: const Text('Prepare again')),
+        ]),
       ApprovalFailed(:final code, :final message) => code == null
           ? CapabilityBanner(
               kind: StatusKind.danger,

@@ -2,6 +2,7 @@
 library;
 
 import 'package:biometric_signature/biometric_signature.dart';
+import 'package:biometric_signature_finance/biometric_signature_finance.dart';
 import 'package:examples_shared/ui.dart';
 import 'package:flutter/services.dart';
 
@@ -59,6 +60,12 @@ final class ApprovalCancelled extends ApprovalOutcome {
   final BiometricError code;
 }
 
+/// A local request or key policy check stopped approval.
+final class ApprovalRefused extends ApprovalOutcome {
+  const ApprovalRefused(this.message);
+  final String message;
+}
+
 /// Anything else (lockout, network, …).
 final class ApprovalFailed extends ApprovalOutcome {
   /// Creates the outcome.
@@ -93,29 +100,37 @@ class ApprovalService {
     required bool allowDeviceCredential,
   }) async {
     final p = prepared.payload;
+    DateTime bankTime() => prepared.estimatedBankTime(client.clock.now());
     final alias = p.tier.requiredAlias;
     final SignatureResult sig;
-    if (p.tier == RiskTier.a) {
-      sig = await api.createSignatureFromBytes(
-        payload: p.bytes,
-        keyAlias: KeyAliases.deviceBinding,
-        // Only Windows Hello shows a prompt for this key.
-        promptMessage: p.promptMessage,
-      );
-    } else {
-      try {
+    try {
+      if (p.tier == RiskTier.a) {
+        p.payment.checkWindow(bankTime());
+        sig = await api.createSignatureFromBytes(
+          payload: p.bytes,
+          keyAlias: KeyAliases.deviceBinding,
+          // Only Windows Hello shows a prompt for this key.
+          promptMessage: p.promptMessage,
+        );
+        if (sig.code == BiometricError.success) {
+          p.payment.checkWindow(bankTime());
+        }
+      } else {
         sig = await p.payment.authorize(
             api: api,
             keyAlias: KeyAliases.approval,
-            clock: client.clock.now,
+            clock: bankTime,
             allowDeviceCredentials: allowDeviceCredential);
-      } on PlatformException {
-        return const ApprovalFailed(
-            'Could not access the approval key. Try again.',
-            code: BiometricError.notAvailable);
-      } on FormatException catch (error) {
-        return ApprovalFailed(error.message);
       }
+    } on PlatformException {
+      return const ApprovalFailed(
+          'Could not access the approval key. Try again.',
+          code: BiometricError.notAvailable);
+    } on ApprovalKeyPolicyUnknown {
+      return const ApprovalNeedsReverification(BiometricError.notAvailable,
+          'The approval key policy is unavailable. Re-verify to replace the key.');
+    } on FormatException catch (error) {
+      return ApprovalRefused(error.message);
     }
     final signature = sig.signature;
     if (sig.code != BiometricError.success ||

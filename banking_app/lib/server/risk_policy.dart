@@ -84,8 +84,12 @@ class RiskPolicy {
   /// The client runs the same function on the policy and device record the
   /// server sent, to preview the tier; the server's decision is final.
   TierDecision evaluate(int amountCents, DeviceRecord? device,
-      {bool agentProposal = false}) {
-    final tier = tierFor(amountCents);
+      {bool agentProposal = false, RiskTier? issuedTier}) {
+    // A later policy change can raise the minimum but cannot relax an issued tier.
+    final minimum = tierFor(amountCents);
+    final tier = issuedTier != null && issuedTier.index > minimum.index
+        ? issuedTier
+        : minimum;
     final requirement = requirementFor(tier);
     TierDecision deny(String reason) => TierDecision(
         tier: tier,
@@ -122,6 +126,10 @@ class RiskPolicy {
         requirement: requirement,
         assurance: key.authPolicySummary,
       );
+    }
+    if (device.platform == DevicePlatform.windows) {
+      return deny(
+          'Windows Hello cannot confirm a biometric-only key. Windows is capped at tier B.');
     }
     if (key.attestedBiometricOnly) {
       return TierDecision(
