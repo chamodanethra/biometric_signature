@@ -56,4 +56,25 @@ final class ErrorMapperTests: XCTestCase {
         buttons.apply(to: context)
         XCTAssertEqual(context.localizedFallbackTitle, "")
     }
+
+    func testOnlyKnownBiometricKeysOfferFallback() {
+        let buttons = Buttons(cancel: "Close", fallback: "Other", allowDeviceCredentials: false)
+        XCTAssertTrue(buttons.forKey(usesDeviceCredentials: false).offersFallback)
+        for policy: Bool? in [true, nil] {
+            let restricted = buttons.forKey(usesDeviceCredentials: policy)
+            XCTAssertFalse(restricted.offersFallback)
+            XCTAssertEqual(restricted.outcome(.userFallback), .userCanceled)
+            XCTAssertEqual(restricted.cancel, "Close")
+        }
+    }
+
+    func testPromptFailuresKeepSpecificCodes() {
+        let plugin = BiometricSignaturePlugin()
+        let buttons = Buttons(cancel: nil, fallback: nil, allowDeviceCredentials: false)
+        for (error, code) in [(LAError.biometryLockout, BiometricError.lockedOut),
+                              (.biometryNotEnrolled, .notEnrolled), (.passcodeNotSet, .passcodeNotSet)] {
+            let failure = NSError(domain: LAErrorDomain, code: error.rawValue)
+            XCTAssertEqual(buttons.outcome(plugin.mapLAError(failure)), code)
+        }
+    }
 }

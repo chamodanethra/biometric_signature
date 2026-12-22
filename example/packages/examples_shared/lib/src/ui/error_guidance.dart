@@ -231,8 +231,7 @@ ErrorGuidance guidanceFor(BiometricError? code) {
       return ErrorGuidance(
         code: c,
         title: 'Interrupted',
-        message: 'The system closed the prompt, for example because the app '
-            'went to the background. Try again.',
+        message: 'The system closed the prompt. Try again.',
         action: RecoveryAction.retry,
         isTransient: true,
         emittedOn: _mobileAndMac,

@@ -628,6 +628,22 @@ void main() {
     expect(find.textContaining('Created in this session'), findsNothing);
   });
 
+  testWidgets('Prompt passes the fallback label to simplePrompt',
+      (tester) async {
+    final fake = await _pumpExplorer(tester, DevicePlatform.android);
+    await _go(tester, ExplorerDestination.prompt);
+    await tester.enterText(
+        find.descendant(
+            of: find.byKey(const ValueKey('prompt.fallbackButtonText')),
+            matching: find.byType(TextField)),
+        'Other');
+    await tester.pumpAndSettle();
+    await _tapKey(tester, 'prompt.run');
+    final config = fake.calls.last.arguments['config'] as SimplePromptConfig;
+    expect(config.fallbackButtonText, 'Other');
+    expect(config.allowDeviceCredentials, isFalse);
+  });
+
   testWidgets('Call log copies a call as Dart', (tester) async {
     String? copied;
     tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(

@@ -237,6 +237,12 @@ class KeysScreen extends StatelessWidget {
                     helper: 'iOS/macOS only prompt at creation with '
                         'enforceBiometric.',
                   ),
+                  ArgTextField(
+                    name: 'config.fallbackButtonText',
+                    platforms: mobileAndMac,
+                    controller: c.fallbackButtonText,
+                    helper: 'Only used for biometric-only prompts.',
+                  ),
                 ],
               ),
             ),

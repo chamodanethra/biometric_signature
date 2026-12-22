@@ -131,7 +131,8 @@ enum class BiometricError {
   kSecurityUpdateRequired = 10,
   // Biometric authentication is not supported on this device/OS version.
   kNotSupported = 11,
-  // The system canceled the operation (e.g., app went to background).
+  // The system canceled the operation (e.g., app went to background on iOS).
+  // Android usually reports backgrounding as [userCanceled].
   kSystemCanceled = 12,
   // Failed to show the biometric prompt (e.g., activity not available).
   kPromptError = 13,
@@ -170,8 +171,8 @@ enum class BiometricError {
   // The prompt could not be shown because UI is not currently allowed
   // (e.g. the app is backgrounded). Works again once the app is foreground.
   kNotInteractive = 17,
-  // The user tapped the fallback button. On Android this requires an active
-  // fallbackButtonText. The default and custom cancel buttons return [userCanceled].
+  // The user tapped the fallback button. Only returned when
+  // `fallbackButtonText` is in effect. Cancel buttons return [userCanceled].
   kUserFallback = 18
 };
 
@@ -1108,7 +1109,8 @@ class CreateSignatureConfig {
   // separate and decide when to show the fallback button. Tapping the
   // button returns [BiometricError.userFallback].
   // Ignored when [allowDeviceCredentials] is true or the label is blank.
-  // Also ignored for Apple keys created with device credentials enabled.
+  // Apple requires a known biometric-only key and ignores this label during
+  // legacy RSA migration.
   const std::string* fallback_button_text() const;
   void set_fallback_button_text(const std::string_view* value_arg);
   void set_fallback_button_text(std::string_view value_arg);
@@ -1186,7 +1188,8 @@ class DecryptConfig {
   // separate and decide when to show the fallback button. Tapping the
   // button returns [BiometricError.userFallback].
   // Ignored when [allowDeviceCredentials] is true or the label is blank.
-  // Also ignored for Apple keys created with device credentials enabled.
+  // Apple requires a known biometric-only key and ignores this label during
+  // legacy RSA migration or X-Wing decryption.
   const std::string* fallback_button_text() const;
   void set_fallback_button_text(const std::string_view* value_arg);
   void set_fallback_button_text(std::string_view value_arg);

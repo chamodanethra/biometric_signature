@@ -131,8 +131,7 @@ object ErrorMapper {
             msg.contains("BIOMETRIC_ERROR_UNSUPPORTED") -> BiometricError.NOT_SUPPORTED
 
             causeCode == 2 -> BiometricError.AUTHENTICATION_FAILED
-            causeCode == 4 -> BiometricError.SYSTEM_CANCELED
-            causeCode == 5 -> BiometricError.USER_CANCELED
+            causeCode == 5 -> BiometricError.SYSTEM_CANCELED
             causeCode == 7 -> BiometricError.LOCKED_OUT
             causeCode == 9 -> BiometricError.LOCKED_OUT_PERMANENT
             causeCode == 10 -> BiometricError.USER_CANCELED

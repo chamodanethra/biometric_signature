@@ -151,6 +151,12 @@ class SignScreen extends StatelessWidget {
                     platforms: mobileAndMac,
                     controller: c.cancelButtonText,
                   ),
+                  ArgTextField(
+                    name: 'config.fallbackButtonText',
+                    platforms: mobileAndMac,
+                    controller: c.fallbackButtonText,
+                    helper: 'Only used for biometric-only prompts.',
+                  ),
                   OptionSwitch(
                     key: const ValueKey('sign.allowDeviceCredentials'),
                     name: 'config.allowDeviceCredentials',

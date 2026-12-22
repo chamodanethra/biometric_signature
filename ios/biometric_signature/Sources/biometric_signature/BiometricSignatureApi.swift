@@ -203,7 +203,8 @@ enum BiometricError: Int {
   case securityUpdateRequired = 10
   /// Biometric authentication is not supported on this device/OS version.
   case notSupported = 11
-  /// The system canceled the operation (e.g., app went to background).
+  /// The system canceled the operation (e.g., app went to background on iOS).
+  /// Android usually reports backgrounding as [userCanceled].
   case systemCanceled = 12
   /// Failed to show the biometric prompt (e.g., activity not available).
   case promptError = 13
@@ -242,8 +243,8 @@ enum BiometricError: Int {
   /// The prompt could not be shown because UI is not currently allowed
   /// (e.g. the app is backgrounded). Works again once the app is foreground.
   case notInteractive = 17
-  /// The user tapped the fallback button. On Android this requires an active
-  /// fallbackButtonText. The default and custom cancel buttons return [userCanceled].
+  /// The user tapped the fallback button. Only returned when
+  /// `fallbackButtonText` is in effect. Cancel buttons return [userCanceled].
   case userFallback = 18
 }
 
@@ -1069,7 +1070,8 @@ struct CreateSignatureConfig: Hashable {
   /// separate and decide when to show the fallback button. Tapping the
   /// button returns [BiometricError.userFallback].
   /// Ignored when [allowDeviceCredentials] is true or the label is blank.
-  /// Also ignored for Apple keys created with device credentials enabled.
+  /// Apple requires a known biometric-only key and ignores this label during
+  /// legacy RSA migration.
   var fallbackButtonText: String? = nil
 
 
@@ -1137,7 +1139,8 @@ struct DecryptConfig: Hashable {
   /// separate and decide when to show the fallback button. Tapping the
   /// button returns [BiometricError.userFallback].
   /// Ignored when [allowDeviceCredentials] is true or the label is blank.
-  /// Also ignored for Apple keys created with device credentials enabled.
+  /// Apple requires a known biometric-only key and ignores this label during
+  /// legacy RSA migration or X-Wing decryption.
   var fallbackButtonText: String? = nil
 
 

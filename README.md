@@ -1612,15 +1612,15 @@ Check `result.code` to see how the user closed the prompt.
 | Dismiss the prompt | Back, tap outside, or tap the default or custom Cancel button | Cancel | `BiometricError.userCanceled` |
 | Choose fallback | Negative button configured with `fallbackButtonText` | Fallback button titled with `fallbackButtonText`, when the system shows it | `BiometricError.userFallback` |
 
-The optional `fallbackButtonText` label applies to biometric-only prompts. `userFallback` is only returned when a nonblank `fallbackButtonText` is in effect, on every platform. Omitting it or supplying a blank label preserves the existing prompt and result codes.
+Only a nonblank `fallbackButtonText` on a biometric-only prompt can produce `userFallback`. The plugin ignores the label when `allowDeviceCredentials` is true, or when `useDeviceCredentials` is true for key creation.
 
-- **Android** uses one negative button. When the prompt uses a nonblank `fallbackButtonText`, it overrides `cancelButtonText` and tapping it returns `userFallback`. Otherwise, tapping the button returns `userCanceled`. The setting determines the result, even if both labels are identical.
-- **iOS and macOS** keep Cancel separate. `fallbackButtonText` sets the fallback button title. The system decides when to show it. Without `fallbackButtonText`, tapping a fallback button that the system shows on its own (such as "Enter Password") returns `userCanceled`, as in earlier versions.
-- **Windows** ignores this option. Windows Hello has no separate fallback result.
+- **Android** uses one negative button. An active `fallbackButtonText` overrides `cancelButtonText`, even if the labels are identical. Otherwise, a blank or missing `cancelButtonText` defaults to "Cancel".
+- **iOS and macOS** keep Cancel separate. The system decides when to show the fallback button. Without an active label, tapping the system's own fallback button returns `userCanceled`, except in the two cases below.
+- **Windows** ignores this option.
 
-Device credentials take precedence. The plugin ignores `fallbackButtonText` when `allowDeviceCredentials` is true, or when `useDeviceCredentials` is true for key creation. For signing and decryption on Apple platforms, the plugin also ignores the label if the key was created with device credentials enabled.
+For signing and decryption on iOS and macOS, the plugin uses the label only when the stored key policy confirms biometrics are required without device credentials. Older keys (before 11.1.0), migrated v2.x keys and keys with unreadable settings keep the system button. X-Wing decryption and legacy RSA migration also keep the system button, and tapping it returns `authenticationFailed`: those Keychain reads can't tell a fallback tap from a failed attempt.
 
-Add a `userFallback` case to exhaustive switches on `BiometricError`. Existing enum indexes are unchanged.
+Some error codes changed when this option was added, even for apps that don't use it. See [Error codes that changed after 14.1](#error-codes-that-changed-after-141).
 
 #### SimplePromptConfig Options
 
@@ -2225,3 +2225,11 @@ key itself, as in [Backend Verification](#backend-verification).
   `decryptBytes`.
 - **X-Wing builds** on Android and older Apple platforms need the portable engine.
   See [Enabling X-Wing](#enabling-x-wing) before upgrading a preview build.
+
+#### Error codes that changed after 14.1
+
+- **`BiometricError` has a new value**, `userFallback`, returned only when `fallbackButtonText` is
+  used. Add the case to exhaustive `switch`es. Existing enum indexes are unchanged.
+- On Android, system cancellation (5) now returns `systemCanceled` and insufficient storage (4) returns `unknown`. Sending the app to the background usually still returns `userCanceled`, because Android reports it as a user cancellation.
+- On iOS and macOS, `createKeys` with `enforceBiometric` now reports specific failures such as `lockedOut`, `notEnrolled` and `passcodeNotSet` instead of treating them as cancellations.
+- On iOS and macOS, P-256 decryption and RSA key unwrapping now report more specific errors such as `userCanceled`, `lockedOut` and `authenticationFailed` when available. Earlier versions could return `unknown`.

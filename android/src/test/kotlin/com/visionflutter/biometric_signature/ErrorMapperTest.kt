@@ -34,4 +34,20 @@ class ErrorMapperTest {
             assertEquals(BiometricError.USER_CANCELED, map(13, button))
         }
     }
+
+    @Test
+    fun systemCancellationIsDistinctFromNoSpace() {
+        val button = NegativeButton(null, "Other", false)
+        assertEquals(BiometricError.SYSTEM_CANCELED, map(5, button))
+        assertEquals(BiometricError.UNKNOWN, map(4, button))
+    }
+
+    @Test
+    fun blankCancelLabelUsesDefault() {
+        for (label in listOf("", "  ")) {
+            val button = NegativeButton(label, null, false)
+            assertEquals("Cancel", button.text)
+            assertEquals(BiometricError.USER_CANCELED, map(13, button))
+        }
+    }
 }

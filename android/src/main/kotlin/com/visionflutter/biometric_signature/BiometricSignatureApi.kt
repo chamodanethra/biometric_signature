@@ -179,7 +179,10 @@ enum class BiometricError(val raw: Int) {
   SECURITY_UPDATE_REQUIRED(10),
   /** Biometric authentication is not supported on this device/OS version. */
   NOT_SUPPORTED(11),
-  /** The system canceled the operation (e.g., app went to background). */
+  /**
+   * The system canceled the operation (e.g., app went to background on iOS).
+   * Android usually reports backgrounding as [userCanceled].
+   */
   SYSTEM_CANCELED(12),
   /** Failed to show the biometric prompt (e.g., activity not available). */
   PROMPT_ERROR(13),
@@ -225,8 +228,8 @@ enum class BiometricError(val raw: Int) {
    */
   NOT_INTERACTIVE(17),
   /**
-   * The user tapped the fallback button. On Android this requires an active
-   * fallbackButtonText. The default and custom cancel buttons return [userCanceled].
+   * The user tapped the fallback button. Only returned when
+   * `fallbackButtonText` is in effect. Cancel buttons return [userCanceled].
    */
   USER_FALLBACK(18);
 
@@ -1183,7 +1186,8 @@ data class CreateSignatureConfig (
    * separate and decide when to show the fallback button. Tapping the
    * button returns [BiometricError.userFallback].
    * Ignored when [allowDeviceCredentials] is true or the label is blank.
-   * Also ignored for Apple keys created with device credentials enabled.
+   * Apple requires a known biometric-only key and ignores this label during
+   * legacy RSA migration.
    */
   val fallbackButtonText: String? = null
 )
@@ -1258,7 +1262,8 @@ data class DecryptConfig (
    * separate and decide when to show the fallback button. Tapping the
    * button returns [BiometricError.userFallback].
    * Ignored when [allowDeviceCredentials] is true or the label is blank.
-   * Also ignored for Apple keys created with device credentials enabled.
+   * Apple requires a known biometric-only key and ignores this label during
+   * legacy RSA migration or X-Wing decryption.
    */
   val fallbackButtonText: String? = null
 )

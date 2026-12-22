@@ -468,6 +468,14 @@ public class BiometricSignaturePlugin: NSObject, FlutterPlugin, BiometricSignatu
     private static let keyInvalidatedMessage =
         "The key was permanently invalidated by a biometric enrollment change. Delete it and create a new one."
 
+    /// Shows `cancelButtonText` on the prompt `context` evaluates. A missing or
+    /// empty text keeps the system's default.
+    private static func applyCancelTitle(_ cancelTitle: String?, to context: LAContext) {
+        if let cancelTitle, !cancelTitle.isEmpty {
+            context.localizedCancelTitle = cancelTitle
+        }
+    }
+
     struct PromptButtons {
         let cancel: String?
         let fallback: String?
@@ -484,10 +492,15 @@ public class BiometricSignaturePlugin: NSObject, FlutterPlugin, BiometricSignatu
 
         var offersFallback: Bool { fallback != nil }
 
-        func apply(to context: LAContext) {
-            if let cancel, !cancel.isEmpty {
-                context.localizedCancelTitle = cancel
+        func forKey(usesDeviceCredentials: Bool?) -> PromptButtons {
+            guard usesDeviceCredentials == false else {
+                return PromptButtons(cancel: cancel, fallback: nil, allowDeviceCredentials: true)
             }
+            return self
+        }
+
+        func apply(to context: LAContext) {
+            BiometricSignaturePlugin.applyCancelTitle(cancel, to: context)
             if let fallback {
                 context.localizedFallbackTitle = fallback
             }
@@ -757,8 +770,7 @@ public class BiometricSignaturePlugin: NSObject, FlutterPlugin, BiometricSignatu
                     // LocalAuthentication's callback queue before that query.
                     DispatchQueue.global(qos: .userInitiated).async { generateBlock() }
                 } else {
-                    let code: BiometricError = buttons.outcome(self.mapLAError(error as NSError?)) == .userFallback
-                        ? .userFallback : .userCanceled
+                    let code = buttons.outcome(self.mapLAError(error as NSError?))
                     completion(.success(KeyCreationResult(publicKey: nil, error: "Authentication failed", code: code)))
                 }
             }
@@ -871,7 +883,7 @@ public class BiometricSignaturePlugin: NSObject, FlutterPlugin, BiometricSignatu
 
 #if os(iOS)
         if classical == .legacyRSA {
-            migrateToSecureEnclave(prompt: prompt, buttons: buttons) { result in
+            migrateToSecureEnclave(prompt: prompt, cancelTitle: config?.cancelButtonText) { result in
                 switch result {
                 case .success:
                     let migratedAuthType = self.resolveAuthenticationType(keyAlias: keyAlias)
@@ -896,13 +908,15 @@ public class BiometricSignaturePlugin: NSObject, FlutterPlugin, BiometricSignatu
         let message: String
     }
 
-    private func migrateToSecureEnclave(prompt: String, buttons: PromptButtons, completion: @escaping (Result<Void, MigrationFailure>) -> Void) {
+    private func migrateToSecureEnclave(prompt: String, cancelTitle: String?, completion: @escaping (Result<Void, MigrationFailure>) -> Void) {
         // Authenticate and read the unencrypted v2.x RSA key first, before
         // creating any Secure Enclave key or mutating metadata, so cancelling
         // or failing the prompt leaves Keychain state completely untouched.
         let context = LAContext()
         context.localizedReason = prompt
-        buttons.apply(to: context)
+        // The Keychain read below only returns an OSStatus, which can't report a
+        // fallback tap, so this prompt never shows the custom fallback label.
+        Self.applyCancelTitle(cancelTitle, to: context)
 
         var readQuery = legacyUnwrappedRsaKeyQuery()
         readQuery[kSecReturnData as String] = true
@@ -911,7 +925,7 @@ public class BiometricSignaturePlugin: NSObject, FlutterPlugin, BiometricSignatu
         var rsaItem: CFTypeRef?
         let status = SecItemCopyMatching(readQuery as CFDictionary, &rsaItem)
         guard status == errSecSuccess else {
-            let code = buttons.outcome(mapSecError(status))
+            let code = mapSecError(status)
             let message = status == errSecItemNotFound
                 ? "RSA private key not found in Keychain"
                 : "Failed to access legacy RSA private key (\(status))"
@@ -1120,12 +1134,7 @@ public class BiometricSignaturePlugin: NSObject, FlutterPlugin, BiometricSignatu
                 payload: ciphertext,
                 info: info,
                 prompt: promptMessage ?? "Authenticate",
-                buttons: keyPromptButtons(
-                    keyAlias: keyAlias,
-                    cancel: config?.cancelButtonText,
-                    fallback: config?.fallbackButtonText,
-                    allowDeviceCredentials: config?.allowDeviceCredentials == true
-                ),
+                cancelTitle: config?.cancelButtonText,
                 asText: asText,
                 completion: completion
             )
@@ -1169,7 +1178,7 @@ public class BiometricSignaturePlugin: NSObject, FlutterPlugin, BiometricSignatu
 
 #if os(iOS)
         if classical == .legacyRSA {
-            migrateToSecureEnclave(prompt: prompt, buttons: buttons) { result in
+            migrateToSecureEnclave(prompt: prompt, cancelTitle: config?.cancelButtonText) { result in
                 switch result {
                 case .success:
                     let migratedAuthType = self.resolveAuthenticationType(keyAlias: keyAlias)
@@ -2536,11 +2545,11 @@ public class BiometricSignaturePlugin: NSObject, FlutterPlugin, BiometricSignatu
         return read(dataProtection: false)
     }
 
-    /// The key’s stored credential policy takes precedence over the prompt settings.
+    /// The key's stored credential policy takes precedence over the prompt settings.
     private func keyPromptButtons(keyAlias: String?, cancel: String?, fallback: String?, allowDeviceCredentials: Bool) -> PromptButtons {
         let requested = PromptButtons(cancel: cancel, fallback: fallback, allowDeviceCredentials: allowDeviceCredentials)
-        guard requested.offersFallback, DeviceCredentialsSetting.read(keyAlias) == true else { return requested }
-        return PromptButtons(cancel: cancel, fallback: nil, allowDeviceCredentials: true)
+        guard requested.offersFallback else { return requested }
+        return requested.forKey(usesDeviceCredentials: DeviceCredentialsSetting.read(keyAlias))
     }
 
     private func getEcPrivateKey(keyAlias: String?, prompt: String, buttons: PromptButtons) -> (key: SecKey?, error: BiometricError) {
@@ -2931,7 +2940,7 @@ extension BiometricSignaturePlugin {
         payload: Data,
         info: Data,
         prompt: String,
-        buttons: PromptButtons,
+        cancelTitle: String?,
         asText: Bool,
         completion: @escaping (Result<DecryptResult, Error>) -> Void
     ) {
@@ -2950,14 +2959,16 @@ extension BiometricSignaturePlugin {
 
         let context = LAContext()
         context.localizedReason = prompt
-        buttons.apply(to: context)
+        // The Keychain read below only returns an OSStatus, which can't report a
+        // fallback tap, so this prompt never shows the custom fallback label.
+        Self.applyCancelTitle(cancelTitle, to: context)
         let plaintext: Data
         do {
             plaintext = try XWingSeedStore.withSeed(keyAlias, context: context) { seed in
                 try XWingEngine.open(seed: seed, expectedPublicKey: publicKey, payload: payload, info: info)
             }
         } catch let error as AppleKeychain.Failure {
-            var code = buttons.outcome(mapSecError(error.status))
+            var code = mapSecError(error.status)
             var message = "Failed to access the X-Wing key (\(error.status))"
             if (code == .keyNotFound || code == .unknown || code == .authenticationFailed)
                 && isInvalidatedByEnrollmentChange(keyAlias) {

@@ -29,7 +29,7 @@ sealed interface AuthenticationOutcome {
 
 internal class NegativeButton(cancel: String?, fallback: String?, allowDeviceCredentials: Boolean) {
     private val fallbackLabel = fallback?.takeIf { !allowDeviceCredentials && it.isNotBlank() }
-    val text = fallbackLabel ?: cancel ?: "Cancel"
+    val text = fallbackLabel ?: cancel?.takeIf { it.isNotBlank() } ?: "Cancel"
     val isFallback = fallbackLabel != null
 }
 

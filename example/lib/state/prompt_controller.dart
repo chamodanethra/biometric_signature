@@ -24,6 +24,9 @@ class PromptController extends ExplorerController {
   /// `SimplePromptConfig.cancelButtonText`.
   final TextEditingController cancelButtonText = TextEditingController();
 
+  /// `SimplePromptConfig.fallbackButtonText`.
+  final TextEditingController fallbackButtonText = TextEditingController();
+
   /// `SimplePromptConfig.allowDeviceCredentials`.
   bool allowDeviceCredentials = false;
 
@@ -46,6 +49,8 @@ class PromptController extends ExplorerController {
             subtitle: ExplorerController.optionalText(subtitle),
             description: ExplorerController.optionalText(description),
             cancelButtonText: ExplorerController.optionalText(cancelButtonText),
+            fallbackButtonText:
+                ExplorerController.optionalText(fallbackButtonText),
             allowDeviceCredentials: allowDeviceCredentials,
             biometricStrength: biometricStrength,
           ),
@@ -58,6 +63,7 @@ class PromptController extends ExplorerController {
     subtitle.dispose();
     description.dispose();
     cancelButtonText.dispose();
+    fallbackButtonText.dispose();
     super.dispose();
   }
 }
