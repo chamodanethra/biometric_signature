@@ -1,6 +1,7 @@
 import 'package:banking_app_example/app.dart';
 import 'package:banking_app_example/server/models.dart';
 import 'package:biometric_signature/biometric_signature.dart';
+import 'package:examples_shared/testing.dart';
 import 'package:examples_shared/ui.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -129,6 +130,58 @@ void main() {
     expect(find.text('Not allowed on this device'), findsOneWidget);
     await tapKey(tester, 'review-transfer');
     expect(find.text('The bank declined this transfer'), findsOneWidget);
+  });
+
+  testWidgets('iOS: denied Face ID offers no attestation choices',
+      (tester) async {
+    await useTallView(tester);
+    final h = Harness(platform: DevicePlatform.ios);
+    final available = h.fake.availability;
+    await tester.pumpWidget(BankingApp(services: h.services));
+    await tester.pumpAndSettle();
+    await tapKey(tester, 'send-code');
+    await tapKey(tester, 'use-sms-code');
+    // The silent device key is created first, then the approval key's prompt
+    // is denied.
+    h.fake.availability = BiometricAvailability(
+        canAuthenticate: false,
+        hasEnrolledBiometrics: true,
+        availableBiometrics: [],
+        reason: 'Face ID denied');
+    await tapKey(tester, 'bind-device');
+    expect(find.text('Retry with a new challenge'), findsNothing);
+    expect(
+        find.text('Continue without attestation (tier B max)'), findsNothing);
+
+    // Checking again shows what blocks onboarding.
+    await tester.ensureVisible(find.text('Check again').last);
+    await tester.tap(find.text('Check again').last);
+    await tester.pumpAndSettle();
+    expect(find.text('Biometrics are unavailable: Face ID denied.'),
+        findsOneWidget);
+
+    // Allowed in Settings: onboarding continues.
+    h.fake.availability = available;
+    await tester.tap(find.text('Check again').last);
+    await tester.pumpAndSettle();
+    await tapKey(tester, 'bind-device');
+    expect(find.text('Hi, Alex'), findsOneWidget);
+
+    // Re-verification offers a plain retry.
+    h.fake.simulateBiometricEnrollmentChange();
+    await startTransfer(tester, '1250');
+    await tapKey(tester, 'approve');
+    await tapKey(tester, 'go-reverify');
+    await tapKey(tester, 'reverify-send-code');
+    await tapKey(tester, 'use-sms-code');
+    h.fake.enqueueResult(FakeOperation.createKeys, BiometricError.notAvailable);
+    await tapKey(tester, 'reverify-finish');
+    expect(
+        find.text('Continue without attestation (tier B max)'), findsNothing);
+    await tester.ensureVisible(find.text('Try again'));
+    await tester.tap(find.text('Try again'));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('reverify-success')), findsOneWidget);
   });
 
   testWidgets('Windows: no background refresh; the banner explains why',

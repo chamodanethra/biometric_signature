@@ -326,7 +326,8 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
       }
       final guidance = guidanceFor(error.code);
       final recheck = error.code == BiometricError.passcodeNotSet ||
-          error.code == BiometricError.notEnrolled;
+          error.code == BiometricError.notEnrolled ||
+          error.code == BiometricError.notAvailable;
       return ErrorBanner(
         guidance: guidance,
         rawMessage: '${error.alias}: ${error.message}',
