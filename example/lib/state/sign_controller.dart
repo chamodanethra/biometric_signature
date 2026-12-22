@@ -96,6 +96,9 @@ class SignController extends ExplorerController {
   /// `CreateSignatureConfig.cancelButtonText`.
   final TextEditingController cancelButtonText = TextEditingController();
 
+  /// `CreateSignatureConfig.fallbackButtonText`.
+  final TextEditingController fallbackButtonText = TextEditingController();
+
   /// Last result.
   SignatureResult? result;
 
@@ -146,6 +149,7 @@ class SignController extends ExplorerController {
         promptSubtitle: ExplorerController.optionalText(promptSubtitle),
         promptDescription: ExplorerController.optionalText(promptDescription),
         cancelButtonText: ExplorerController.optionalText(cancelButtonText),
+        fallbackButtonText: ExplorerController.optionalText(fallbackButtonText),
         allowDeviceCredentials: allowDeviceCredentials,
       );
 
@@ -270,6 +274,7 @@ class SignController extends ExplorerController {
     promptSubtitle.dispose();
     promptDescription.dispose();
     cancelButtonText.dispose();
+    fallbackButtonText.dispose();
     super.dispose();
   }
 }

@@ -27,6 +27,15 @@ sealed interface AuthenticationOutcome {
     ) : AuthenticationOutcome
 }
 
+internal class NegativeButton(cancel: String?, fallback: String?, allowDeviceCredentials: Boolean) {
+    private val fallbackLabel = fallback?.takeIf { !allowDeviceCredentials && it.isNotBlank() }
+    val text = fallbackLabel ?: cancel?.takeIf { it.isNotBlank() } ?: "Cancel"
+    val isFallback = fallbackLabel != null
+}
+
+internal class PromptException(message: String, code: Int, val button: NegativeButton) :
+    SecurityException(message, Throwable(code.toString()))
+
 class BiometricPromptHelper(private val appContext: Context) {
 
     /** Android advertises hardware even when it cannot be used by an app. */
@@ -125,12 +134,12 @@ class BiometricPromptHelper(private val appContext: Context) {
         }
     }
 
-    suspend fun authenticate(
+    internal suspend fun authenticate(
         activity: FragmentActivity,
         title: String,
         subtitle: String?,
         description: String?,
-        cancelText: String,
+        button: NegativeButton,
         allowDeviceCredentials: Boolean,
         cryptoObject: BiometricPrompt.CryptoObject?,
         // Key operations always use STRONG, even when enforcing a prompt
@@ -177,9 +186,9 @@ class BiometricPromptHelper(private val appContext: Context) {
 
             override fun onAuthenticationError(errorCode: Int, errString: CharSequence) = settle {
                 cont.resumeWithException(
-                    SecurityException(
+                    PromptException(
                         "$errString [src=prompt cred=$allowDeviceCredentials]",
-                        Throwable(errorCode.toString())
+                        errorCode, button
                     )
                 )
             }
@@ -194,7 +203,7 @@ class BiometricPromptHelper(private val appContext: Context) {
                 if (!subtitle.isNullOrBlank()) setSubtitle(subtitle)
                 if (!description.isNullOrBlank()) setDescription(description)
                 if (!(allowDeviceCredentials && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R)) {
-                    setNegativeButtonText(cancelText)
+                    setNegativeButtonText(button.text)
                 }
             }
             .build()

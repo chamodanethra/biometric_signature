@@ -57,6 +57,13 @@ class PromptScreen extends StatelessWidget {
                     platforms: mobileAndMac,
                     controller: c.cancelButtonText,
                   ),
+                  ArgTextField(
+                    key: const ValueKey('prompt.fallbackButtonText'),
+                    name: 'config.fallbackButtonText',
+                    platforms: mobileAndMac,
+                    controller: c.fallbackButtonText,
+                    helper: 'Only used for biometric-only prompts.',
+                  ),
                   OptionSwitch(
                     key: const ValueKey('prompt.allowDeviceCredentials'),
                     name: 'config.allowDeviceCredentials',

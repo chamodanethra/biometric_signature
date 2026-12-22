@@ -33,6 +33,7 @@ void main() {
             TracedApi.createKeysConfigArg(CreateKeysConfig(
               keyTypes: [KeyType.mlDsa65, KeyType.ecdsaP256],
               enforceBiometric: true,
+              fallbackButtonText: 'Other',
               attestationChallenge: Uint8List.fromList([1, 2, 3]),
             ))!,
           ),
@@ -52,6 +53,7 @@ Future<KeyCreationResult> reproduce() {
     config: CreateKeysConfig(
       keyTypes: [KeyType.mlDsa65, KeyType.ecdsaP256],
       enforceBiometric: true,
+      fallbackButtonText: 'Other',
       attestationChallenge: base64.decode('AQID'),
     ),
     keyFormat: KeyFormat.pem,

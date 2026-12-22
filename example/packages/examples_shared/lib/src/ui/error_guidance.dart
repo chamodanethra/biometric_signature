@@ -107,6 +107,15 @@ ErrorGuidance guidanceFor(BiometricError? code) {
         isTransient: true,
         emittedOn: _all,
       );
+    case BiometricError.userFallback:
+      return ErrorGuidance(
+        code: c,
+        title: 'Fallback selected',
+        message: 'You tapped the fallback button.',
+        action: RecoveryAction.retry,
+        isTransient: true,
+        emittedOn: _mobileAndMac,
+      );
     case BiometricError.notAvailable:
       return ErrorGuidance(
         code: c,
@@ -222,8 +231,7 @@ ErrorGuidance guidanceFor(BiometricError? code) {
       return ErrorGuidance(
         code: c,
         title: 'Interrupted',
-        message: 'The system closed the prompt, for example because the app '
-            'went to the background. Try again.',
+        message: 'The system closed the prompt. Try again.',
         action: RecoveryAction.retry,
         isTransient: true,
         emittedOn: _mobileAndMac,

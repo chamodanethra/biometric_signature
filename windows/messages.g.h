@@ -131,7 +131,8 @@ enum class BiometricError {
   kSecurityUpdateRequired = 10,
   // Biometric authentication is not supported on this device/OS version.
   kNotSupported = 11,
-  // The system canceled the operation (e.g., app went to background).
+  // The system canceled the operation (e.g., app went to background on iOS).
+  // Android usually reports backgrounding as [userCanceled].
   kSystemCanceled = 12,
   // Failed to show the biometric prompt (e.g., activity not available).
   kPromptError = 13,
@@ -169,7 +170,10 @@ enum class BiometricError {
   kAuthenticationFailed = 16,
   // The prompt could not be shown because UI is not currently allowed
   // (e.g. the app is backgrounded). Works again once the app is foreground.
-  kNotInteractive = 17
+  kNotInteractive = 17,
+  // The user tapped the fallback button. Only returned when
+  // `fallbackButtonText` is in effect. Cancel buttons return [userCanceled].
+  kUserFallback = 18
 };
 
 // Where a key's private material is stored and used.
@@ -847,7 +851,8 @@ class CreateKeysConfig {
     const bool* fail_if_exists,
     const bool* require_authentication,
     const std::vector<uint8_t>* attestation_challenge,
-    const AttestationMode* attestation_mode);
+    const AttestationMode* attestation_mode,
+    const std::string* fallback_button_text);
 
   // The key types `createKeys` may create, in order of preference.
   // Defaults to `[KeyType.rsa2048]`.
@@ -1030,6 +1035,15 @@ class CreateKeysConfig {
   void set_attestation_mode(const AttestationMode* value_arg);
   void set_attestation_mode(const AttestationMode& value_arg);
 
+  // [Android/iOS/macOS] Optional label for the fallback button.
+  // Overrides [cancelButtonText] on Android. Apple platforms keep Cancel
+  // separate and decide when to show the fallback button. Tapping the
+  // button returns [BiometricError.userFallback].
+  // Ignored when [useDeviceCredentials] is true or the label is blank.
+  const std::string* fallback_button_text() const;
+  void set_fallback_button_text(const std::string_view* value_arg);
+  void set_fallback_button_text(std::string_view value_arg);
+
  private:
   static CreateKeysConfig FromEncodableList(const flutter::EncodableList& list);
   flutter::EncodableList ToEncodableList() const;
@@ -1047,6 +1061,7 @@ class CreateKeysConfig {
   std::optional<bool> require_authentication_;
   std::optional<std::vector<uint8_t>> attestation_challenge_;
   std::optional<AttestationMode> attestation_mode_;
+  std::optional<std::string> fallback_button_text_;
 };
 
 
@@ -1065,7 +1080,8 @@ class CreateSignatureConfig {
     const std::string* prompt_subtitle,
     const std::string* prompt_description,
     const std::string* cancel_button_text,
-    const bool* allow_device_credentials);
+    const bool* allow_device_credentials,
+    const std::string* fallback_button_text);
 
   // [Android] Subtitle text for the biometric prompt.
   const std::string* prompt_subtitle() const;
@@ -1088,6 +1104,17 @@ class CreateSignatureConfig {
   void set_allow_device_credentials(const bool* value_arg);
   void set_allow_device_credentials(bool value_arg);
 
+  // [Android/iOS/macOS] Optional label for the fallback button.
+  // Overrides [cancelButtonText] on Android. Apple platforms keep Cancel
+  // separate and decide when to show the fallback button. Tapping the
+  // button returns [BiometricError.userFallback].
+  // Ignored when [allowDeviceCredentials] is true or the label is blank.
+  // Apple requires a known biometric-only key and ignores this label during
+  // legacy RSA migration.
+  const std::string* fallback_button_text() const;
+  void set_fallback_button_text(const std::string_view* value_arg);
+  void set_fallback_button_text(std::string_view value_arg);
+
  private:
   static CreateSignatureConfig FromEncodableList(const flutter::EncodableList& list);
   flutter::EncodableList ToEncodableList() const;
@@ -1097,6 +1124,7 @@ class CreateSignatureConfig {
   std::optional<std::string> prompt_description_;
   std::optional<std::string> cancel_button_text_;
   std::optional<bool> allow_device_credentials_;
+  std::optional<std::string> fallback_button_text_;
 };
 
 
@@ -1117,7 +1145,8 @@ class DecryptConfig {
     const std::string* prompt_description,
     const std::string* cancel_button_text,
     const bool* allow_device_credentials,
-    const std::vector<uint8_t>* info);
+    const std::vector<uint8_t>* info,
+    const std::string* fallback_button_text);
 
   // [Android] Subtitle text for the biometric prompt.
   const std::string* prompt_subtitle() const;
@@ -1154,6 +1183,17 @@ class DecryptConfig {
   void set_info(const std::vector<uint8_t>* value_arg);
   void set_info(const std::vector<uint8_t>& value_arg);
 
+  // [Android/iOS/macOS] Optional label for the fallback button.
+  // Overrides [cancelButtonText] on Android. Apple platforms keep Cancel
+  // separate and decide when to show the fallback button. Tapping the
+  // button returns [BiometricError.userFallback].
+  // Ignored when [allowDeviceCredentials] is true or the label is blank.
+  // Apple requires a known biometric-only key and ignores this label during
+  // legacy RSA migration or X-Wing decryption.
+  const std::string* fallback_button_text() const;
+  void set_fallback_button_text(const std::string_view* value_arg);
+  void set_fallback_button_text(std::string_view value_arg);
+
  private:
   static DecryptConfig FromEncodableList(const flutter::EncodableList& list);
   flutter::EncodableList ToEncodableList() const;
@@ -1164,6 +1204,7 @@ class DecryptConfig {
   std::optional<std::string> cancel_button_text_;
   std::optional<bool> allow_device_credentials_;
   std::optional<std::vector<uint8_t>> info_;
+  std::optional<std::string> fallback_button_text_;
 };
 
 
@@ -1183,7 +1224,8 @@ class SimplePromptConfig {
     const std::string* description,
     const std::string* cancel_button_text,
     const bool* allow_device_credentials,
-    const BiometricStrength* biometric_strength);
+    const BiometricStrength* biometric_strength,
+    const std::string* fallback_button_text);
 
   // [Android] Subtitle text displayed below the title in the biometric prompt.
   const std::string* subtitle() const;
@@ -1230,6 +1272,15 @@ class SimplePromptConfig {
   void set_biometric_strength(const BiometricStrength* value_arg);
   void set_biometric_strength(const BiometricStrength& value_arg);
 
+  // [Android/iOS/macOS] Optional label for the fallback button.
+  // Overrides [cancelButtonText] on Android. Apple platforms keep Cancel
+  // separate and decide when to show the fallback button. Tapping the
+  // button returns [BiometricError.userFallback].
+  // Ignored when [allowDeviceCredentials] is true or the label is blank.
+  const std::string* fallback_button_text() const;
+  void set_fallback_button_text(const std::string_view* value_arg);
+  void set_fallback_button_text(std::string_view value_arg);
+
  private:
   static SimplePromptConfig FromEncodableList(const flutter::EncodableList& list);
   flutter::EncodableList ToEncodableList() const;
@@ -1240,6 +1291,7 @@ class SimplePromptConfig {
   std::optional<std::string> cancel_button_text_;
   std::optional<bool> allow_device_credentials_;
   std::optional<BiometricStrength> biometric_strength_;
+  std::optional<std::string> fallback_button_text_;
 };
 
 

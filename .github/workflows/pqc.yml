@@ -72,6 +72,13 @@ jobs:
         with:
           go-version: '1.26.x'
           cache: false
+      - name: Test Apple prompt and error handling
+        run: |
+          flutter precache --macos
+          F="$FLUTTER_ROOT/bin/cache/artifacts/engine/darwin-x64/FlutterMacOS.xcframework/macos-arm64_x86_64"
+          swift test --package-path ios/biometric_signature --scratch-path "$RUNNER_TEMP/biometric-tests" \
+            -Xswiftc -target -Xswiftc "$(uname -m)-apple-macosx14.0" \
+            -Xswiftc "-F$F" -Xlinker "-F$F" -Xlinker -rpath -Xlinker "$F"
       - name: Check Apple key lifecycle, CryptoKit and portable engines
         run: bash tool/check_xwing_apple.sh
       - name: Compile README senders and cross-check independent implementations

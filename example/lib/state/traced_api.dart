@@ -134,6 +134,7 @@ class TracedApi {
           'promptSubtitle': _str(c.promptSubtitle),
           'promptDescription': _str(c.promptDescription),
           'cancelButtonText': _str(c.cancelButtonText),
+          'fallbackButtonText': _str(c.fallbackButtonText),
           'failIfExists': _bool(c.failIfExists),
           'requireAuthentication': _bool(c.requireAuthentication),
           'attestationChallenge': _bytes(c.attestationChallenge),
@@ -145,6 +146,7 @@ class TracedApi {
           'promptSubtitle': _str(c.promptSubtitle),
           'promptDescription': _str(c.promptDescription),
           'cancelButtonText': _str(c.cancelButtonText),
+          'fallbackButtonText': _str(c.fallbackButtonText),
           'allowDeviceCredentials': _bool(c.allowDeviceCredentials),
         });
 
@@ -154,6 +156,7 @@ class TracedApi {
           'promptSubtitle': _str(c.promptSubtitle),
           'promptDescription': _str(c.promptDescription),
           'cancelButtonText': _str(c.cancelButtonText),
+          'fallbackButtonText': _str(c.fallbackButtonText),
           'allowDeviceCredentials': _bool(c.allowDeviceCredentials),
           'info': _bytes(c.info),
         });
@@ -164,6 +167,7 @@ class TracedApi {
           'subtitle': _str(c.subtitle),
           'description': _str(c.description),
           'cancelButtonText': _str(c.cancelButtonText),
+          'fallbackButtonText': _str(c.fallbackButtonText),
           'allowDeviceCredentials': _bool(c.allowDeviceCredentials),
           'biometricStrength': _enum('BiometricStrength', c.biometricStrength),
         });

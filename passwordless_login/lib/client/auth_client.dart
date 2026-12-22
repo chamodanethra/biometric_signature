@@ -613,6 +613,7 @@ class AuthClient {
     onProgress?.call(attest
         ? 'Creating the key in secure hardware with attestation…'
         : 'Creating the key…');
+    var attestationRequested = attest;
     var result = await api.createKeys(
       keyAlias: alias,
       promptMessage: promptMessage,
@@ -631,6 +632,7 @@ class AuthClient {
       }
       onProgress?.call('This keystore cannot attest; creating an '
           'unattested key…');
+      attestationRequested = false;
       result = await api.createKeys(
         keyAlias: alias,
         promptMessage: promptMessage,
@@ -640,7 +642,10 @@ class AuthClient {
     final publicKey = result.publicKey;
     if (result.code != BiometricError.success) {
       return _pluginFailure(result.code, result.error,
-          notAvailableRetry: RetryKind.freshChallenge);
+          // Without a challenge, notAvailable is not about attestation.
+          notAvailableRetry: attestationRequested
+              ? RetryKind.freshChallenge
+              : RetryKind.again);
     }
     if (publicKey == null) {
       return Retryable(guidanceFor(BiometricError.unknown),

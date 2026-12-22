@@ -319,6 +319,12 @@ class _DecryptOptions extends StatelessWidget {
             platforms: mobileAndMac,
             controller: c.cancelButtonText,
           ),
+          ArgTextField(
+            name: 'config.fallbackButtonText',
+            platforms: mobileAndMac,
+            controller: c.fallbackButtonText,
+            helper: 'Only used for biometric-only prompts.',
+          ),
           if (c.payloadError != null)
             CapabilityBanner(
               key: const ValueKey('decrypt.payloadError'),

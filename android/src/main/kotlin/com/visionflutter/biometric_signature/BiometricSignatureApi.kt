@@ -179,7 +179,10 @@ enum class BiometricError(val raw: Int) {
   SECURITY_UPDATE_REQUIRED(10),
   /** Biometric authentication is not supported on this device/OS version. */
   NOT_SUPPORTED(11),
-  /** The system canceled the operation (e.g., app went to background). */
+  /**
+   * The system canceled the operation (e.g., app went to background on iOS).
+   * Android usually reports backgrounding as [userCanceled].
+   */
   SYSTEM_CANCELED(12),
   /** Failed to show the biometric prompt (e.g., activity not available). */
   PROMPT_ERROR(13),
@@ -223,7 +226,12 @@ enum class BiometricError(val raw: Int) {
    * The prompt could not be shown because UI is not currently allowed
    * (e.g. the app is backgrounded). Works again once the app is foreground.
    */
-  NOT_INTERACTIVE(17);
+  NOT_INTERACTIVE(17),
+  /**
+   * The user tapped the fallback button. Only returned when
+   * `fallbackButtonText` is in effect. Cancel buttons return [userCanceled].
+   */
+  USER_FALLBACK(18);
 
   companion object {
     fun ofRaw(raw: Int): BiometricError? {
@@ -1095,7 +1103,15 @@ data class CreateKeysConfig (
    * provided but the key cannot be attested. Defaults to
    * [AttestationMode.enforceOnChallenge]. Has no effect without a challenge.
    */
-  val attestationMode: AttestationMode? = null
+  val attestationMode: AttestationMode? = null,
+  /**
+   * [Android/iOS/macOS] Optional label for the fallback button.
+   * Overrides [cancelButtonText] on Android. Apple platforms keep Cancel
+   * separate and decide when to show the fallback button. Tapping the
+   * button returns [BiometricError.userFallback].
+   * Ignored when [useDeviceCredentials] is true or the label is blank.
+   */
+  val fallbackButtonText: String? = null
 )
  {
   companion object {
@@ -1112,7 +1128,8 @@ data class CreateKeysConfig (
       val requireAuthentication = pigeonVar_list[9] as Boolean?
       val attestationChallenge = pigeonVar_list[10] as ByteArray?
       val attestationMode = pigeonVar_list[11] as AttestationMode?
-      return CreateKeysConfig(keyTypes, enforceBiometric, setInvalidatedByBiometricEnrollment, useDeviceCredentials, decryptionAlgorithms, promptSubtitle, promptDescription, cancelButtonText, failIfExists, requireAuthentication, attestationChallenge, attestationMode)
+      val fallbackButtonText = pigeonVar_list[12] as String?
+      return CreateKeysConfig(keyTypes, enforceBiometric, setInvalidatedByBiometricEnrollment, useDeviceCredentials, decryptionAlgorithms, promptSubtitle, promptDescription, cancelButtonText, failIfExists, requireAuthentication, attestationChallenge, attestationMode, fallbackButtonText)
     }
   }
   fun toList(): List<Any?> {
@@ -1129,6 +1146,7 @@ data class CreateKeysConfig (
       requireAuthentication,
       attestationChallenge,
       attestationMode,
+      fallbackButtonText,
     )
   }
   override fun equals(other: Any?): Boolean {
@@ -1161,7 +1179,17 @@ data class CreateSignatureConfig (
    */
   val cancelButtonText: String? = null,
   /** [Android] Whether to allow device credentials (PIN/pattern) as fallback. */
-  val allowDeviceCredentials: Boolean? = null
+  val allowDeviceCredentials: Boolean? = null,
+  /**
+   * [Android/iOS/macOS] Optional label for the fallback button.
+   * Overrides [cancelButtonText] on Android. Apple platforms keep Cancel
+   * separate and decide when to show the fallback button. Tapping the
+   * button returns [BiometricError.userFallback].
+   * Ignored when [allowDeviceCredentials] is true or the label is blank.
+   * Apple requires a known biometric-only key and ignores this label during
+   * legacy RSA migration.
+   */
+  val fallbackButtonText: String? = null
 )
  {
   companion object {
@@ -1170,7 +1198,8 @@ data class CreateSignatureConfig (
       val promptDescription = pigeonVar_list[1] as String?
       val cancelButtonText = pigeonVar_list[2] as String?
       val allowDeviceCredentials = pigeonVar_list[3] as Boolean?
-      return CreateSignatureConfig(promptSubtitle, promptDescription, cancelButtonText, allowDeviceCredentials)
+      val fallbackButtonText = pigeonVar_list[4] as String?
+      return CreateSignatureConfig(promptSubtitle, promptDescription, cancelButtonText, allowDeviceCredentials, fallbackButtonText)
     }
   }
   fun toList(): List<Any?> {
@@ -1179,6 +1208,7 @@ data class CreateSignatureConfig (
       promptDescription,
       cancelButtonText,
       allowDeviceCredentials,
+      fallbackButtonText,
     )
   }
   override fun equals(other: Any?): Boolean {
@@ -1225,7 +1255,17 @@ data class DecryptConfig (
    * a non-empty value with such a key returns [BiometricError.invalidInput]
    * before any prompt.
    */
-  val info: ByteArray? = null
+  val info: ByteArray? = null,
+  /**
+   * [Android/iOS/macOS] Optional label for the fallback button.
+   * Overrides [cancelButtonText] on Android. Apple platforms keep Cancel
+   * separate and decide when to show the fallback button. Tapping the
+   * button returns [BiometricError.userFallback].
+   * Ignored when [allowDeviceCredentials] is true or the label is blank.
+   * Apple requires a known biometric-only key and ignores this label during
+   * legacy RSA migration or X-Wing decryption.
+   */
+  val fallbackButtonText: String? = null
 )
  {
   companion object {
@@ -1235,7 +1275,8 @@ data class DecryptConfig (
       val cancelButtonText = pigeonVar_list[2] as String?
       val allowDeviceCredentials = pigeonVar_list[3] as Boolean?
       val info = pigeonVar_list[4] as ByteArray?
-      return DecryptConfig(promptSubtitle, promptDescription, cancelButtonText, allowDeviceCredentials, info)
+      val fallbackButtonText = pigeonVar_list[5] as String?
+      return DecryptConfig(promptSubtitle, promptDescription, cancelButtonText, allowDeviceCredentials, info, fallbackButtonText)
     }
   }
   fun toList(): List<Any?> {
@@ -1245,6 +1286,7 @@ data class DecryptConfig (
       cancelButtonText,
       allowDeviceCredentials,
       info,
+      fallbackButtonText,
     )
   }
   override fun equals(other: Any?): Boolean {
@@ -1302,7 +1344,15 @@ data class SimplePromptConfig (
    *
    * Default: strong
    */
-  val biometricStrength: BiometricStrength? = null
+  val biometricStrength: BiometricStrength? = null,
+  /**
+   * [Android/iOS/macOS] Optional label for the fallback button.
+   * Overrides [cancelButtonText] on Android. Apple platforms keep Cancel
+   * separate and decide when to show the fallback button. Tapping the
+   * button returns [BiometricError.userFallback].
+   * Ignored when [allowDeviceCredentials] is true or the label is blank.
+   */
+  val fallbackButtonText: String? = null
 )
  {
   companion object {
@@ -1312,7 +1362,8 @@ data class SimplePromptConfig (
       val cancelButtonText = pigeonVar_list[2] as String?
       val allowDeviceCredentials = pigeonVar_list[3] as Boolean?
       val biometricStrength = pigeonVar_list[4] as BiometricStrength?
-      return SimplePromptConfig(subtitle, description, cancelButtonText, allowDeviceCredentials, biometricStrength)
+      val fallbackButtonText = pigeonVar_list[5] as String?
+      return SimplePromptConfig(subtitle, description, cancelButtonText, allowDeviceCredentials, biometricStrength, fallbackButtonText)
     }
   }
   fun toList(): List<Any?> {
@@ -1322,6 +1373,7 @@ data class SimplePromptConfig (
       cancelButtonText,
       allowDeviceCredentials,
       biometricStrength,
+      fallbackButtonText,
     )
   }
   override fun equals(other: Any?): Boolean {

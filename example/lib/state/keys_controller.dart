@@ -142,6 +142,9 @@ class KeysController extends ExplorerController {
   /// `CreateKeysConfig.cancelButtonText`.
   final TextEditingController cancelButtonText = TextEditingController();
 
+  /// `CreateKeysConfig.fallbackButtonText`.
+  final TextEditingController fallbackButtonText = TextEditingController();
+
   /// Last result.
   KeyCreationResult? result;
 
@@ -168,6 +171,7 @@ class KeysController extends ExplorerController {
         promptSubtitle: ExplorerController.optionalText(promptSubtitle),
         promptDescription: ExplorerController.optionalText(promptDescription),
         cancelButtonText: ExplorerController.optionalText(cancelButtonText),
+        fallbackButtonText: ExplorerController.optionalText(fallbackButtonText),
         failIfExists: failIfExists,
         requireAuthentication: requireAuthentication,
         attestationChallenge: challenge,
@@ -277,6 +281,7 @@ class KeysController extends ExplorerController {
     promptSubtitle.dispose();
     promptDescription.dispose();
     cancelButtonText.dispose();
+    fallbackButtonText.dispose();
     super.dispose();
   }
 }

@@ -106,6 +106,47 @@ void main() {
           throwsA(isA<BankError>().having(
               (e) => e.message, 'message', contains('could not attest'))));
     });
+
+    // The results of each createKeys call for the approval key, and whether
+    // the failure is about attestation.
+    for (final (name, platform, results, attestationNotReady) in [
+      (
+        'with a challenge',
+        DevicePlatform.android,
+        [BiometricError.notAvailable],
+        true
+      ),
+      (
+        'in the automatic retry without a challenge',
+        DevicePlatform.android,
+        [BiometricError.notSupported, BiometricError.notAvailable],
+        false
+      ),
+      (
+        'on iOS, which never gets a challenge',
+        DevicePlatform.ios,
+        [BiometricError.notAvailable],
+        false
+      ),
+    ]) {
+      test('notAvailable $name: attestationNotReady is $attestationNotReady',
+          () async {
+        final h = Harness(platform: platform);
+        for (final code in results) {
+          h.fake.enqueueResult(FakeOperation.createKeys, code);
+        }
+        await expectLater(
+          h.services.keys.createApprovalKey(
+              challenge: List.filled(32, 1), allowDeviceCredential: false),
+          throwsA(isA<KeySetupException>()
+              .having((e) => e.code, 'code', BiometricError.notAvailable)
+              .having((e) => e.attestationNotReady, 'attestationNotReady',
+                  attestationNotReady)),
+        );
+        expect(h.fake.calls.where((c) => c.method == 'createKeys'),
+            hasLength(results.length));
+      });
+    }
   });
 
   group('tiers', () {

@@ -112,7 +112,8 @@ enum BiometricError {
   /// Biometric authentication is not supported on this device/OS version.
   notSupported,
 
-  /// The system canceled the operation (e.g., app went to background).
+  /// The system canceled the operation (e.g., app went to background on iOS).
+  /// Android usually reports backgrounding as [userCanceled].
   systemCanceled,
 
   /// Failed to show the biometric prompt (e.g., activity not available).
@@ -156,6 +157,10 @@ enum BiometricError {
   /// The prompt could not be shown because UI is not currently allowed
   /// (e.g. the app is backgrounded). Works again once the app is foreground.
   notInteractive,
+
+  /// The user tapped the fallback button. Only returned when
+  /// `fallbackButtonText` is in effect. Cancel buttons return [userCanceled].
+  userFallback,
 }
 
 /// Where a key's private material is stored and used.
@@ -704,6 +709,13 @@ class CreateKeysConfig {
   /// provided but the key cannot be attested. Defaults to
   /// [AttestationMode.enforceOnChallenge]. Has no effect without a challenge.
   AttestationMode? attestationMode;
+
+  /// [Android/iOS/macOS] Optional label for the fallback button.
+  /// Overrides [cancelButtonText] on Android. Apple platforms keep Cancel
+  /// separate and decide when to show the fallback button. Tapping the
+  /// button returns [BiometricError.userFallback].
+  /// Ignored when [useDeviceCredentials] is true or the label is blank.
+  String? fallbackButtonText;
 }
 
 /// Configuration for signature creation (all platforms).
@@ -724,6 +736,15 @@ class CreateSignatureConfig {
 
   /// [Android] Whether to allow device credentials (PIN/pattern) as fallback.
   bool? allowDeviceCredentials;
+
+  /// [Android/iOS/macOS] Optional label for the fallback button.
+  /// Overrides [cancelButtonText] on Android. Apple platforms keep Cancel
+  /// separate and decide when to show the fallback button. Tapping the
+  /// button returns [BiometricError.userFallback].
+  /// Ignored when [allowDeviceCredentials] is true or the label is blank.
+  /// Apple requires a known biometric-only key and ignores this label during
+  /// legacy RSA migration.
+  String? fallbackButtonText;
 }
 
 /// Configuration for decryption (all platforms).
@@ -759,6 +780,15 @@ class DecryptConfig {
   /// a non-empty value with such a key returns [BiometricError.invalidInput]
   /// before any prompt.
   Uint8List? info;
+
+  /// [Android/iOS/macOS] Optional label for the fallback button.
+  /// Overrides [cancelButtonText] on Android. Apple platforms keep Cancel
+  /// separate and decide when to show the fallback button. Tapping the
+  /// button returns [BiometricError.userFallback].
+  /// Ignored when [allowDeviceCredentials] is true or the label is blank.
+  /// Apple requires a known biometric-only key and ignores this label during
+  /// legacy RSA migration or X-Wing decryption.
+  String? fallbackButtonText;
 }
 
 /// Output format for public keys.
@@ -1053,6 +1083,13 @@ class SimplePromptConfig {
   ///
   /// Default: strong
   BiometricStrength? biometricStrength;
+
+  /// [Android/iOS/macOS] Optional label for the fallback button.
+  /// Overrides [cancelButtonText] on Android. Apple platforms keep Cancel
+  /// separate and decide when to show the fallback button. Tapping the
+  /// button returns [BiometricError.userFallback].
+  /// Ignored when [allowDeviceCredentials] is true or the label is blank.
+  String? fallbackButtonText;
 }
 
 /// Result from simple biometric prompt authentication.

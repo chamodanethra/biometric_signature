@@ -556,4 +556,42 @@ void main() {
         (created.arguments['config']! as CreateKeysConfig).attestationChallenge,
         isNull);
   });
+
+  // The results of each createKeys call, and the retry the app offers.
+  for (final (name, platform, results, label) in [
+    (
+      'with a challenge',
+      DevicePlatform.android,
+      [BiometricError.notAvailable],
+      'Start again with a fresh challenge'
+    ),
+    (
+      'in the automatic retry without a challenge',
+      DevicePlatform.android,
+      [BiometricError.notSupported, BiometricError.notAvailable],
+      'Try again'
+    ),
+    (
+      'on iOS, which never gets a challenge',
+      DevicePlatform.ios,
+      [BiometricError.notAvailable],
+      'Try again'
+    ),
+  ]) {
+    testWidgets('notAvailable $name offers "$label"', (tester) async {
+      final services = await pumpApp(tester, platform: platform);
+      await services.server.updatePolicy(
+          services.server.policy.copyWith(requireAttestation: false));
+      for (final code in results) {
+        fake.enqueueResult(FakeOperation.createKeys, code);
+      }
+      await tapKey(tester, 'create-account');
+      await tester.enterText(find.byKey(const Key('username')), 'erin');
+      await tapKey(tester, 'register-submit');
+      expect(fake.calls.where((c) => c.method == 'createKeys'),
+          hasLength(results.length));
+      await tapText(tester, label);
+      expect(find.text('Account created'), findsOneWidget);
+    });
+  }
 }

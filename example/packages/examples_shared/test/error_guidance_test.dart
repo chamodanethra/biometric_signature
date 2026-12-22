@@ -5,7 +5,7 @@ import 'package:flutter_test/flutter_test.dart';
 
 void main() {
   test('every BiometricError has non-empty guidance', () {
-    expect(BiometricError.values, hasLength(18));
+    expect(BiometricError.values, hasLength(19));
     for (final code in BiometricError.values) {
       final g = guidanceFor(code);
       expect(g.code, code);

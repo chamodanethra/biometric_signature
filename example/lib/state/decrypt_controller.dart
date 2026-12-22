@@ -80,6 +80,9 @@ class DecryptController extends ExplorerController {
   /// `DecryptConfig.cancelButtonText`.
   final TextEditingController cancelButtonText = TextEditingController();
 
+  /// `DecryptConfig.fallbackButtonText`.
+  final TextEditingController fallbackButtonText = TextEditingController();
+
   /// Alias the [scheme] was resolved for.
   KeyAlias? schemeAlias;
 
@@ -285,6 +288,7 @@ class DecryptController extends ExplorerController {
       promptSubtitle: ExplorerController.optionalText(promptSubtitle),
       promptDescription: ExplorerController.optionalText(promptDescription),
       cancelButtonText: ExplorerController.optionalText(cancelButtonText),
+      fallbackButtonText: ExplorerController.optionalText(fallbackButtonText),
       allowDeviceCredentials: allowDeviceCredentials,
       info: hpkeInfoBytes,
     );
@@ -334,6 +338,7 @@ class DecryptController extends ExplorerController {
     promptSubtitle.dispose();
     promptDescription.dispose();
     cancelButtonText.dispose();
+    fallbackButtonText.dispose();
     super.dispose();
   }
 }

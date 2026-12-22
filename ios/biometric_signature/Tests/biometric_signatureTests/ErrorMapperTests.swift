@@ -1,0 +1,80 @@
+import LocalAuthentication
+import Security
+import XCTest
+@testable import biometric_signature
+
+final class ErrorMapperTests: XCTestCase {
+    typealias Buttons = BiometricSignaturePlugin.PromptButtons
+
+    func testFallbackTitleRespectsCredentialPolicy() {
+        let withCredentials = LAContext()
+        withCredentials.localizedFallbackTitle = ""
+        Buttons(cancel: "Close", fallback: "Other", allowDeviceCredentials: true).apply(to: withCredentials)
+        XCTAssertEqual(withCredentials.localizedFallbackTitle, "")
+        XCTAssertEqual(withCredentials.localizedCancelTitle, "Close")
+
+        let biometricOnly = LAContext()
+        biometricOnly.localizedFallbackTitle = ""
+        Buttons(cancel: "Close", fallback: "Other", allowDeviceCredentials: false).apply(to: biometricOnly)
+        XCTAssertEqual(biometricOnly.localizedFallbackTitle, "Other")
+        XCTAssertEqual(biometricOnly.localizedCancelTitle, "Close")
+    }
+
+    func testPromptDismissalAndFallback() {
+        let plugin = BiometricSignaturePlugin()
+        let cancel = NSError(domain: LAErrorDomain, code: LAError.userCancel.rawValue)
+        let fallback = NSError(domain: LAErrorDomain, code: LAError.userFallback.rawValue)
+        XCTAssertEqual(plugin.mapLAError(cancel), .userCanceled)
+        XCTAssertEqual(plugin.mapLAError(fallback), .userFallback)
+
+        let wrapped = NSError(domain: NSOSStatusErrorDomain, code: Int(errSecUserCanceled),
+                              userInfo: [NSUnderlyingErrorKey: fallback])
+        XCTAssertEqual(plugin.classifyKeyError(wrapped), .userFallback)
+    }
+
+    func testSystemFallbackWithoutLabelStaysCanceled() {
+        for unrequested in [
+            Buttons(cancel: nil, fallback: nil, allowDeviceCredentials: false),
+            Buttons(cancel: "Close", fallback: "  ", allowDeviceCredentials: false),
+        ] {
+            XCTAssertFalse(unrequested.offersFallback)
+            XCTAssertEqual(unrequested.outcome(.userFallback), .userCanceled)
+            XCTAssertEqual(unrequested.outcome(.lockedOut), .lockedOut)
+        }
+        let offered = Buttons(cancel: nil, fallback: "Other", allowDeviceCredentials: false)
+        XCTAssertTrue(offered.offersFallback)
+        XCTAssertEqual(offered.outcome(.userFallback), .userFallback)
+    }
+
+    func testFallbackLabelIgnoredWithDeviceCredentials() {
+        let buttons = Buttons(cancel: nil, fallback: "Other", allowDeviceCredentials: true)
+        XCTAssertFalse(buttons.offersFallback)
+        XCTAssertEqual(buttons.outcome(.userFallback), .userCanceled)
+
+        let context = LAContext()
+        context.localizedFallbackTitle = ""
+        buttons.apply(to: context)
+        XCTAssertEqual(context.localizedFallbackTitle, "")
+    }
+
+    func testOnlyKnownBiometricKeysOfferFallback() {
+        let buttons = Buttons(cancel: "Close", fallback: "Other", allowDeviceCredentials: false)
+        XCTAssertTrue(buttons.forKey(usesDeviceCredentials: false).offersFallback)
+        for policy: Bool? in [true, nil] {
+            let restricted = buttons.forKey(usesDeviceCredentials: policy)
+            XCTAssertFalse(restricted.offersFallback)
+            XCTAssertEqual(restricted.outcome(.userFallback), .userCanceled)
+            XCTAssertEqual(restricted.cancel, "Close")
+        }
+    }
+
+    func testPromptFailuresKeepSpecificCodes() {
+        let plugin = BiometricSignaturePlugin()
+        let buttons = Buttons(cancel: nil, fallback: nil, allowDeviceCredentials: false)
+        for (error, code) in [(LAError.biometryLockout, BiometricError.lockedOut),
+                              (.biometryNotEnrolled, .notEnrolled), (.passcodeNotSet, .passcodeNotSet)] {
+            let failure = NSError(domain: LAErrorDomain, code: error.rawValue)
+            XCTAssertEqual(buttons.outcome(plugin.mapLAError(failure)), code)
+        }
+    }
+}

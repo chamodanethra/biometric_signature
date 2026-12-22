@@ -17,7 +17,8 @@ let package = Package(
             dependencies: portable ? ["biometric_signature_xwing"] : [],
             resources: [.process("PrivacyInfo.xcprivacy")],
             swiftSettings: portable ? [.define("BSIG_XWING_PORTABLE")] : []
-        )
+        ),
+        .testTarget(name: "biometric_signatureTests", dependencies: ["biometric_signature"])
     ]
 )
 

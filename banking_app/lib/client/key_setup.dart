@@ -114,7 +114,8 @@ class CreatedKey {
 /// `createKeys` failed.
 class KeySetupException implements Exception {
   /// Creates the exception.
-  const KeySetupException(this.alias, this.code, this.message);
+  const KeySetupException(this.alias, this.code, this.message,
+      {required this.attestationRequested});
 
   /// Alias being created.
   final String alias;
@@ -125,9 +126,14 @@ class KeySetupException implements Exception {
   /// Plugin message.
   final String message;
 
-  /// Attestation keys are not provisioned yet: retry later with a fresh
-  /// challenge, or continue unattested.
-  bool get attestationNotReady => code == BiometricError.notAvailable;
+  /// Whether the failed `createKeys` call included an attestation challenge.
+  final bool attestationRequested;
+
+  /// Attestation keys may not be provisioned yet: retry later with a fresh
+  /// challenge, or continue unattested. Without a challenge, `notAvailable`
+  /// is about biometrics or the key store instead.
+  bool get attestationNotReady =>
+      attestationRequested && code == BiometricError.notAvailable;
 
   @override
   String toString() => 'KeySetupException($alias, ${code.name}): $message';
@@ -222,14 +228,15 @@ class KeySetup {
       config: config(attestationChallenge),
       promptMessage: promptMessage,
     );
+    var attestationRequested = attestationChallenge != null;
     String? note;
-    if (attestationChallenge != null &&
-        result.code == BiometricError.notSupported) {
+    if (attestationRequested && result.code == BiometricError.notSupported) {
       // This keystore cannot attest keys (Android 6, or no attestation
       // support). Attestation never silently degrades, so create the key
       // again without a challenge and tell the bank it is unattested.
       note = 'This device\'s keystore cannot attest keys (notSupported), so '
           'the key was registered without attestation.';
+      attestationRequested = false;
       result = await api.createKeys(
         keyAlias: alias,
         config: config(null),
@@ -239,7 +246,8 @@ class KeySetup {
     final publicKey = result.publicKey;
     if (result.code != BiometricError.success || publicKey == null) {
       throw KeySetupException(alias, result.code ?? BiometricError.unknown,
-          result.error ?? 'createKeys failed');
+          result.error ?? 'createKeys failed',
+          attestationRequested: attestationRequested);
     }
     if (attestationChallenge == null) {
       note ??= attests

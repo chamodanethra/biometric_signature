@@ -203,7 +203,8 @@ enum BiometricError: Int {
   case securityUpdateRequired = 10
   /// Biometric authentication is not supported on this device/OS version.
   case notSupported = 11
-  /// The system canceled the operation (e.g., app went to background).
+  /// The system canceled the operation (e.g., app went to background on iOS).
+  /// Android usually reports backgrounding as [userCanceled].
   case systemCanceled = 12
   /// Failed to show the biometric prompt (e.g., activity not available).
   case promptError = 13
@@ -242,6 +243,9 @@ enum BiometricError: Int {
   /// The prompt could not be shown because UI is not currently allowed
   /// (e.g. the app is backgrounded). Works again once the app is foreground.
   case notInteractive = 17
+  /// The user tapped the fallback button. Only returned when
+  /// `fallbackButtonText` is in effect. Cancel buttons return [userCanceled].
+  case userFallback = 18
 }
 
 /// Where a key's private material is stored and used.
@@ -982,6 +986,12 @@ struct CreateKeysConfig: Hashable {
   /// provided but the key cannot be attested. Defaults to
   /// [AttestationMode.enforceOnChallenge]. Has no effect without a challenge.
   var attestationMode: AttestationMode? = nil
+  /// [Android/iOS/macOS] Optional label for the fallback button.
+  /// Overrides [cancelButtonText] on Android. Apple platforms keep Cancel
+  /// separate and decide when to show the fallback button. Tapping the
+  /// button returns [BiometricError.userFallback].
+  /// Ignored when [useDeviceCredentials] is true or the label is blank.
+  var fallbackButtonText: String? = nil
 
 
   // swift-format-ignore: AlwaysUseLowerCamelCase
@@ -998,6 +1008,7 @@ struct CreateKeysConfig: Hashable {
     let requireAuthentication: Bool? = nilOrValue(pigeonVar_list[9])
     let attestationChallenge: FlutterStandardTypedData? = nilOrValue(pigeonVar_list[10])
     let attestationMode: AttestationMode? = nilOrValue(pigeonVar_list[11])
+    let fallbackButtonText: String? = nilOrValue(pigeonVar_list[12])
 
     return CreateKeysConfig(
       keyTypes: keyTypes,
@@ -1011,7 +1022,8 @@ struct CreateKeysConfig: Hashable {
       failIfExists: failIfExists,
       requireAuthentication: requireAuthentication,
       attestationChallenge: attestationChallenge,
-      attestationMode: attestationMode
+      attestationMode: attestationMode,
+      fallbackButtonText: fallbackButtonText
     )
   }
   func toList() -> [Any?] {
@@ -1028,6 +1040,7 @@ struct CreateKeysConfig: Hashable {
       requireAuthentication,
       attestationChallenge,
       attestationMode,
+      fallbackButtonText,
     ]
   }
   static func == (lhs: CreateKeysConfig, rhs: CreateKeysConfig) -> Bool {
@@ -1052,6 +1065,14 @@ struct CreateSignatureConfig: Hashable {
   var cancelButtonText: String? = nil
   /// [Android] Whether to allow device credentials (PIN/pattern) as fallback.
   var allowDeviceCredentials: Bool? = nil
+  /// [Android/iOS/macOS] Optional label for the fallback button.
+  /// Overrides [cancelButtonText] on Android. Apple platforms keep Cancel
+  /// separate and decide when to show the fallback button. Tapping the
+  /// button returns [BiometricError.userFallback].
+  /// Ignored when [allowDeviceCredentials] is true or the label is blank.
+  /// Apple requires a known biometric-only key and ignores this label during
+  /// legacy RSA migration.
+  var fallbackButtonText: String? = nil
 
 
   // swift-format-ignore: AlwaysUseLowerCamelCase
@@ -1060,12 +1081,14 @@ struct CreateSignatureConfig: Hashable {
     let promptDescription: String? = nilOrValue(pigeonVar_list[1])
     let cancelButtonText: String? = nilOrValue(pigeonVar_list[2])
     let allowDeviceCredentials: Bool? = nilOrValue(pigeonVar_list[3])
+    let fallbackButtonText: String? = nilOrValue(pigeonVar_list[4])
 
     return CreateSignatureConfig(
       promptSubtitle: promptSubtitle,
       promptDescription: promptDescription,
       cancelButtonText: cancelButtonText,
-      allowDeviceCredentials: allowDeviceCredentials
+      allowDeviceCredentials: allowDeviceCredentials,
+      fallbackButtonText: fallbackButtonText
     )
   }
   func toList() -> [Any?] {
@@ -1074,6 +1097,7 @@ struct CreateSignatureConfig: Hashable {
       promptDescription,
       cancelButtonText,
       allowDeviceCredentials,
+      fallbackButtonText,
     ]
   }
   static func == (lhs: CreateSignatureConfig, rhs: CreateSignatureConfig) -> Bool {
@@ -1110,6 +1134,14 @@ struct DecryptConfig: Hashable {
   /// a non-empty value with such a key returns [BiometricError.invalidInput]
   /// before any prompt.
   var info: FlutterStandardTypedData? = nil
+  /// [Android/iOS/macOS] Optional label for the fallback button.
+  /// Overrides [cancelButtonText] on Android. Apple platforms keep Cancel
+  /// separate and decide when to show the fallback button. Tapping the
+  /// button returns [BiometricError.userFallback].
+  /// Ignored when [allowDeviceCredentials] is true or the label is blank.
+  /// Apple requires a known biometric-only key and ignores this label during
+  /// legacy RSA migration or X-Wing decryption.
+  var fallbackButtonText: String? = nil
 
 
   // swift-format-ignore: AlwaysUseLowerCamelCase
@@ -1119,13 +1151,15 @@ struct DecryptConfig: Hashable {
     let cancelButtonText: String? = nilOrValue(pigeonVar_list[2])
     let allowDeviceCredentials: Bool? = nilOrValue(pigeonVar_list[3])
     let info: FlutterStandardTypedData? = nilOrValue(pigeonVar_list[4])
+    let fallbackButtonText: String? = nilOrValue(pigeonVar_list[5])
 
     return DecryptConfig(
       promptSubtitle: promptSubtitle,
       promptDescription: promptDescription,
       cancelButtonText: cancelButtonText,
       allowDeviceCredentials: allowDeviceCredentials,
-      info: info
+      info: info,
+      fallbackButtonText: fallbackButtonText
     )
   }
   func toList() -> [Any?] {
@@ -1135,6 +1169,7 @@ struct DecryptConfig: Hashable {
       cancelButtonText,
       allowDeviceCredentials,
       info,
+      fallbackButtonText,
     ]
   }
   static func == (lhs: DecryptConfig, rhs: DecryptConfig) -> Bool {
@@ -1180,6 +1215,12 @@ struct SimplePromptConfig: Hashable {
   ///
   /// Default: strong
   var biometricStrength: BiometricStrength? = nil
+  /// [Android/iOS/macOS] Optional label for the fallback button.
+  /// Overrides [cancelButtonText] on Android. Apple platforms keep Cancel
+  /// separate and decide when to show the fallback button. Tapping the
+  /// button returns [BiometricError.userFallback].
+  /// Ignored when [allowDeviceCredentials] is true or the label is blank.
+  var fallbackButtonText: String? = nil
 
 
   // swift-format-ignore: AlwaysUseLowerCamelCase
@@ -1189,13 +1230,15 @@ struct SimplePromptConfig: Hashable {
     let cancelButtonText: String? = nilOrValue(pigeonVar_list[2])
     let allowDeviceCredentials: Bool? = nilOrValue(pigeonVar_list[3])
     let biometricStrength: BiometricStrength? = nilOrValue(pigeonVar_list[4])
+    let fallbackButtonText: String? = nilOrValue(pigeonVar_list[5])
 
     return SimplePromptConfig(
       subtitle: subtitle,
       description: description,
       cancelButtonText: cancelButtonText,
       allowDeviceCredentials: allowDeviceCredentials,
-      biometricStrength: biometricStrength
+      biometricStrength: biometricStrength,
+      fallbackButtonText: fallbackButtonText
     )
   }
   func toList() -> [Any?] {
@@ -1205,6 +1248,7 @@ struct SimplePromptConfig: Hashable {
       cancelButtonText,
       allowDeviceCredentials,
       biometricStrength,
+      fallbackButtonText,
     ]
   }
   static func == (lhs: SimplePromptConfig, rhs: SimplePromptConfig) -> Bool {

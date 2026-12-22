@@ -1186,6 +1186,7 @@ Generates a new key pair (RSA, ECDSA or ML-DSA; see [Key Types](#key-types)) for
 | `promptSubtitle` | Android | none | Subtitle for biometric prompt |
 | `promptDescription` | Android | none | Description for biometric prompt |
 | `cancelButtonText` | Android/iOS/macOS | `"Cancel"` (Android), system default (iOS/macOS) | Cancel button text. iOS/macOS only prompt at creation with `enforceBiometric` |
+| `fallbackButtonText` | Android/iOS/macOS | `null` | Optional [fallback button label](#prompt-errors). Ignored when `useDeviceCredentials` is true. |
 | `attestationChallenge` | Android 7.0+ | none | Server challenge (1–128 bytes) for [hardware key attestation](#hardware-key-attestation); the chain is returned in `attestationCertificateChain`. Returns `notSupported` on iOS/macOS/Windows unless `attestationMode` falls back |
 | `attestationMode` | All | `AttestationMode.enforceOnChallenge` | Whether a key that can't be attested fails or is created unattested; see [Falling back to an unattested key](#falling-back-to-an-unattested-key) |
 
@@ -1242,6 +1243,7 @@ Prompts the user for biometric authentication and generates a cryptographic sign
 | `promptSubtitle` | Android | Subtitle for biometric prompt |
 | `promptDescription` | Android | Description for biometric prompt |
 | `cancelButtonText` | Android/iOS/macOS | Cancel button text (`"Cancel"` on Android, the system default on iOS/macOS when unset) |
+| `fallbackButtonText` | Android/iOS/macOS | Optional [fallback button label](#prompt-errors). Ignored when `allowDeviceCredentials` is true. |
 
 - **Returns**: `Future<SignatureResult>`.
   - `signature`: The signed payload.
@@ -1282,6 +1284,7 @@ Prompts the user for biometric authentication and generates a cryptographic sign
 | `promptSubtitle` | Android | Subtitle for biometric prompt |
 | `promptDescription` | Android | Description for biometric prompt |
 | `cancelButtonText` | Android/iOS/macOS | Cancel button text (`"Cancel"` on Android, the system default on iOS/macOS when unset) |
+| `fallbackButtonText` | Android/iOS/macOS | Optional [fallback button label](#prompt-errors). Ignored when `allowDeviceCredentials` is true. |
 
 - **Returns**: `Future<SignatureResult>`.
   - `signature`: The signed payload.
@@ -1328,6 +1331,7 @@ Decrypts the given payload using the private key and biometrics.
 | `promptDescription` | Android | Description for biometric prompt |
 | `cancelButtonText` | Android/iOS/macOS | Cancel button text (`"Cancel"` on Android, the system default on iOS/macOS when unset) |
 | `info` | Android/iOS/macOS | HPKE `info` (up to 65535 bytes) the payload was sealed with, for X-Wing keys. A non-empty value with a classical key returns `invalidInput` |
+| `fallbackButtonText` | Android/iOS/macOS | Optional [fallback button label](#prompt-errors). Ignored when `allowDeviceCredentials` is true. |
 
 > **Note**: Decryption is not supported on Windows. On iOS, if a legacy
 > v2.x-era unwrapped RSA private key exists in the keychain (default alias,
@@ -1599,6 +1603,25 @@ final exists = await biometricSignature.biometricKeyExists(
 
 Performs biometric authentication without performing any cryptographic operation. Useful for quick re-authentication or gating sensitive UI.
 
+#### Prompt errors
+
+Check `result.code` to see how the user closed the prompt.
+
+| User action | Android | iOS and macOS | Result |
+| --- | --- | --- | --- |
+| Dismiss the prompt | Back, tap outside, or tap the default or custom Cancel button | Cancel | `BiometricError.userCanceled` |
+| Choose fallback | Negative button configured with `fallbackButtonText` | Fallback button titled with `fallbackButtonText`, when the system shows it | `BiometricError.userFallback` |
+
+Only a nonblank `fallbackButtonText` on a biometric-only prompt can produce `userFallback`. The plugin ignores the label when `allowDeviceCredentials` is true, or when `useDeviceCredentials` is true for key creation.
+
+- **Android** uses one negative button. An active `fallbackButtonText` overrides `cancelButtonText`, even if the labels are identical. Otherwise, a blank or missing `cancelButtonText` defaults to "Cancel".
+- **iOS and macOS** keep Cancel separate. The system decides when to show the fallback button. Without an active label, tapping the system's own fallback button returns `userCanceled`, except in the two cases below.
+- **Windows** ignores this option.
+
+For signing and decryption on iOS and macOS, the plugin uses the label only when the stored key policy confirms biometrics are required without device credentials. Older keys (before 11.1.0), migrated v2.x keys and keys with unreadable settings keep the system button. X-Wing decryption and legacy RSA migration also keep the system button, and tapping it returns `authenticationFailed`: those Keychain reads can't tell a fallback tap from a failed attempt.
+
+Some error codes changed when this option was added, even for apps that don't use it. See [Error codes that changed after 14.1](#error-codes-that-changed-after-141).
+
 #### SimplePromptConfig Options
 
 | Option | Platforms | Description |
@@ -1606,6 +1629,7 @@ Performs biometric authentication without performing any cryptographic operation
 | `subtitle` | Android | Subtitle for biometric prompt |
 | `description` | Android | Description for biometric prompt |
 | `cancelButtonText` | Android/iOS/macOS | Cancel button text (`"Cancel"` on Android, the system default on iOS/macOS when unset) |
+| `fallbackButtonText` | Android/iOS/macOS | Optional [fallback button label](#prompt-errors). Ignored when `allowDeviceCredentials` is true. |
 | `allowDeviceCredentials` | Android/iOS/macOS | Allow PIN/pattern/passcode fallback |
 | `biometricStrength` | Android | `BiometricStrength.strong` or `BiometricStrength.weak`. `simplePrompt` is the only call that accepts `weak`: a Class 2 biometric can never unlock a key |
 
@@ -2022,7 +2046,7 @@ Symbols removed:
 - `selectedFallbackIndex` / `selectedFallbackText` on `SignatureResult`, `DecryptResult`, `SimplePromptResult`
 - **`shouldMigrate` field** on `CreateSignatureConfig` and `DecryptConfig` — the iOS Secure Enclave migration is now auto-detected (issue [#65](https://github.com/chamodanethra/biometric_signature/issues/65)).
 
-If you were rendering Android 15+ custom fallback buttons via `fallbackOptions`, you can replicate the UX in Flutter: catch the cancel/`userCanceled` outcome and present your own bottom-sheet listing the alternative actions. The standard `cancelButtonText` and `allowDeviceCredentials` flow continues to work everywhere it did before.
+If you were rendering Android 15+ custom fallback buttons via `fallbackOptions`, you can replicate the UX in Flutter: set `fallbackButtonText`, handle `userFallback` and present your own bottom-sheet listing the alternative actions. The standard `cancelButtonText` and `allowDeviceCredentials` flow continues to work everywhere it did before.
 
 #### `shouldMigrate` removal — what changed and why
 
@@ -2201,3 +2225,11 @@ key itself, as in [Backend Verification](#backend-verification).
   `decryptBytes`.
 - **X-Wing builds** on Android and older Apple platforms need the portable engine.
   See [Enabling X-Wing](#enabling-x-wing) before upgrading a preview build.
+
+#### Error codes that changed after 14.1
+
+- **`BiometricError` has a new value**, `userFallback`, returned only when `fallbackButtonText` is
+  used. Add the case to exhaustive `switch`es. Existing enum indexes are unchanged.
+- On Android, system cancellation (5) now returns `systemCanceled` and insufficient storage (4) returns `unknown`. Sending the app to the background usually still returns `userCanceled`, because Android reports it as a user cancellation.
+- On iOS and macOS, `createKeys` with `enforceBiometric` now reports specific failures such as `lockedOut`, `notEnrolled` and `passcodeNotSet` instead of treating them as cancellations.
+- On iOS and macOS, P-256 decryption and RSA key unwrapping now report more specific errors such as `userCanceled`, `lockedOut` and `authenticationFailed` when available. Earlier versions could return `unknown`.
