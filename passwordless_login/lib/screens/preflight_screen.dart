@@ -1,3 +1,4 @@
+import 'package:biometric_signature/biometric_signature.dart';
 import 'package:examples_shared/ui.dart';
 import 'package:flutter/material.dart';
 
@@ -77,8 +78,8 @@ class _PreflightScreenState extends State<PreflightScreen> {
                 KeyValueRow(
                   label: 'availableBiometrics',
                   value: [
-                    for (final b
-                        in r.availability.availableBiometrics ?? const [])
+                    for (final b in r.availability.availableBiometrics ??
+                        const <BiometricType?>[])
                       if (b != null) b.name,
                   ].join(', '),
                   copyable: false,
