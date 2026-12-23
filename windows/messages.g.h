@@ -1114,7 +1114,10 @@ class CreateSignatureConfig {
   void set_cancel_button_text(const std::string_view* value_arg);
   void set_cancel_button_text(std::string_view value_arg);
 
-  // [Android] Whether to allow device credentials (PIN/pattern) as fallback.
+  // [Android/iOS/macOS] On Android, whether to allow device credentials
+  // (PIN/pattern) as fallback. On iOS/macOS, true only turns off
+  // [fallbackButtonText]: the key's [CreateKeysConfig.useDeviceCredentials]
+  // decides whether the passcode is allowed.
   const bool* allow_device_credentials() const;
   void set_allow_device_credentials(const bool* value_arg);
   void set_allow_device_credentials(bool value_arg);
@@ -1179,7 +1182,10 @@ class DecryptConfig {
   void set_cancel_button_text(const std::string_view* value_arg);
   void set_cancel_button_text(std::string_view value_arg);
 
-  // [Android] Whether to allow device credentials (PIN/pattern) as fallback.
+  // [Android/iOS/macOS] On Android, whether to allow device credentials
+  // (PIN/pattern) as fallback. On iOS/macOS, true only turns off
+  // [fallbackButtonText]: the key's [CreateKeysConfig.useDeviceCredentials]
+  // decides whether the passcode is allowed.
   const bool* allow_device_credentials() const;
   void set_allow_device_credentials(const bool* value_arg);
   void set_allow_device_credentials(bool value_arg);

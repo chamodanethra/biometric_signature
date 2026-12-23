@@ -1249,7 +1249,7 @@ Prompts the user for biometric authentication and generates a cryptographic sign
 
 | Option | Platforms | Description |
 |--------|-----------|-------------|
-| `allowDeviceCredentials` | Android | Allow PIN/pattern fallback |
+| `allowDeviceCredentials` | Android/iOS/macOS | Android: allow PIN/pattern fallback. iOS/macOS: `true` only turns off `fallbackButtonText`; the key's `useDeviceCredentials` decides whether the passcode is allowed |
 | `promptSubtitle` | Android | Subtitle for biometric prompt |
 | `promptDescription` | Android | Description for biometric prompt |
 | `cancelButtonText` | Android/iOS/macOS | Cancel button text (`"Cancel"` on Android, the system default on iOS/macOS when unset) |
@@ -1290,7 +1290,7 @@ Prompts the user for biometric authentication and generates a cryptographic sign
 
 | Option | Platforms | Description |
 |--------|-----------|-------------|
-| `allowDeviceCredentials` | Android | Allow PIN/pattern fallback |
+| `allowDeviceCredentials` | Android/iOS/macOS | Android: allow PIN/pattern fallback. iOS/macOS: `true` only turns off `fallbackButtonText`; the key's `useDeviceCredentials` decides whether the passcode is allowed |
 | `promptSubtitle` | Android | Subtitle for biometric prompt |
 | `promptDescription` | Android | Description for biometric prompt |
 | `cancelButtonText` | Android/iOS/macOS | Cancel button text (`"Cancel"` on Android, the system default on iOS/macOS when unset) |
@@ -1336,7 +1336,7 @@ Decrypts the given payload using the private key and biometrics.
 
 | Option | Platforms | Description |
 |--------|-----------|-------------|
-| `allowDeviceCredentials` | Android | Allow PIN/pattern fallback |
+| `allowDeviceCredentials` | Android/iOS/macOS | Android: allow PIN/pattern fallback. iOS/macOS: `true` only turns off `fallbackButtonText`; the key's `useDeviceCredentials` decides whether the passcode is allowed |
 | `promptSubtitle` | Android | Subtitle for biometric prompt |
 | `promptDescription` | Android | Description for biometric prompt |
 | `cancelButtonText` | Android/iOS/macOS | Cancel button text (`"Cancel"` on Android, the system default on iOS/macOS when unset) |
@@ -1625,10 +1625,10 @@ Check `result.code` to see how the user closed the prompt.
 Only a nonblank `fallbackButtonText` on a biometric-only prompt can produce `userFallback`. The plugin ignores the label when `allowDeviceCredentials` is true, or when `useDeviceCredentials` is true for key creation.
 
 - **Android** uses one negative button. An active `fallbackButtonText` overrides `cancelButtonText`, even if the labels are identical. Otherwise, a blank or missing `cancelButtonText` defaults to "Cancel".
-- **iOS and macOS** keep Cancel separate. The system decides when to show the fallback button. Without an active label, tapping the system's own fallback button returns `userCanceled`, except in the two cases below.
+- **iOS and macOS** keep Cancel separate. The system decides when to show the fallback button. Where the passcode is allowed, the system's own button opens the passcode screen and the prompt continues. On biometric-only prompts without an active label, `simplePrompt` and `createKeys` hide the button. Signing and decryption leave it to the system, and tapping it returns `userCanceled`, except in the two cases below.
 - **Windows** ignores this option.
 
-For signing and decryption on iOS and macOS, the plugin uses the label only when the stored key policy confirms biometrics are required without device credentials. Older keys (before 11.1.0), migrated v2.x keys and keys with unreadable settings keep the system button. X-Wing decryption and legacy RSA migration also keep the system button, and tapping it returns `authenticationFailed`: those Keychain reads can't tell a fallback tap from a failed attempt.
+For signing and decryption on iOS and macOS, the plugin uses the label only when the stored key policy confirms biometrics are required without device credentials. Older keys (before 11.1.0), migrated v2.x keys and keys with unreadable settings keep the system button. X-Wing decryption and legacy RSA migration also keep the system button. With a biometric-only key, tapping it returns `authenticationFailed`: those Keychain reads can't tell a fallback tap from a failed attempt.
 
 Some error codes changed when this option was added, even for apps that don't use it. See [Error codes that changed in 14.2](#error-codes-that-changed-in-142).
 

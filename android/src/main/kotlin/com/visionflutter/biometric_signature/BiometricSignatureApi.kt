@@ -1193,7 +1193,12 @@ data class CreateSignatureConfig (
    * Android shows "Cancel" when null; iOS/macOS use the system's default.
    */
   val cancelButtonText: String? = null,
-  /** [Android] Whether to allow device credentials (PIN/pattern) as fallback. */
+  /**
+   * [Android/iOS/macOS] On Android, whether to allow device credentials
+   * (PIN/pattern) as fallback. On iOS/macOS, true only turns off
+   * [fallbackButtonText]: the key's [CreateKeysConfig.useDeviceCredentials]
+   * decides whether the passcode is allowed.
+   */
   val allowDeviceCredentials: Boolean? = null,
   /**
    * [Android/iOS/macOS] Optional label for the fallback button.
@@ -1256,7 +1261,12 @@ data class DecryptConfig (
    * Android shows "Cancel" when null; iOS/macOS use the system's default.
    */
   val cancelButtonText: String? = null,
-  /** [Android] Whether to allow device credentials (PIN/pattern) as fallback. */
+  /**
+   * [Android/iOS/macOS] On Android, whether to allow device credentials
+   * (PIN/pattern) as fallback. On iOS/macOS, true only turns off
+   * [fallbackButtonText]: the key's [CreateKeysConfig.useDeviceCredentials]
+   * decides whether the passcode is allowed.
+   */
   val allowDeviceCredentials: Boolean? = null,
   /**
    * [Android/iOS/macOS] The HPKE `info` value the sender sealed the payload

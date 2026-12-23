@@ -749,7 +749,10 @@ class CreateSignatureConfig {
   /// Android shows "Cancel" when null; iOS/macOS use the system's default.
   String? cancelButtonText;
 
-  /// [Android] Whether to allow device credentials (PIN/pattern) as fallback.
+  /// [Android/iOS/macOS] On Android, whether to allow device credentials
+  /// (PIN/pattern) as fallback. On iOS/macOS, true only turns off
+  /// [fallbackButtonText]: the key's [CreateKeysConfig.useDeviceCredentials]
+  /// decides whether the passcode is allowed.
   bool? allowDeviceCredentials;
 
   /// [Android/iOS/macOS] Optional label for the fallback button.
@@ -779,7 +782,10 @@ class DecryptConfig {
   /// Android shows "Cancel" when null; iOS/macOS use the system's default.
   String? cancelButtonText;
 
-  /// [Android] Whether to allow device credentials (PIN/pattern) as fallback.
+  /// [Android/iOS/macOS] On Android, whether to allow device credentials
+  /// (PIN/pattern) as fallback. On iOS/macOS, true only turns off
+  /// [fallbackButtonText]: the key's [CreateKeysConfig.useDeviceCredentials]
+  /// decides whether the passcode is allowed.
   bool? allowDeviceCredentials;
 
   // === HPKE ===
