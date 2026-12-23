@@ -78,6 +78,13 @@ final class ErrorMapperTests: XCTestCase {
         }
     }
 
+    func testMissingBiometricAccessoryIsNotAvailable() {
+        let plugin = BiometricSignaturePlugin()
+        for code in [kLAErrorBiometryNotPaired, kLAErrorBiometryDisconnected] {
+            XCTAssertEqual(plugin.mapLAError(NSError(domain: LAErrorDomain, code: Int(code))), .notAvailable)
+        }
+    }
+
     // evaluatePolicy raises an Objective-C exception for an empty reason,
     // which Swift can't catch.
     func testBlankPromptMessageUsesDefault() {

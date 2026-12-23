@@ -1672,7 +1672,9 @@ public class BiometricSignaturePlugin: NSObject, FlutterPlugin, BiometricSignatu
             return .systemCanceled
         case kLAErrorUserFallback:
             return .userFallback
-        case kLAErrorBiometryNotAvailable:
+        // The last two are macOS only: biometry comes from an accessory, such
+        // as a Touch ID keyboard, that isn't paired or connected.
+        case kLAErrorBiometryNotAvailable, kLAErrorBiometryNotPaired, kLAErrorBiometryDisconnected:
             return .notAvailable
         case kLAErrorBiometryNotEnrolled:
             return .notEnrolled

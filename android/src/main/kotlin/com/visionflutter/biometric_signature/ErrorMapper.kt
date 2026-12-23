@@ -130,6 +130,7 @@ object ErrorMapper {
             msg.contains("BIOMETRIC_ERROR_SECURITY_UPDATE_REQUIRED") -> BiometricError.SECURITY_UPDATE_REQUIRED
             msg.contains("BIOMETRIC_ERROR_UNSUPPORTED") -> BiometricError.NOT_SUPPORTED
 
+            causeCode == 1 -> BiometricError.NOT_AVAILABLE
             causeCode == 2 -> BiometricError.AUTHENTICATION_FAILED
             causeCode == 5 -> BiometricError.SYSTEM_CANCELED
             causeCode == 7 -> BiometricError.LOCKED_OUT

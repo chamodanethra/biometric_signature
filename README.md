@@ -2231,7 +2231,9 @@ key itself, as in [Backend Verification](#backend-verification).
 - **`BiometricError` has a new value**, `userFallback`, returned only when `fallbackButtonText` is
   used. Add the case to exhaustive `switch`es. Existing enum indexes are unchanged.
 - On Android, system cancellation (5) now returns `systemCanceled` and insufficient storage (4) returns `unknown`. Sending the app to the background usually still returns `userCanceled`, because Android reports it as a user cancellation.
+- On Android, a sensor that becomes unavailable while the prompt is open (1) now returns `notAvailable` instead of `unknown`.
 - On iOS and macOS, `createKeys` with `enforceBiometric` now reports specific failures such as `lockedOut`, `notEnrolled` and `passcodeNotSet` instead of treating them as cancellations.
+- On macOS, a Touch ID keyboard that isn't paired or connected now returns `notAvailable` instead of `unknown`.
 - On iOS and macOS, P-256 decryption and RSA key unwrapping now report more specific errors such as `userCanceled`, `lockedOut` and `authenticationFailed` when available. Earlier versions could return `unknown`.
 
 #### Prompts that changed after 14.1

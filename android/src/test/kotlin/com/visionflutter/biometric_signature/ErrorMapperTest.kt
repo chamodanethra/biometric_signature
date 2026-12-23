@@ -51,6 +51,15 @@ class ErrorMapperTest {
         }
     }
 
+    // The same condition the check before the prompt reports as
+    // BIOMETRIC_ERROR_HW_UNAVAILABLE.
+    @Test
+    fun sensorThatFailsWhileThePromptIsOpenIsNotAvailable() {
+        val error = PromptException("Hardware not available", 1, NegativeButton(null, null, false))
+        assertEquals(BiometricError.NOT_AVAILABLE, ErrorMapper.mapToBiometricError(error))
+        assertEquals("Biometric authentication is not available", ErrorMapper.safeErrorMessage(error))
+    }
+
     @Test
     fun blankPromptMessageUsesDefault() {
         for (message in listOf(null, "", " \n")) {
