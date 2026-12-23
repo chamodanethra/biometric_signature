@@ -87,4 +87,18 @@ final class ErrorMapperTests: XCTestCase {
         }
         XCTAssertEqual(BiometricSignaturePlugin.promptReason("Approve", default: "Create a key"), "Approve")
     }
+
+    func testPasscodeButtonIsHiddenOnlyWhereThePasscodeIsNotAllowed() {
+        func title(fallback: String?, allowDeviceCredentials: Bool) -> String? {
+            let buttons = Buttons(cancel: nil, fallback: fallback, allowDeviceCredentials: allowDeviceCredentials)
+            return BiometricSignaturePlugin
+                .promptContext(buttons: buttons, allowDeviceCredentials: allowDeviceCredentials)
+                .localizedFallbackTitle
+        }
+        // Nil keeps the system's own button, which opens the passcode screen.
+        XCTAssertNil(title(fallback: nil, allowDeviceCredentials: true))
+        XCTAssertNil(title(fallback: "Other", allowDeviceCredentials: true))
+        XCTAssertEqual(title(fallback: nil, allowDeviceCredentials: false), "")
+        XCTAssertEqual(title(fallback: "Other", allowDeviceCredentials: false), "Other")
+    }
 }

@@ -485,6 +485,18 @@ public class BiometricSignaturePlugin: NSObject, FlutterPlugin, BiometricSignatu
         return message
     }
 
+    /// The context for a prompt the plugin evaluates itself. An empty fallback
+    /// title hides the system's button for entering the passcode, so it is
+    /// only set where the passcode isn't allowed.
+    static func promptContext(buttons: PromptButtons, allowDeviceCredentials: Bool) -> LAContext {
+        let context = LAContext()
+        if !allowDeviceCredentials {
+            context.localizedFallbackTitle = ""
+        }
+        buttons.apply(to: context)
+        return context
+    }
+
     struct PromptButtons {
         let cancel: String?
         let fallback: String?
@@ -762,15 +774,13 @@ public class BiometricSignaturePlugin: NSObject, FlutterPlugin, BiometricSignatu
         }
 
         if enforceBiometric {
-            let context = LAContext()
-            context.localizedFallbackTitle = ""
-            context.localizedReason = prompt
             let buttons = PromptButtons(
                 cancel: config?.cancelButtonText,
                 fallback: config?.fallbackButtonText,
                 allowDeviceCredentials: useDeviceCredentials
             )
-            buttons.apply(to: context)
+            let context = Self.promptContext(buttons: buttons, allowDeviceCredentials: useDeviceCredentials)
+            context.localizedReason = prompt
 
             let policy: LAPolicy = useDeviceCredentials ? .deviceOwnerAuthentication : .deviceOwnerAuthenticationWithBiometrics
             context.evaluatePolicy(policy, localizedReason: prompt) { success, error in
@@ -1417,22 +1427,17 @@ public class BiometricSignaturePlugin: NSObject, FlutterPlugin, BiometricSignatu
         config: SimplePromptConfig?,
         completion: @escaping (Result<SimplePromptResult, Error>) -> Void
     ) {
-        let context = LAContext()
-
         let allowDeviceCredentials = config?.allowDeviceCredentials ?? false
         let policy: LAPolicy = allowDeviceCredentials
             ? .deviceOwnerAuthentication
             : .deviceOwnerAuthenticationWithBiometrics
 
-        if !allowDeviceCredentials {
-            context.localizedFallbackTitle = ""
-        }
         let buttons = PromptButtons(
             cancel: config?.cancelButtonText,
             fallback: config?.fallbackButtonText,
             allowDeviceCredentials: allowDeviceCredentials
         )
-        buttons.apply(to: context)
+        let context = Self.promptContext(buttons: buttons, allowDeviceCredentials: allowDeviceCredentials)
 
         var laError: NSError?
         guard context.canEvaluatePolicy(policy, error: &laError) else {

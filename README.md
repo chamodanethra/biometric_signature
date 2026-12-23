@@ -2236,4 +2236,5 @@ key itself, as in [Backend Verification](#backend-verification).
 
 #### Prompts that changed after 14.1
 
+- On iOS and macOS, the `createKeys` prompt now offers the passcode when `useDeviceCredentials` is true.
 - A blank `promptMessage` now shows the default text. `simplePrompt` with an empty message used to crash on iOS and macOS, and to return `unknown` without a prompt on Android.
