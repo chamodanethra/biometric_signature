@@ -486,6 +486,7 @@ class BiometricSignature {
   ///
   /// [promptMessage] is the main message shown to the user. On Android, this
   /// is used as the dialog title. On iOS/macOS, this is the localized reason.
+  /// If it is blank, a default text is shown.
   ///
   /// [config] contains optional platform-specific configuration. See [SimplePromptConfig].
   ///

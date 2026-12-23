@@ -27,6 +27,13 @@ sealed interface AuthenticationOutcome {
     ) : AuthenticationOutcome
 }
 
+/**
+ * The title a prompt shows. A blank [message] counts as missing: `PromptInfo`
+ * refuses to build with an empty title.
+ */
+internal fun promptTitle(message: String?, default: String = "Authenticate"): String =
+    message?.takeIf { it.isNotBlank() } ?: default
+
 internal class NegativeButton(cancel: String?, fallback: String?, allowDeviceCredentials: Boolean) {
     private val fallbackLabel = fallback?.takeIf { !allowDeviceCredentials && it.isNotBlank() }
     val text = fallbackLabel ?: cancel?.takeIf { it.isNotBlank() } ?: "Cancel"

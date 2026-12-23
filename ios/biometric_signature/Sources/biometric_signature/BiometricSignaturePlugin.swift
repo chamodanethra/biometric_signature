@@ -476,6 +476,15 @@ public class BiometricSignaturePlugin: NSObject, FlutterPlugin, BiometricSignatu
         }
     }
 
+    /// The text a prompt shows. A blank `message` counts as missing:
+    /// `evaluatePolicy` raises an exception for an empty reason.
+    static func promptReason(_ message: String?, default defaultReason: String = "Authenticate") -> String {
+        guard let message, !message.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            return defaultReason
+        }
+        return message
+    }
+
     struct PromptButtons {
         let cancel: String?
         let fallback: String?
@@ -679,7 +688,7 @@ public class BiometricSignaturePlugin: NSObject, FlutterPlugin, BiometricSignatu
         // A non-interactive key (requireAuthentication == false) must never prompt,
         // not even at creation time, regardless of enforceBiometric.
         let enforceBiometric = (config?.enforceBiometric ?? false) && requireAuthentication
-        let prompt = promptMessage ?? "Authenticate to create keys"
+        let prompt = Self.promptReason(promptMessage, default: "Authenticate to create keys")
 
         let authType: AuthenticationType? = enforceBiometric ? inferAuthenticationType(allowDeviceCredentials: useDeviceCredentials) : nil
 
@@ -868,7 +877,7 @@ public class BiometricSignaturePlugin: NSObject, FlutterPlugin, BiometricSignatu
             return
         }
 
-        let prompt = promptMessage ?? "Authenticate"
+        let prompt = Self.promptReason(promptMessage)
         let buttons = keyPromptButtons(
             keyAlias: keyAlias,
             cancel: config?.cancelButtonText,
@@ -1133,7 +1142,7 @@ public class BiometricSignaturePlugin: NSObject, FlutterPlugin, BiometricSignatu
                 upgrade: upgrade,
                 payload: ciphertext,
                 info: info,
-                prompt: promptMessage ?? "Authenticate",
+                prompt: Self.promptReason(promptMessage),
                 cancelTitle: config?.cancelButtonText,
                 asText: asText,
                 completion: completion
@@ -1162,7 +1171,7 @@ public class BiometricSignaturePlugin: NSObject, FlutterPlugin, BiometricSignatu
             return
         }
 
-        let prompt = promptMessage ?? "Authenticate"
+        let prompt = Self.promptReason(promptMessage)
         let buttons = keyPromptButtons(
             keyAlias: keyAlias,
             cancel: config?.cancelButtonText,
@@ -1439,7 +1448,7 @@ public class BiometricSignaturePlugin: NSObject, FlutterPlugin, BiometricSignatu
 
         let authType = inferAuthenticationType(allowDeviceCredentials: allowDeviceCredentials)
 
-        context.evaluatePolicy(policy, localizedReason: promptMessage) { success, error in
+        context.evaluatePolicy(policy, localizedReason: Self.promptReason(promptMessage)) { success, error in
             DispatchQueue.main.async {
                 if success {
                     completion(.success(SimplePromptResult(

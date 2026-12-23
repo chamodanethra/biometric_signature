@@ -2233,3 +2233,7 @@ key itself, as in [Backend Verification](#backend-verification).
 - On Android, system cancellation (5) now returns `systemCanceled` and insufficient storage (4) returns `unknown`. Sending the app to the background usually still returns `userCanceled`, because Android reports it as a user cancellation.
 - On iOS and macOS, `createKeys` with `enforceBiometric` now reports specific failures such as `lockedOut`, `notEnrolled` and `passcodeNotSet` instead of treating them as cancellations.
 - On iOS and macOS, P-256 decryption and RSA key unwrapping now report more specific errors such as `userCanceled`, `lockedOut` and `authenticationFailed` when available. Earlier versions could return `unknown`.
+
+#### Prompts that changed after 14.1
+
+- A blank `promptMessage` now shows the default text. `simplePrompt` with an empty message used to crash on iOS and macOS, and to return `unknown` without a prompt on Android.

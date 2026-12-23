@@ -254,7 +254,7 @@ class BiometricSignaturePlugin : FlutterPlugin, BiometricSignatureApi, ActivityA
                 // prompt, not even at creation time, regardless of enforceBiometric.
                 val enforceBiometric = (config?.enforceBiometric ?: false) && requireAuthentication
 
-                val prompt = promptMessage ?: "Authenticate to create keys"
+                val prompt = promptTitle(promptMessage, default = "Authenticate to create keys")
                 val promptSubtitle = config?.promptSubtitle
                 val promptDescription = config?.promptDescription
                 val button = NegativeButton(config?.cancelButtonText, config?.fallbackButtonText, useDeviceCredentials)
@@ -673,7 +673,7 @@ class BiometricSignaturePlugin : FlutterPlugin, BiometricSignatureApi, ActivityA
                         biometricPromptHelper.checkBiometricAvailability(act, allowDeviceCredentials)
 
                         val successOutcome = biometricPromptHelper.authenticate(
-                            act, promptMessage ?: "Authenticate", config?.promptSubtitle, config?.promptDescription,
+                            act, promptTitle(promptMessage), config?.promptSubtitle, config?.promptDescription,
                             NegativeButton(config?.cancelButtonText, config?.fallbackButtonText, allowDeviceCredentials), allowDeviceCredentials, cryptoObject
                         )
 
@@ -862,7 +862,7 @@ class BiometricSignaturePlugin : FlutterPlugin, BiometricSignatureApi, ActivityA
                 }
 
                 val allowDeviceCredentials = config?.allowDeviceCredentials ?: false
-                val prompt = promptMessage ?: "Authenticate"
+                val prompt = promptTitle(promptMessage)
                 val subtitle = config?.promptSubtitle
                 val description = config?.promptDescription
                 val button = NegativeButton(config?.cancelButtonText, config?.fallbackButtonText, allowDeviceCredentials)
@@ -1193,7 +1193,7 @@ class BiometricSignaturePlugin : FlutterPlugin, BiometricSignatureApi, ActivityA
                 val button = NegativeButton(config?.cancelButtonText, config?.fallbackButtonText, allowDeviceCredentials)
 
                 val successOutcome = biometricPromptHelper.authenticate(
-                    act, promptMessage, config?.subtitle, config?.description,
+                    act, promptTitle(promptMessage), config?.subtitle, config?.description,
                     button, allowDeviceCredentials, cryptoObject = null,
                     authenticators = authenticators
                 )
@@ -1402,7 +1402,7 @@ class BiometricSignaturePlugin : FlutterPlugin, BiometricSignatureApi, ActivityA
             biometricPromptHelper.checkBiometricAvailability(act, allowDeviceCredentials)
 
             val outcome = biometricPromptHelper.authenticate(
-                act, promptMessage ?: "Authenticate", config?.promptSubtitle, config?.promptDescription,
+                act, promptTitle(promptMessage), config?.promptSubtitle, config?.promptDescription,
                 NegativeButton(config?.cancelButtonText, config?.fallbackButtonText, allowDeviceCredentials), allowDeviceCredentials,
                 BiometricPrompt.CryptoObject(unsealCipher)
             )

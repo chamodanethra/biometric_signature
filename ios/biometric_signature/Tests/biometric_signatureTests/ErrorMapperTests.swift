@@ -77,4 +77,14 @@ final class ErrorMapperTests: XCTestCase {
             XCTAssertEqual(buttons.outcome(plugin.mapLAError(failure)), code)
         }
     }
+
+    // evaluatePolicy raises an Objective-C exception for an empty reason,
+    // which Swift can't catch.
+    func testBlankPromptMessageUsesDefault() {
+        for blank: String? in [nil, "", " \n"] {
+            XCTAssertEqual(BiometricSignaturePlugin.promptReason(blank), "Authenticate")
+            XCTAssertEqual(BiometricSignaturePlugin.promptReason(blank, default: "Create a key"), "Create a key")
+        }
+        XCTAssertEqual(BiometricSignaturePlugin.promptReason("Approve", default: "Create a key"), "Approve")
+    }
 }

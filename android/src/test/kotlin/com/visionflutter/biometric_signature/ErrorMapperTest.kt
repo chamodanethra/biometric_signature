@@ -50,4 +50,13 @@ class ErrorMapperTest {
             assertEquals(BiometricError.USER_CANCELED, map(13, button))
         }
     }
+
+    @Test
+    fun blankPromptMessageUsesDefault() {
+        for (message in listOf(null, "", " \n")) {
+            assertEquals("Authenticate", promptTitle(message))
+            assertEquals("Create a key", promptTitle(message, default = "Create a key"))
+        }
+        assertEquals("Approve", promptTitle("Approve", default = "Create a key"))
+    }
 }
