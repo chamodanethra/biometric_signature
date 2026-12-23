@@ -11,19 +11,16 @@ import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 import javax.crypto.spec.SecretKeySpec
 
+/**
+ * A software decryption key that isn't stored yet. [wrapKey] is the raw AES
+ * key that sealed [wrappedPrivateKey]: import it into AndroidKeyStore, then
+ * clear it.
+ */
+class SealedEcKey(val wrapKey: ByteArray, val wrappedPrivateKey: ByteArray, val publicKey: PublicKey)
+
 class CryptoOperations(
     private val fileIO: FileIOHelper
 ) {
-
-    fun getCipherForEncryption(keyAlias: String?): Cipher {
-        val keyStore = KeyStore.getInstance(Constants.KEYSTORE_PROVIDER).apply { load(null) }
-        val masterAlias = Constants.masterKeyAlias(keyAlias)
-        val masterKey = keyStore.getKey(masterAlias, null) as? SecretKey
-            ?: throw IllegalStateException("Master key not found")
-        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
-        cipher.init(Cipher.ENCRYPT_MODE, masterKey)
-        return cipher
-    }
 
     fun getCipherForDecryption(keyAlias: String?): Cipher? {
         val wrappedFilename = Constants.ecWrappedFilename(keyAlias)
@@ -39,21 +36,29 @@ class CryptoOperations(
         return cipher
     }
 
-    fun generateAndSealDecryptionEcKeyLocal(cipher: Cipher): Pair<ByteArray, ByteArray> {
-        val kpg = KeyPairGenerator.getInstance("EC")
-        kpg.initialize(ECGenParameterSpec("secp256r1"), SecureRandom())
-        val keyPair = kpg.generateKeyPair()
-
+    /**
+     * Makes a new software decryption key and seals it, in memory only: nothing
+     * stored changes, so an existing key survives a failure here. The sealed
+     * key is the IV followed by the ciphertext, as [getCipherForDecryption]
+     * expects it.
+     */
+    fun generateSealedEcKey(): SealedEcKey {
+        val random = SecureRandom()
+        val keyPair = KeyPairGenerator.getInstance("EC").run {
+            initialize(ECGenParameterSpec("secp256r1"), random)
+            generateKeyPair()
+        }
+        val wrapKey = ByteArray(Constants.MASTER_KEY_SIZE).also(random::nextBytes)
+        val iv = ByteArray(Constants.GCM_IV_SIZE).also(random::nextBytes)
         val privateKeyBytes = keyPair.private.encoded
-        val publicKeyBytes = keyPair.public.encoded
-
         try {
-            val encrypted = cipher.doFinal(privateKeyBytes)
-            val iv = cipher.iv ?: throw IllegalStateException("Cipher IV missing")
-            val wrapped = ByteArray(iv.size + encrypted.size)
-            System.arraycopy(iv, 0, wrapped, 0, iv.size)
-            System.arraycopy(encrypted, 0, wrapped, iv.size, encrypted.size)
-            return Pair(wrapped, publicKeyBytes)
+            val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+            cipher.init(
+                Cipher.ENCRYPT_MODE,
+                SecretKeySpec(wrapKey, "AES"),
+                GCMParameterSpec(Constants.GCM_TAG_BITS, iv)
+            )
+            return SealedEcKey(wrapKey, iv + cipher.doFinal(privateKeyBytes), keyPair.public)
         } finally {
             privateKeyBytes.fill(0)
         }

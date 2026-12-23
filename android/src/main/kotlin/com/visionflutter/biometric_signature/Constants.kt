@@ -39,6 +39,7 @@ object Constants {
     const val GCM_TAG_BITS = 128
     const val GCM_TAG_BYTES = 16
     const val AES_KEY_SIZE = 16
+    const val MASTER_KEY_SIZE = 32
     const val GCM_IV_SIZE = 12
 
     // RSA decryption transformations, in the order decryptRsa tries them.

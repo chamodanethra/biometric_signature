@@ -21,7 +21,7 @@ Even if an attacker bypasses or hooks biometric APIs, your backend will still re
 - **Hardware Security:** Uses Secure Enclave (iOS/macOS) and Keystore/StrongBox (Android).
 - **Key Attestation (Android):** Pass a server challenge when creating keys and get the keystore's X.509 attestation chain, so your backend can verify the key was generated in the TEE or StrongBox. See [Hardware Key Attestation](#hardware-key-attestation).
 - **Hybrid Architectures:**
-  - **Android Hybrid EC:** Hardware EC signing + software ECIES decryption. Software EC private key is AES-wrapped using a Keystore/StrongBox AES-256 master key that requires biometric authentication for every unwrap.
+  - **Android Hybrid EC:** Hardware EC signing + software ECIES decryption. Software EC private key is AES-wrapped using a Keystore AES-256 master key that requires biometric authentication for every unwrap.
   - **iOS/macOS Hybrid RSA:** Software RSA key for **both signing and decryption**, wrapped using ECIES with Secure Enclave EC public key. Hardware EC is only used for wrapping/unwrapping, so these keys report `isHybridMode: false` (one key signs and decrypts).
 - **Named Key Aliases:** Manage multiple independent key pairs per app (e.g., one for auth, one for payment signing) via optional `keyAlias` parameter, and find them again with `listKeyAliases()`.
 - **Key Security Level & Policy:** `getKeyInfo()` reports where a key lives (StrongBox, TEE, Secure Enclave or software) and its effective authentication policy. See [Key security level and policy](#key-security-level-and-policy).
@@ -106,8 +106,12 @@ Android supports four key modes:
 3. **Hybrid EC Mode** (`KeyType.ecdsaP256` created with `DecryptionAlgorithm.classical`):
    - Hardware EC key for signing
    - Software EC key for ECIES decryption
-   - Software EC private key encrypted using AES-256 GCM master key (Keystore/StrongBox)
+   - Software EC private key encrypted using AES-256 GCM master key (Keystore)
    - Per-operation biometric authentication required for decryption
+   - Creating the key always prompts once, unless `requireAuthentication` is `false`. The prompt
+     comes before an existing key is replaced, so cancelling it keeps that key.
+   - The master key is made in app memory, used once to encrypt the private key, and imported into
+     the Keystore. After that it can only decrypt, and only inside the Keystore.
 
 4. **ML-DSA Mode** (`KeyType.mlDsa65`, `KeyType.mlDsa87`):
    - Hardware-backed ML-DSA key in the TEE (Android 17+, KeyMint 5)
@@ -1177,7 +1181,7 @@ Generates a new key pair (RSA, ECDSA or ML-DSA; see [Key Types](#key-types)) for
 | Option | Platforms | Default | Description |
 |--------|-----------|---------|-------------|
 | `keyTypes` | All | `[KeyType.rsa2048]` | The signing key types you accept, in order of preference: `rsa2048`, `ecdsaP256`, `rsa3072`, `ecdsaP384`, `mlDsa65`, `mlDsa87`. The first one the device supports is created. Returns `notSupported` if it supports none of them and `invalidInput` for an empty list; see [Key Types](#key-types) |
-| `enforceBiometric` | Android/iOS/macOS | `false` | Require biometric during key creation |
+| `enforceBiometric` | Android/iOS/macOS | `false` | Require biometric during key creation. On Android, a P-256 key that decrypts with `classical` asks for it either way |
 | `setInvalidatedByBiometricEnrollment` | Android/iOS/macOS | `true` | Invalidate key on biometric changes |
 | `useDeviceCredentials` | Android/iOS/macOS | `false` | Allow PIN/passcode fallback |
 | `requireAuthentication` | Android/iOS/macOS | `true` | Require authentication at signing/decryption time. With `false`, the key signs and decrypts without a prompt, which on Android also works without a foreground activity |
@@ -2238,5 +2242,6 @@ key itself, as in [Backend Verification](#backend-verification).
 
 #### Prompts that changed after 14.1
 
+- On Android, creating a P-256 key that decrypts with `classical` prompts before it deletes the key it replaces, so cancelling keeps the old key. With `enforceBiometric` it prompts once instead of twice.
 - On iOS and macOS, the `createKeys` prompt now offers the passcode when `useDeviceCredentials` is true.
 - A blank `promptMessage` now shows the default text. `simplePrompt` with an empty message used to crash on iOS and macOS, and to return `unknown` without a prompt on Android.

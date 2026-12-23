@@ -563,6 +563,11 @@ class CreateKeysConfig {
 
   /// [Android/iOS/macOS] Whether to require biometric authentication
   /// during key creation. Windows always authenticates via Windows Hello.
+  ///
+  /// On Android, a [KeyType.ecdsaP256] key created with
+  /// [DecryptionAlgorithm.classical] prompts either way, unless
+  /// [requireAuthentication] is `false`. The prompt always comes before an
+  /// existing key is replaced, so declining it leaves that key in place.
   bool? enforceBiometric;
 
   /// Bind biometric-only keys to the enrolled set. Defaults to `true`.
@@ -684,11 +689,11 @@ class CreateKeysConfig {
   ///   with a fresh challenge. Detected on Android 13+; older versions report
   ///   [BiometricError.notSupported] instead.
   ///
-  /// The input checks (and [failIfExists]) run before anything is deleted. A
-  /// failure during key generation happens after the existing key under the
-  /// same alias was removed — as with any `createKeys` failure — and never
-  /// leaves an unattested key behind. Use [failIfExists] or a fresh alias to
-  /// protect an existing key.
+  /// The input checks (and [failIfExists]) and the prompt run before anything
+  /// is deleted. A failure during key generation happens after the existing key
+  /// under the same alias was removed, whether or not attestation caused it,
+  /// and never leaves an unattested key behind. Use [failIfExists] or a fresh
+  /// alias to protect an existing key.
   ///
   /// If StrongBox key generation fails, the plugin retries once in the TEE;
   /// the chain's `attestationSecurityLevel` tells your server which one
