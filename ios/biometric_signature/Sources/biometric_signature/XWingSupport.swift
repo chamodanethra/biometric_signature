@@ -92,6 +92,13 @@ enum XWingSeedStore {
         AppleKeychain.remove(query(account: account(keyAlias)))
     }
 
+    /// Also removes a seed that `aliases` can't list: one that needs the user
+    /// and was left behind when a failed creation was only partly undone. The
+    /// data protection keychain deletes every match.
+    static func deleteAll() -> Bool {
+        AppleKeychain.remove(query(account: nil))
+    }
+
     static func aliases() throws -> [String?] {
         try AppleKeychain.aliases(query(account: nil))
     }

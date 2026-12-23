@@ -1,6 +1,6 @@
 ## [14.2.0] - 2026-12-23
 
-This minor release adds a custom fallback button to biometric prompts. It also fixes a crash on iOS and macOS and a way to lose a P-256 key on Android, and it reports more precise error codes. Some of those codes changed for every app, so read the upgrade notes first.
+This minor release adds a custom fallback button to biometric prompts. It fixes a crash and failing bulk deletion on iOS and macOS, and a way to lose a P-256 key on Android. It also reports more precise error codes. Some of those codes changed for every app, so read the upgrade notes first.
 
 ### Upgrade notes
 
@@ -18,6 +18,7 @@ This minor release adds a custom fallback button to biometric prompts. It also f
 
 * **iOS and macOS:** `simplePrompt` with an empty `promptMessage` no longer crashes the app, and neither does `createKeys` with `enforceBiometric`. A blank message now shows the default text on every prompt. On Android, an empty one made the call return `unknown` without a prompt.
 * **Android:** cancelling the prompt while replacing a P-256 key that decrypts with `classical` no longer loses the old key. Creating such a key now prompts before anything is deleted, and only once: with `enforceBiometric` it used to prompt twice. The AES key that protects the decryption key is now made in app memory and imported into the Keystore, where it can only decrypt, as for X-Wing keys. Existing keys keep working.
+* **iOS and macOS:** `listKeyAliases` and `deleteAllKeys` work when the app's Keychain holds an item that needs the user, such as an X-Wing key with `requireAuthentication` (the default) or a password that another library keeps behind Face ID. In 14.1.0, such an item made `listKeyAliases` throw `notAvailable` and `deleteAllKeys` return `false` without deleting anything.
 * **iOS and macOS:** the `createKeys` prompt offers the passcode when `useDeviceCredentials` is true. Its passcode button was always hidden.
 * **Android:** a blank `cancelButtonText` shows "Cancel".
 

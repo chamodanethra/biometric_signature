@@ -2,6 +2,8 @@
 // Keychain. The bulk deletion case is opt-in, since it covers every alias:
 // flutter test integration_test/apple_key_lifecycle_test.dart -d <device> \
 //   --dart-define=ISOLATED_KEYCHAIN=true
+// On a device with enrolled biometrics, add --dart-define=BIOMETRIC=true to
+// cover keys that need the user. No test here prompts.
 import 'package:biometric_signature/biometric_signature.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -17,13 +19,14 @@ void main() {
   const biometric = bool.fromEnvironment('BIOMETRIC');
   const alias = 'apple_key_lifecycle_test';
 
-  Future<KeyCreationResult> create(String? name, KeyType type) =>
+  Future<KeyCreationResult> create(String? name, KeyType type,
+          {bool requireAuthentication = false}) =>
       plugin.createKeys(
         keyAlias: name,
         config: CreateKeysConfig(
           keyTypes: [type],
           decryptionAlgorithms: const [DecryptionAlgorithm.xWing],
-          requireAuthentication: false,
+          requireAuthentication: requireAuthentication,
           failIfExists: true,
         ),
       );
@@ -45,8 +48,10 @@ void main() {
       owned.clear();
     });
 
-    Future<KeyCreationResult> add(String? name, KeyType type) async {
-      final result = await create(name, type);
+    Future<KeyCreationResult> add(String? name, KeyType type,
+        {bool requireAuthentication = false}) async {
+      final result = await create(name, type,
+          requireAuthentication: requireAuthentication);
       expect(result.code, BiometricError.success, reason: result.error);
       owned.add(name);
       return result;
@@ -102,6 +107,10 @@ void main() {
           types.contains(KeyType.mlDsa65) ? KeyType.mlDsa65 : KeyType.ecdsaP256;
       for (final name in [alias, '$alias-2', '$alias-3']) {
         await add(name, type);
+      }
+      if (biometric) {
+        // One seed that needs the user used to fail the whole inventory.
+        await add('$alias-protected', type, requireAuthentication: true);
       }
       expect(await plugin.listKeyAliases(), unorderedEquals(owned));
       expect(await plugin.deleteAllKeys(), isTrue);

@@ -1242,6 +1242,7 @@ public class BiometricSignaturePlugin: NSObject, FlutterPlugin, BiometricSignatu
                 for alias in aliases {
                     if !self.deleteExistingKeys(alias) { success = false }
                 }
+                if success, XWingSeedStore.hasEntitlement { success = XWingSeedStore.deleteAll() }
                 // Retain policy metadata if any signer survived the sweep.
                 guard success, try self.keyAliases().isEmpty else {
                     done(.success(false))
@@ -2493,7 +2494,7 @@ public class BiometricSignaturePlugin: NSObject, FlutterPlugin, BiometricSignatu
             ])
         }
         for query in genericQueries {
-            for item in try AppleKeychain.attributes(query) {
+            for item in try AppleKeychain.attributes(query, skippingProtected: true) {
                 guard let name = item[kSecAttrService as String] as? String,
                       (item[kSecAttrAccount as String] as? String) == name else { continue }
                 addTag(name, prefix: Constants.biometricKeyPrefix)
@@ -2507,7 +2508,7 @@ public class BiometricSignaturePlugin: NSObject, FlutterPlugin, BiometricSignatu
         if dataProtection {
             query[kSecUseDataProtectionKeychain as String] = true
         }
-        for item in try AppleKeychain.attributes(query) {
+        for item in try AppleKeychain.attributes(query, skippingProtected: true) {
             guard let name = item[kSecAttrService as String] as? String,
                   let account = item[kSecAttrAccount as String] as? String else { continue }
             let domain = name == DomainState.service &&

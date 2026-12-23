@@ -108,7 +108,7 @@ enum MLDSAKeyStore {
 #endif
             return Storage(useDataProtectionOnMac: useDP, contains: AppleKeychain.contains,
                 data: AppleKeychain.data, add: { SecItemAdd($0 as CFDictionary, nil) == errSecSuccess },
-                remove: AppleKeychain.remove, aliases: AppleKeychain.aliases)
+                remove: AppleKeychain.remove, aliases: { try AppleKeychain.aliases($0) })
         }
     }
 
