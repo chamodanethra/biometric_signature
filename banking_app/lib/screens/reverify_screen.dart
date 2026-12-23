@@ -112,6 +112,17 @@ class _ReverifyScreenState extends State<ReverifyScreen> {
     });
   }
 
+  /// Checks the device again: continues if it is ready, and otherwise shows
+  /// what is missing.
+  Future<void> _checkDevice() async {
+    final keys = AppScope.of(context).keys;
+    await _run('Checking this device…', () async {
+      final preflight = await keys.preflight();
+      if (mounted && !preflight.canProceed) setState(() => _error = preflight);
+    });
+    if (mounted && _error == null) await _finish();
+  }
+
   @override
   Widget build(BuildContext context) {
     final services = AppScope.of(context);
@@ -258,11 +269,23 @@ class _ReverifyScreenState extends State<ReverifyScreen> {
                 },
         );
       }
+      final recheck = error.deviceNotReady;
       return ErrorBanner(
         guidance: guidanceFor(error.code),
         rawMessage: '${KeyAliases.approval}: ${error.message}',
-        actionLabel: 'Try again',
-        onAction: _busy ? null : _finish,
+        actionLabel: recheck ? 'Check again' : 'Try again',
+        onAction: _busy ? null : (recheck ? _checkDevice : _finish),
+      );
+    }
+    if (error is Preflight) {
+      return CapabilityBanner(
+        kind: StatusKind.danger,
+        title: 'This device is not ready',
+        message: error.problems.join('\n'),
+        action: FilledButton.tonal(
+          onPressed: _busy ? null : _checkDevice,
+          child: const Text('Check again'),
+        ),
       );
     }
     if (error is BankError) {

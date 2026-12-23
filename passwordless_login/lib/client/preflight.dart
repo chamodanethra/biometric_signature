@@ -34,9 +34,9 @@ class PreflightResult {
 /// sent to Settings before a key is created rather than after a failure.
 ///
 /// Registration uses `enforceBiometric: true`, so both are required. The
-/// same problems still surface reactively as `passcodeNotSet` and
-/// `notEnrolled` from `createKeys` (e.g. on iOS, where `isDeviceLockSet`
-/// returns `true` when it cannot tell).
+/// same problems still surface reactively as `passcodeNotSet`, `notEnrolled`
+/// and `notAvailable` from `createKeys` (e.g. on iOS, where
+/// `isDeviceLockSet` returns `true` when it cannot tell).
 Future<PreflightResult> runPreflight(
     BiometricSignature api, DevicePlatform platform) async {
   final availability = await api.biometricAuthAvailable();

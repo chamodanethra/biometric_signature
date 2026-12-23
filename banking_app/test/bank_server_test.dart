@@ -107,41 +107,64 @@ void main() {
               (e) => e.message, 'message', contains('could not attest'))));
     });
 
-    // The results of each createKeys call for the approval key, and whether
-    // the failure is about attestation.
-    for (final (name, platform, results, attestationNotReady) in [
+    // The result of each createKeys call for the approval key: the code, and
+    // whether attestation is what failed. Then what the app makes of it.
+    for (final (name, platform, results, attestationNotReady, deviceNotReady)
+        in [
       (
-        'with a challenge',
+        'attestation keys that are not ready',
         DevicePlatform.android,
-        [BiometricError.notAvailable],
-        true
+        [(BiometricError.notAvailable, attestation: true)],
+        true,
+        false,
       ),
       (
-        'in the automatic retry without a challenge',
+        'an unavailable sensor, with a challenge',
         DevicePlatform.android,
-        [BiometricError.notSupported, BiometricError.notAvailable],
-        false
+        [(BiometricError.notAvailable, attestation: false)],
+        false,
+        true,
       ),
       (
-        'on iOS, which never gets a challenge',
+        'an unavailable sensor in the automatic retry without a challenge',
+        DevicePlatform.android,
+        [
+          (BiometricError.notSupported, attestation: true),
+          (BiometricError.notAvailable, attestation: false),
+        ],
+        false,
+        true,
+      ),
+      (
+        'unsupported key types, which are not created again without a challenge',
+        DevicePlatform.android,
+        [(BiometricError.notSupported, attestation: false)],
+        false,
+        false,
+      ),
+      (
+        'denied Face ID on iOS',
         DevicePlatform.ios,
-        [BiometricError.notAvailable],
-        false
+        [(BiometricError.notAvailable, attestation: false)],
+        false,
+        true,
       ),
     ]) {
-      test('notAvailable $name: attestationNotReady is $attestationNotReady',
-          () async {
+      test('createKeys failure: $name', () async {
         final h = Harness(platform: platform);
-        for (final code in results) {
-          h.fake.enqueueResult(FakeOperation.createKeys, code);
+        for (final (code, :attestation) in results) {
+          h.fake.enqueueResult(FakeOperation.createKeys, code,
+              attestation: attestation);
         }
         await expectLater(
           h.services.keys.createApprovalKey(
               challenge: List.filled(32, 1), allowDeviceCredential: false),
           throwsA(isA<KeySetupException>()
-              .having((e) => e.code, 'code', BiometricError.notAvailable)
+              .having((e) => e.code, 'code', results.last.$1)
               .having((e) => e.attestationNotReady, 'attestationNotReady',
-                  attestationNotReady)),
+                  attestationNotReady)
+              .having(
+                  (e) => e.deviceNotReady, 'deviceNotReady', deviceNotReady)),
         );
         expect(h.fake.calls.where((c) => c.method == 'createKeys'),
             hasLength(results.length));

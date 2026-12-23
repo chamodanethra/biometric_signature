@@ -157,7 +157,7 @@ Tap the terminal icon in any app bar to open the console. It has five tabs:
 
 | API / field | Where |
 |---|---|
-| `biometricAuthAvailable`, `isDeviceLockSet` | Onboarding preflight (`client/key_setup.dart`) |
+| `biometricAuthAvailable`, `isDeviceLockSet` | Preflight at onboarding, and after a failed re-verification (`client/key_setup.dart`) |
 | `createKeys` with `requireAuthentication: false`, `failIfExists`, `attestationChallenge` | `device_binding` (`KeySetup.createDeviceBindingKey`) |
 | `createKeys` with `enforceBiometric`, `setInvalidatedByBiometricEnrollment`, `useDeviceCredentials`, `promptSubtitle` / `promptDescription` / `cancelButtonText`, `failIfExists`, `attestationChallenge` | `txn_approval` (`KeySetup.createApprovalKey`) |
 | `KeyCreationResult.attestationCertificateChain` | Sent to the bank and verified with `AttestationVerifier` (`server/bank_server.dart`) |
@@ -171,13 +171,13 @@ Tap the terminal icon in any app bar to open the console. It has five tabs:
 | `BiometricError` | Handling |
 |---|---|
 | `keyAlreadyExists` | Onboarding offers to replace the leftover key. The bank has no record of it, and `failIfExists` refused to overwrite it silently. |
-| `notSupported` (with `attestationChallenge`) | Android keystores that cannot attest: the key is created again unattested and capped at tier B. |
-| `notAvailable` (with `attestationChallenge`) | Transient. Retry with a fresh challenge, or continue unattested. |
+| `notSupported` (with `attestationErrorCode`) | Android keystores that cannot attest: the key is created again unattested and capped at tier B. |
+| `notAvailable` (with `attestationErrorCode`) | Transient. Retry with a fresh challenge, or continue unattested. |
 | `notAvailable` during a key check | The app keeps the binding and any existing approval lock. Retry the check from the home screen. |
 | `keyInvalidated` / `keyNotFound` on `txn_approval` | Approvals lock; re-verify. |
 | `keyNotFound` on `device_binding` | The binding is lost; bind the device again. The bank retires the old record. |
 | `userCanceled` / `systemCanceled` | "Not approved"; nothing is sent. |
-| `passcodeNotSet` / `notEnrolled` | Back to the preflight. |
+| `passcodeNotSet` / `notEnrolled` / any other `notAvailable` from `createKeys` | "Check again" reruns the preflight and shows what is missing, for example Face ID turned off for the app. |
 | Everything else | `guidanceFor(code)` from the shared package. |
 
 ## Platform differences

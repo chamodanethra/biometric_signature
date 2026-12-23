@@ -613,13 +613,13 @@ class AuthClient {
     onProgress?.call(attest
         ? 'Creating the key in secure hardware with attestation…'
         : 'Creating the key…');
-    var attestationRequested = attest;
     var result = await api.createKeys(
       keyAlias: alias,
       promptMessage: promptMessage,
       config: _keysConfig(options, attest ? challenge : null),
     );
-    if (attest && result.code == BiometricError.notSupported) {
+    if (result.code == BiometricError.notSupported &&
+        result.attestationErrorCode != null) {
       // This keystore cannot attest (Android 6, some emulators). Nothing was
       // lost: failIfExists is checked before anything is deleted.
       if (attestationRequired) {
@@ -632,7 +632,6 @@ class AuthClient {
       }
       onProgress?.call('This keystore cannot attest; creating an '
           'unattested key…');
-      attestationRequested = false;
       result = await api.createKeys(
         keyAlias: alias,
         promptMessage: promptMessage,
@@ -641,11 +640,12 @@ class AuthClient {
     }
     final publicKey = result.publicKey;
     if (result.code != BiometricError.success) {
-      return _pluginFailure(result.code, result.error,
-          // Without a challenge, notAvailable is not about attestation.
-          notAvailableRetry: attestationRequested
-              ? RetryKind.freshChallenge
-              : RetryKind.again);
+      if (result.attestationErrorCode == BiometricError.notAvailable) {
+        // Attestation keys may not be provisioned yet.
+        return Retryable(guidanceFor(result.code),
+            rawMessage: result.error, retry: RetryKind.freshChallenge);
+      }
+      return _pluginFailure(result.code, result.error);
     }
     if (publicKey == null) {
       return Retryable(guidanceFor(BiometricError.unknown),
@@ -1112,21 +1112,16 @@ class AuthClient {
     emittedOn: guidanceFor(BiometricError.notAvailable).emittedOn,
   );
 
-  static AuthOutcome<T> _pluginFailure<T>(
-    BiometricError? code,
-    String? raw, {
-    RetryKind notAvailableRetry = RetryKind.again,
-  }) {
+  static AuthOutcome<T> _pluginFailure<T>(BiometricError? code, String? raw) {
     final guidance = guidanceFor(code);
+    if (code == BiometricError.notAvailable) {
+      // Trying again fails every time if, for example, Face ID was denied.
+      // The device check says what is wrong.
+      return Blocked(guidance, rawMessage: raw);
+    }
     switch (guidance.action) {
       case RecoveryAction.retry || RecoveryAction.retryLater:
-        return Retryable(
-          guidance,
-          rawMessage: raw,
-          retry: code == BiometricError.notAvailable
-              ? notAvailableRetry
-              : RetryKind.again,
-        );
+        return Retryable(guidance, rawMessage: raw);
       case RecoveryAction.recreateKey:
         return NeedsRebind(guidance.message);
       case RecoveryAction.none ||
