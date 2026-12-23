@@ -1037,10 +1037,12 @@ if (result.code == BiometricError.success) {
   // DER X.509 certificates, leaf first (null on iOS/macOS/Windows).
   final chain = result.attestationCertificateChain?.map(base64Encode).toList();
   await api.registerKey(publicKey: result.publicKey, attestationChain: chain);
-} else if (result.code == BiometricError.notAvailable) {
+} else if (result.attestationErrorCode == BiometricError.notAvailable) {
   // Transient keystore failure: retry later with a fresh challenge.
-} else if (result.code == BiometricError.notSupported) {
+} else if (result.attestationErrorCode == BiometricError.notSupported) {
   // This device can't attest keys: apply your server's policy.
+} else {
+  // Not about attestation, e.g. a cancelled prompt: handle result.code.
 }
 ```
 
@@ -1056,6 +1058,10 @@ relax this):
 | `notAvailable` | A transient keystore failure, e.g. attestation keys not provisioned yet. Retry later with a fresh challenge. Detected on Android 13+; older versions report `notSupported`. | Deleted |
 | `notSupported` | iOS, macOS or Windows | Untouched |
 
+- `notSupported` and `notAvailable` have other causes too: an unavailable biometric sensor, or Face
+  ID denied for the app, is also `notAvailable`. If creation failed because of attestation,
+  `attestationErrorCode` has the same value as `code`. If it failed for another reason,
+  `attestationErrorCode` is `null`.
 - A failed attempt never leaves an unattested key behind. To keep an existing key if creation
   fails, pass `failIfExists: true` (checked first) or use a fresh `keyAlias`.
 - During attested key creation (`attestationChallenge != null`), if StrongBox key generation fails,
@@ -1173,7 +1179,7 @@ Generates a new key pair (RSA, ECDSA or ML-DSA; see [Key Types](#key-types)) for
   - `decryptionAlgorithm`: what the new key decrypts with (`classical` or `xWing`), `null` if it only signs; see [Creating a key that decrypts](#creating-a-key-that-decrypts).
   - `decryptingPublicKey` / `isHybridMode`: the separate decryption key, when there is one: the Android hybrid EC key, or an X-Wing key on any platform.
   - `attestationCertificateChain`: DER X.509 attestation chain of the new key, leaf first. Android only, and only when `attestationChallenge` was set; see [Hardware Key Attestation](#hardware-key-attestation).
-  - `attestationErrorCode` / `attestationError`: why the key was created without attestation although `attestationChallenge` was set. Only when `attestationMode` fell back; see [Falling back to an unattested key](#falling-back-to-an-unattested-key).
+  - `attestationErrorCode` / `attestationError`: why the key couldn't be attested although `attestationChallenge` was set. Set when creation [failed because of it](#hardware-key-attestation), or when `attestationMode` [fell back to an unattested key](#falling-back-to-an-unattested-key).
   - `securityLevel`: where the new key lives; see [Key security level and policy](#key-security-level-and-policy).
 
 #### CreateKeysConfig Options
@@ -2236,9 +2242,10 @@ key itself, as in [Backend Verification](#backend-verification).
   used. Add the case to exhaustive `switch`es. Existing enum indexes are unchanged.
 - On Android, system cancellation (5) now returns `systemCanceled` and insufficient storage (4) returns `unknown`. Sending the app to the background usually still returns `userCanceled`, because Android reports it as a user cancellation.
 - On Android, a sensor that becomes unavailable while the prompt is open (1) now returns `notAvailable` instead of `unknown`.
-- On iOS and macOS, `createKeys` with `enforceBiometric` now reports specific failures such as `lockedOut`, `notEnrolled` and `passcodeNotSet` instead of treating them as cancellations.
+- On iOS and macOS, `createKeys` with `enforceBiometric` now reports specific failures such as `lockedOut`, `notEnrolled`, `passcodeNotSet` and `notAvailable` (for example, Face ID denied for the app) instead of treating them as cancellations.
 - On macOS, a Touch ID keyboard that isn't paired or connected now returns `notAvailable` instead of `unknown`.
 - On iOS and macOS, P-256 decryption and RSA key unwrapping now report more specific errors such as `userCanceled`, `lockedOut` and `authenticationFailed` when available. Earlier versions could return `unknown`.
+- `createKeys` now also sets `attestationErrorCode` and `attestationError` when it fails because the key can't be attested. If your code reads every `notAvailable` or `notSupported` from `createKeys` as an attestation problem, check `attestationErrorCode` instead.
 
 #### Prompts that changed after 14.1
 

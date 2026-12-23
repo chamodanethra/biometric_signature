@@ -609,14 +609,20 @@ data class KeyCreationResult (
    */
   val attestationCertificateChain: List<ByteArray>? = null,
   /**
-   * Why the key was created without attestation although
+   * Why the key could not be attested although
    * [CreateKeysConfig.attestationChallenge] was provided.
    *
-   * Set only when [CreateKeysConfig.attestationMode] allowed falling back to
-   * an unattested key: [BiometricError.notSupported] when the device or
-   * platform cannot attest keys, [BiometricError.notAvailable] when the
-   * keystore reported a transient failure. Null when the key is attested,
-   * when no challenge was provided, and for [AttestationMode.disabled].
+   * [BiometricError.notSupported] when the device or platform cannot attest
+   * keys, [BiometricError.notAvailable] when the keystore reported a
+   * transient failure. Set in two cases:
+   * - [CreateKeysConfig.attestationMode] allowed falling back, and an
+   *   unattested key was created.
+   * - Key creation failed because of it. [code] then has the same value.
+   *
+   * Null when the key is attested, when no challenge was provided, for
+   * [AttestationMode.disabled], and when creation failed for another reason.
+   * If [code] is [BiometricError.notAvailable] and this is null, biometrics or
+   * the key store are unavailable and attestation is not the problem.
    */
   val attestationErrorCode: BiometricError? = null,
   /** Human-readable detail for [attestationErrorCode]. */
@@ -1081,6 +1087,10 @@ data class CreateKeysConfig (
    *   failure (e.g. attestation keys are not provisioned yet). Retry later
    *   with a fresh challenge. Detected on Android 13+; older versions report
    *   [BiometricError.notSupported] instead.
+   *
+   * Other failures can have the same codes: an unavailable biometric sensor is
+   * [BiometricError.notAvailable] too. When attestation is what failed,
+   * [KeyCreationResult.attestationErrorCode] is set as well.
    *
    * The input checks (and [failIfExists]) and the prompt run before anything
    * is deleted. A failure during key generation happens after the existing key

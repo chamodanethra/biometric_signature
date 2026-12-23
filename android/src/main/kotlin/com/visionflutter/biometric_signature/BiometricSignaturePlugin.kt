@@ -178,11 +178,7 @@ class BiometricSignaturePlugin : FlutterPlugin, BiometricSignatureApi, ActivityA
                     if (Build.VERSION.SDK_INT < Build.VERSION_CODES.N &&
                         !attestationMode.allowsFallback(unsupported)
                     ) {
-                        callback(
-                            Result.success(
-                                KeyCreationResult(code = unsupported.errorCode, error = unsupported.message)
-                            )
-                        )
+                        callback(Result.success(unsupported.toCreationResult()))
                         return@launchKeyOperation
                     }
                 }
@@ -306,14 +302,7 @@ class BiometricSignaturePlugin : FlutterPlugin, BiometricSignatureApi, ActivityA
                 // unrelated keystore errors in the sign/decrypt paths.
                 // Transient failures (e.g. attestation keys not provisioned yet)
                 // are retryable, so they must not read as "never supported".
-                callback(
-                    Result.success(
-                        KeyCreationResult(
-                            code = e.errorCode,
-                            error = e.message
-                        )
-                    )
-                )
+                callback(Result.success(e.toCreationResult()))
             } catch (e: Exception) {
                 callback(
                     Result.success(

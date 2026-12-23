@@ -649,7 +649,12 @@ public class BiometricSignaturePlugin: NSObject, FlutterPlugin, BiometricSignatu
             }
             let unsupported = "Key attestation (attestationChallenge) is only supported on Android"
             if attestationMode == .enforceOnChallenge {
-                completion(.success(KeyCreationResult(error: unsupported, code: .notSupported)))
+                completion(.success(KeyCreationResult(
+                    error: unsupported,
+                    code: .notSupported,
+                    attestationErrorCode: .notSupported,
+                    attestationError: unsupported
+                )))
                 return
             }
             attestationFallbackReason = unsupported

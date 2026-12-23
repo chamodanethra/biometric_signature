@@ -263,7 +263,8 @@ class SoftwareBiometricPlatform extends BiometricSignaturePlatform {
   final List<FakeCall> calls = [];
 
   final Map<String, FakeKey> _keys = {};
-  final Map<FakeOperation, List<(BiometricError, String?)>> _scripted = {};
+  final Map<FakeOperation, List<(BiometricError, String?, {bool attestation})>>
+      _scripted = {};
   static List<SoftwareRsaKeyPair>? _rsaPool;
   static int _rsaNext = 0;
   static List<SoftwareRsaKeyPair>? _rsa3072Pool;
@@ -274,9 +275,13 @@ class SoftwareBiometricPlatform extends BiometricSignaturePlatform {
   String get syntheticRootSpkiSha256 => syntheticAttestation.rootSpkiSha256;
 
   /// Makes the next [operation] return [code] (FIFO per operation).
+  ///
+  /// [attestation] is for `createKeys`: the key could not be attested, so
+  /// `attestationErrorCode` and `attestationError` are set as well.
   void enqueueResult(FakeOperation operation, BiometricError code,
-      {String? message}) {
-    (_scripted[operation] ??= []).add((code, message));
+      {String? message, bool attestation = false}) {
+    (_scripted[operation] ??= [])
+        .add((code, message, attestation: attestation));
   }
 
   /// The key under [alias], if any.
@@ -311,7 +316,8 @@ class SoftwareBiometricPlatform extends BiometricSignaturePlatform {
 
   static String _k(String? alias) => alias ?? '';
 
-  (BiometricError, String?)? _nextScripted(FakeOperation op) {
+  (BiometricError, String?, {bool attestation})? _nextScripted(
+      FakeOperation op) {
     final queue = _scripted[op];
     if (queue == null || queue.isEmpty) return null;
     return queue.removeAt(0);
@@ -481,12 +487,21 @@ class SoftwareBiometricPlatform extends BiometricSignaturePlatform {
       'promptMessage': promptMessage,
     }));
     await _delay();
-    KeyCreationResult error(BiometricError code, String message) =>
-        KeyCreationResult(code: code, error: message);
+    // Like the plugin, says in the attestation fields as well when it was
+    // attestation that failed.
+    KeyCreationResult error(BiometricError code, String message,
+            {bool attestation = false}) =>
+        KeyCreationResult(
+          code: code,
+          error: message,
+          attestationErrorCode: attestation ? code : null,
+          attestationError: attestation ? message : null,
+        );
 
     final scripted = _nextScripted(FakeOperation.createKeys);
     if (scripted != null) {
-      return error(scripted.$1, scripted.$2 ?? 'Scripted ${scripted.$1.name}');
+      return error(scripted.$1, scripted.$2 ?? 'Scripted ${scripted.$1.name}',
+          attestation: scripted.attestation);
     }
     final platform = simulatedPlatform;
     if (platform == DevicePlatform.other) {
@@ -512,7 +527,8 @@ class SoftwareBiometricPlatform extends BiometricSignaturePlatform {
         final unsupported = 'Key attestation (attestationChallenge) is not '
             'supported on ${platform.label}.';
         if (!allowsFallback(transient: false)) {
-          return error(BiometricError.notSupported, unsupported);
+          return error(BiometricError.notSupported, unsupported,
+              attestation: true);
         }
         attestationFailure = (BiometricError.notSupported, unsupported);
         challenge = null;
@@ -648,7 +664,7 @@ class SoftwareBiometricPlatform extends BiometricSignaturePlatform {
       if (failure != null) {
         if (!allowsFallback(
             transient: failure.$1 == BiometricError.notAvailable)) {
-          return error(failure.$1, failure.$2);
+          return error(failure.$1, failure.$2, attestation: true);
         }
         attestationFailure = failure;
       } else {

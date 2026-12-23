@@ -44,6 +44,18 @@ class KeyAttestationException(
 fun attestationRequiresApi24Failure() =
     KeyAttestationException("Key attestation requires Android 7.0 (API 24) or newer")
 
+/**
+ * What `createKeys` returns when it fails for this reason. The attestation
+ * fields are what tells the failure apart from others with the same code, such
+ * as an unavailable sensor.
+ */
+internal fun KeyAttestationException.toCreationResult() = KeyCreationResult(
+    code = errorCode,
+    error = message,
+    attestationErrorCode = errorCode,
+    attestationError = message
+)
+
 /** Whether this mode accepts an unattested key after [failure]. */
 fun AttestationMode.allowsFallback(failure: KeyAttestationException): Boolean = when (this) {
     AttestationMode.ENFORCE_ON_CHALLENGE -> false

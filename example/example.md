@@ -158,20 +158,17 @@ final attested = await biometric.createKeys(
   ),
 );
 
-switch (attested.code) {
-  case BiometricError.success:
-    // DER certificates, leaf first. The server verifies the chain up to
-    // Google's roots, the challenge, the security level (TEE/StrongBox),
-    // that the attested key equals attested.publicKey, and revocation.
-    await sendChainToServer(attested.attestationCertificateChain!);
-  case BiometricError.notSupported:
-    // iOS, macOS, Windows, Android 6, or a keystore that cannot attest.
-    break;
-  case BiometricError.notAvailable:
-    // Transient: retry later with a fresh challenge.
-    break;
-  default:
-    break;
+if (attested.code == BiometricError.success) {
+  // DER certificates, leaf first. The server verifies the chain up to
+  // Google's roots, the challenge, the security level (TEE/StrongBox),
+  // that the attested key equals attested.publicKey, and revocation.
+  await sendChainToServer(attested.attestationCertificateChain!);
+} else if (attested.attestationErrorCode == BiometricError.notSupported) {
+  // iOS, macOS, Windows, Android 6, or a keystore that cannot attest.
+} else if (attested.attestationErrorCode == BiometricError.notAvailable) {
+  // Transient: retry later with a fresh challenge.
+} else {
+  // Not about attestation, e.g. a cancelled prompt: handle attested.code.
 }
 ```
 
