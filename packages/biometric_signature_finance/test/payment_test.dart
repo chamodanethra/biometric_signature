@@ -126,7 +126,17 @@ void main() {
     }
   });
   test('displayable names support script joiners and emoji', () {
-    for (final name in ['ශ්‍රී', 'می\u200cروم', 'Alice 😀']) {
+    for (final name in [
+      'ශ්‍රී',
+      'می\u200cروم',
+      'Alice 😀',
+      '\u09b0\u200d\u09cd\u09af',
+      '\u0daf\u200d\u0dca\u0db0',
+      '\u0cb0\u200d\u0ccd\u0caf',
+      '\u0d32\u0d4d\u200d',
+      'Studio 👩‍🎨',
+      '👩🏽‍🎨'
+    ]) {
       expect(PaymentRequest.decode(issue({'payee': name})).payee, name);
     }
     for (final name in [
@@ -163,17 +173,17 @@ void main() {
     expect(result.code, BiometricError.success);
     expect(api.usedConfig!.allowDeviceCredentials, isFalse);
     api.info.allowsDeviceCredentials = true;
-    await expectLater(sign(), throwsFormatException);
+    await expectLater(sign(), throwsA(isA<ApprovalKeyPolicyMismatch>()));
   });
   test('reject silent key before prompting', () async {
     api.info.requiresAuthentication = false;
-    await expectLater(sign(), throwsFormatException);
+    await expectLater(sign(), throwsA(isA<ApprovalKeyPolicyMismatch>()));
     expect(api.received, isNull);
   });
   test('tier C requires known biometric-only policy', () async {
     request = PaymentRequest.decode(issue({'tier': 'C'}));
     api.info.allowsDeviceCredentials = null;
-    await expectLater(sign(), throwsFormatException);
+    await expectLater(sign(), throwsA(isA<ApprovalKeyPolicyMismatch>()));
     expect(api.received, isNull);
   });
   test('reject a future or expired request without prompting', () async {

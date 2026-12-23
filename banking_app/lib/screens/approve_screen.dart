@@ -195,9 +195,11 @@ class _ApproveScreenState extends State<ApproveScreen> {
                     dimension: 18,
                     child: CircularProgressIndicator(strokeWidth: 2))
                 : Icon(needsApprovalKey ? Icons.fingerprint : Icons.check),
-            label: Text(needsApprovalKey
-                ? 'Approve with biometrics'
-                : 'Approve (silent device signature)'),
+            label: Text(services.approvals.awaitingConfirmation(widget.prepared)
+                ? 'Retry confirmation'
+                : needsApprovalKey
+                    ? 'Approve with biometrics'
+                    : 'Approve (silent device signature)'),
           ),
           const SizedBox(height: 8),
           TextButton(

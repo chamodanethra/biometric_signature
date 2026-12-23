@@ -9,10 +9,26 @@ import 'package:banking_app_example/server/request_signing.dart';
 import 'package:biometric_signature/biometric_signature.dart';
 import 'package:examples_shared/attestation.dart';
 import 'package:examples_shared/testing.dart';
-import 'package:examples_shared/ui.dart';
+import 'package:examples_shared/server.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import 'support/harness.dart';
+
+class _UnreadablePolicy extends BiometricSignature {
+  bool readable = false;
+
+  @override
+  Future<KeyInfo> getKeyInfo(
+          {String? keyAlias,
+          bool checkValidity = false,
+          KeyFormat keyFormat = KeyFormat.base64}) async =>
+      readable
+          ? super.getKeyInfo(
+              keyAlias: keyAlias,
+              checkValidity: checkValidity,
+              keyFormat: keyFormat)
+          : KeyInfo(exists: true, isValid: true);
+}
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -361,6 +377,74 @@ void main() {
                   id: 'p-alice', name: 'Alice Chen', account: '••9999')),
           throwsA(isA<BankError>()
               .having((e) => e.message, 'reason', contains('differs'))));
+    });
+
+    test(
+        'lost reply after posting retries the original confirmation after expiry',
+        () async {
+      final h = Harness();
+      await h.enroll();
+      final prepared = await h.prepare(125000);
+      final proxy = MockTransport(latency: Duration.zero);
+      var drop = true;
+      proxy.register(BankRoutes.confirm.path, (body) async {
+        final response =
+            await h.services.transport.call(BankRoutes.confirm.path, body);
+        if (drop) {
+          drop = false;
+          throw StateError('lost response');
+        }
+        return response;
+      });
+      final client =
+          BankClient(api: h.client.api, transport: proxy, clock: h.deviceClock)
+            ..deviceId = h.client.deviceId;
+      final service = ApprovalService(api: client.api, client: client);
+      Future<ApprovalOutcome> submit() =>
+          service.approve(prepared, allowDeviceCredential: false);
+      final before = h.checkingBalance;
+      expect(await submit(), isA<ApprovalFailed>());
+      expect(h.checkingBalance, before - 125000);
+      h.clock.advance(const Duration(seconds: 121));
+      final retry = await submit() as ApprovalSubmitted;
+      expect(check(retry.result.checks, 'txn.nonce').detail,
+          contains('already submitted'));
+      expect(h.checkingBalance, before - 125000);
+      expect(service.awaitingConfirmation(prepared), isFalse);
+    });
+
+    test('PIN policy mismatch routes to re-verification', () async {
+      final h = Harness();
+      await h.enroll(allowPin: true);
+      expect(
+          await h.services.approvals
+              .approve(await h.prepare(125000), allowDeviceCredential: false),
+          isA<ApprovalNeedsReverification>());
+    });
+
+    test('a transient metadata failure recovers with the same key', () async {
+      final h = Harness();
+      await h.enroll();
+      final api = _UnreadablePolicy();
+      final service = ApprovalService(api: api, client: h.client);
+      final prepared = await h.prepare(125000);
+      Future<ApprovalOutcome> submit() =>
+          service.approve(prepared, allowDeviceCredential: false);
+      expect(await submit(), isA<ApprovalFailed>());
+      api.readable = true;
+      expect((await submit() as ApprovalSubmitted).result.accepted, isTrue);
+    });
+
+    test('unknown policy offers a retry before re-verification', () async {
+      final h = Harness();
+      await h.enroll();
+      final service =
+          ApprovalService(api: _UnreadablePolicy(), client: h.client);
+      final prepared = await h.prepare(125000);
+      Future<ApprovalOutcome> submit() =>
+          service.approve(prepared, allowDeviceCredential: false);
+      expect(await submit(), isA<ApprovalFailed>());
+      expect(await submit(), isA<ApprovalNeedsReverification>());
     });
 
     test('expired tier A requests fail locally', () async {

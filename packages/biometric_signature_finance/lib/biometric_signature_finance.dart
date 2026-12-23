@@ -3,7 +3,12 @@ import 'dart:typed_data';
 
 import 'package:biometric_signature/biometric_signature.dart';
 
-/// The key cannot be used safely until the customer registers a replacement.
+/// The registered key conflicts with the requested approval policy.
+final class ApprovalKeyPolicyMismatch implements Exception {
+  const ApprovalKeyPolicyMismatch();
+}
+
+/// Key metadata could not establish whether authentication is required.
 final class ApprovalKeyPolicyUnknown implements Exception {
   const ApprovalKeyPolicyUnknown();
 }
@@ -38,12 +43,15 @@ final class PaymentRequest {
   static final _visible =
       RegExp(r'[^\s\p{C}\p{M}\u115f\u1160\u2800\u3164\uffa0]', unicode: true);
   static final _joiner = RegExp(r'[\u200c\u200d]');
-  static final _wordJoin =
-      RegExp(r'(\p{L}\p{M}*)[\u200c\u200d](?=\p{L})', unicode: true);
+  static final _wordJoin = RegExp(
+      r'\p{L}\p{M}*[\u200c\u200d](?=\p{M}*\p{L})'
+      r'|\p{L}\u0d4d\u200d(?=$|[\s\p{P}])'
+      r'|\p{Extended_Pictographic}[\ufe0f\p{Emoji_Modifier}]*\u200d(?=\p{Extended_Pictographic})',
+      unicode: true);
 
   static bool _displayable(String value) {
     if (_unsafe.hasMatch(value) || !_visible.hasMatch(value)) return false;
-    // A virama may separate the preceding letter from the joiner.
+    // Look ahead so adjacent joins can share a letter or emoji.
     return !_joiner.hasMatch(value.replaceAll(_wordJoin, ''));
   }
 
@@ -186,8 +194,7 @@ final class PaymentRequest {
     if (info.requiresAuthentication != true ||
         (tier == 'C' && info.allowsDeviceCredentials != false) ||
         (!allowDeviceCredentials && info.allowsDeviceCredentials == true)) {
-      throw const FormatException(
-          'Key policy does not meet approval requirements');
+      throw const ApprovalKeyPolicyMismatch();
     }
     checkWindow(now());
     final result = await api.createSignatureFromBytes(

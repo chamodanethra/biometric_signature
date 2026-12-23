@@ -89,6 +89,13 @@ class ApprovalService {
   /// Bank client.
   final BankClient client;
 
+  // Keep retries scoped to this transfer even if another payment intervenes.
+  final _pending = Expando<Future<ApprovalOutcome> Function()>();
+  final _unknownPolicy = Expando<bool>();
+
+  bool awaitingConfirmation(PreparedTransfer prepared) =>
+      _pending[prepared] != null;
+
   /// Signs [prepared]'s payload bytes and confirms with the bank.
   ///
   /// Tier A signs silently with `device_binding`; tiers B and C sign with
@@ -99,6 +106,8 @@ class ApprovalService {
     PreparedTransfer prepared, {
     required bool allowDeviceCredential,
   }) async {
+    final retry = _pending[prepared];
+    if (retry != null) return retry();
     final p = prepared.payload;
     DateTime bankTime() => prepared.estimatedBankTime(client.clock.now());
     final alias = p.tier.requiredAlias;
@@ -122,11 +131,21 @@ class ApprovalService {
             clock: bankTime,
             allowDeviceCredentials: allowDeviceCredential);
       }
+      _unknownPolicy[prepared] = null;
     } on PlatformException {
       return const ApprovalFailed(
           'Could not access the approval key. Try again.',
           code: BiometricError.notAvailable);
+    } on ApprovalKeyPolicyMismatch {
+      return const ApprovalNeedsReverification(BiometricError.notAvailable,
+          'The approval key does not match your settings. Re-verify to replace it.');
     } on ApprovalKeyPolicyUnknown {
+      if (_unknownPolicy[prepared] != true) {
+        _unknownPolicy[prepared] = true;
+        return const ApprovalFailed(
+            'Could not read the approval key policy. Try again.',
+            code: BiometricError.notAvailable);
+      }
       return const ApprovalNeedsReverification(BiometricError.notAvailable,
           'The approval key policy is unavailable. Re-verify to replace the key.');
     } on FormatException catch (error) {
@@ -158,24 +177,34 @@ class ApprovalService {
       }
     }
 
-    try {
-      final result = await client.confirmTransfer(
-        txnId: p.txnId,
-        payload: bytes,
-        signature: sent,
-        signer: alias,
-        authenticationType: sig.authenticationType,
-      );
-      return ApprovalSubmitted(result, sig, fault: fault);
-    } on BankError catch (e) {
-      if (e.kind == BankErrorKind.signing &&
-          e.code == BiometricError.keyNotFound) {
-        return const ApprovalBindingLost(
-            'The device-binding key is missing, so the app cannot sign '
-            'requests to the bank.');
+    Future<ApprovalOutcome> submit() async {
+      try {
+        final result = await client.confirmTransfer(
+          txnId: p.txnId,
+          payload: bytes,
+          signature: sent,
+          signer: alias,
+          authenticationType: sig.authenticationType,
+        );
+        _pending[prepared] = null;
+        return ApprovalSubmitted(result, sig, fault: fault);
+      } on BankError catch (e) {
+        if (e.kind == BankErrorKind.network) {
+          _pending[prepared] = submit;
+          return const ApprovalFailed(
+              'The payment may already have posted. Retry this confirmation or check your account before preparing another payment.');
+        }
+        if (e.kind == BankErrorKind.signing &&
+            e.code == BiometricError.keyNotFound) {
+          return const ApprovalBindingLost(
+              'The device-binding key is missing, so the app cannot sign '
+              'requests to the bank.');
+        }
+        return ApprovalFailed(e.message, code: e.code);
       }
-      return ApprovalFailed(e.message, code: e.code);
     }
+
+    return submit();
   }
 
   Future<ApprovalOutcome> _classifyFailure(

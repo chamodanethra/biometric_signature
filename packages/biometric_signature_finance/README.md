@@ -37,8 +37,8 @@ applies it to later readings. Network delay can still make this estimate
 late. The server enforces expiry independently. Without a clock callback the
 package uses device time.
 
-Handle `ApprovalKeyPolicyUnknown` by offering re-verification and replacement
-of a legacy key whose authentication requirement cannot be established.
+Retry an `ApprovalKeyPolicyUnknown` read before offering re-verification.
+For `ApprovalKeyPolicyMismatch`, offer re-verification immediately.
 Route `keyInvalidated` and `keyNotFound` results to recovery too.
 Handle FormatException by abandoning the request. Handle platform errors,
 cancellation and missing keys before submission. Only submit a successful,
