@@ -12,7 +12,7 @@ This minor release adds a custom fallback button to biometric prompts. It fixes 
 
 ### Added
 
-* **Custom fallback button.** On prompts that accept only biometrics, `fallbackButtonText` labels a button for another way to continue, such as "Use PIN instead". Tapping it returns the new `BiometricError.userFallback`. On Android it takes the place of the Cancel button. iOS and macOS keep Cancel and add the button when the system offers a fallback, for example after failed Face ID scans. The option is ignored on Windows and when the device credential is allowed. [Prompt errors](https://github.com/chamodanethra/biometric_signature#prompt-errors) lists the results of each button and the keys that keep the system's own button on iOS and macOS.
+* **Custom fallback button.** On prompts that accept only biometrics, `fallbackButtonText` labels a button for another way to continue, such as "Use PIN instead". Tapping it returns the new `BiometricError.userFallback`. On Android it takes the place of the Cancel button. iOS and macOS keep Cancel and add the button when the system offers a fallback, for example after failed Face ID scans. The option is ignored on Windows and when the device credential is allowed. [Prompt errors](https://github.com/chamodanethra/biometric_signature#prompt-errors) lists the results of each button and the keys that ignore the label on iOS and macOS.
 
 ### Fixed
 

@@ -323,8 +323,8 @@ class _DecryptOptions extends StatelessWidget {
             name: 'config.fallbackButtonText',
             platforms: mobileAndMac,
             controller: c.fallbackButtonText,
-            helper: 'Only used for biometric-only prompts. On iOS and macOS, '
-                'X-Wing keys keep the system button.',
+            helper: 'Only used for biometric-only prompts. X-Wing keys ignore '
+                'it on iOS and macOS.',
           ),
           if (c.payloadError != null)
             CapabilityBanner(
