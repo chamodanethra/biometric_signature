@@ -425,7 +425,7 @@ To get started with Biometric Signature, follow these steps:
 
 ```yaml
 dependencies:
-  biometric_signature: ^14.1.0
+  biometric_signature: ^14.2.0
 ```
 
 |             | Android | iOS   | macOS  | Windows |
@@ -1630,7 +1630,9 @@ Only a nonblank `fallbackButtonText` on a biometric-only prompt can produce `use
 
 For signing and decryption on iOS and macOS, the plugin uses the label only when the stored key policy confirms biometrics are required without device credentials. Older keys (before 11.1.0), migrated v2.x keys and keys with unreadable settings keep the system button. X-Wing decryption and legacy RSA migration also keep the system button, and tapping it returns `authenticationFailed`: those Keychain reads can't tell a fallback tap from a failed attempt.
 
-Some error codes changed when this option was added, even for apps that don't use it. See [Error codes that changed after 14.1](#error-codes-that-changed-after-141).
+Some error codes changed when this option was added, even for apps that don't use it. See [Error codes that changed in 14.2](#error-codes-that-changed-in-142).
+
+`BiometricError` may gain values in minor releases, so give switches over it a default.
 
 #### SimplePromptConfig Options
 
@@ -2236,18 +2238,24 @@ key itself, as in [Backend Verification](#backend-verification).
 - **X-Wing builds** on Android and older Apple platforms need the portable engine.
   See [Enabling X-Wing](#enabling-x-wing) before upgrading a preview build.
 
-#### Error codes that changed after 14.1
+#### Added in 14.2, opt-in
+
+- A [custom fallback button](#prompt-errors) on biometric prompts: `fallbackButtonText`, which
+  returns the new `BiometricError.userFallback`.
+
+#### Error codes that changed in 14.2
 
 - **`BiometricError` has a new value**, `userFallback`, returned only when `fallbackButtonText` is
-  used. Add the case to exhaustive `switch`es. Existing enum indexes are unchanged.
+  used. Add the case to exhaustive `switch`es, or a default: more values may follow in minor
+  releases. Existing enum indexes are unchanged.
 - On Android, system cancellation (5) now returns `systemCanceled` and insufficient storage (4) returns `unknown`. Sending the app to the background usually still returns `userCanceled`, because Android reports it as a user cancellation.
 - On Android, a sensor that becomes unavailable while the prompt is open (1) now returns `notAvailable` instead of `unknown`.
 - On iOS and macOS, `createKeys` with `enforceBiometric` now reports specific failures such as `lockedOut`, `notEnrolled`, `passcodeNotSet` and `notAvailable` (for example, Face ID denied for the app) instead of treating them as cancellations.
 - On macOS, a Touch ID keyboard that isn't paired or connected now returns `notAvailable` instead of `unknown`.
 - On iOS and macOS, P-256 decryption and RSA key unwrapping now report more specific errors such as `userCanceled`, `lockedOut` and `authenticationFailed` when available. Earlier versions could return `unknown`.
-- `createKeys` now also sets `attestationErrorCode` and `attestationError` when it fails because the key can't be attested. If your code reads every `notAvailable` or `notSupported` from `createKeys` as an attestation problem, check `attestationErrorCode` instead.
+- `createKeys` now also sets `attestationErrorCode` and `attestationError` when it fails because the key can't be attested. If your code reads every `notAvailable` or `notSupported` from `createKeys` as an attestation problem, check `attestationErrorCode` instead. If it takes a non-null `attestationErrorCode` to mean that an unattested key was created, check `code` as well.
 
-#### Prompts that changed after 14.1
+#### Prompts that changed in 14.2
 
 - On Android, creating a P-256 key that decrypts with `classical` prompts before it deletes the key it replaces, so cancelling keeps the old key. With `enforceBiometric` it prompts once instead of twice.
 - On iOS and macOS, the `createKeys` prompt now offers the passcode when `useDeviceCredentials` is true.
