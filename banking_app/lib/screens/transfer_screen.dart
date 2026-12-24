@@ -63,6 +63,9 @@ class _TransferScreenState extends State<TransferScreen> {
       if (!mounted) return;
       await Navigator.of(context).push(
           MaterialPageRoute(builder: (_) => ApproveScreen(prepared: prepared)));
+      if (mounted && services.session.pendingConfirmation != null) {
+        Navigator.of(context).pop();
+      }
     } on BankError catch (e) {
       if (mounted) setState(() => _error = e);
     } finally {

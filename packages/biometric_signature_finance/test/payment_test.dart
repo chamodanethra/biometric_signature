@@ -134,6 +134,11 @@ void main() {
       '\u0daf\u200d\u0dca\u0db0',
       '\u0cb0\u200d\u0ccd\u0caf',
       '\u0d32\u0d4d\u200d',
+      'రామ్\u200c చరణ్',
+      'ರಾಜಕುಮಾರ್\u200c',
+      'തോമസ്\u200c',
+      'শরত্\u200d',
+      '۲۴\u200cساعته',
       'Studio 👩‍🎨',
       '👩🏽‍🎨'
     ]) {
@@ -149,6 +154,7 @@ void main() {
       'A\u200eB',
       'A\u200fB',
       '\u200dAlice',
+      '12\u200c',
       'A\u200c'
     ]) {
       expect(() => PaymentRequest.decode(issue({'payee': name})),
@@ -183,7 +189,7 @@ void main() {
   test('tier C requires known biometric-only policy', () async {
     request = PaymentRequest.decode(issue({'tier': 'C'}));
     api.info.allowsDeviceCredentials = null;
-    await expectLater(sign(), throwsA(isA<ApprovalKeyPolicyMismatch>()));
+    await expectLater(sign(), throwsA(isA<ApprovalKeyPolicyUnknown>()));
     expect(api.received, isNull);
   });
   test('reject a future or expired request without prompting', () async {

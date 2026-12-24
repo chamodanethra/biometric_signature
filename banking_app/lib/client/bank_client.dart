@@ -697,15 +697,17 @@ class BankClient {
     required String signature,
     required String signer,
     required AuthenticationType? authenticationType,
+    bool retry = false,
   }) {
     final body = {
+      if (retry) 'retry': true,
       'txnId': txnId,
       'payload': base64.encode(payload),
       'signature': signature,
       'signer': signer,
       'authenticationType': authenticationType?.name,
     };
-    _lastConfirmBody = body;
+    _lastConfirmBody = Map.of(body)..remove('retry');
     return _confirm(body);
   }
 
@@ -720,6 +722,9 @@ class BankClient {
 
   Future<ConfirmResult> _confirm(Map<String, dynamic> body) async {
     final response = await _signed(BankRoutes.confirm, body);
+    if (response['processing'] == true) {
+      throw BankError(BankErrorKind.network, 'Confirmation in progress.');
+    }
     return parseConfirmResponse(response);
   }
 

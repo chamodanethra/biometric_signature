@@ -45,7 +45,8 @@ final class PaymentRequest {
   static final _joiner = RegExp(r'[\u200c\u200d]');
   static final _wordJoin = RegExp(
       r'\p{L}\p{M}*[\u200c\u200d](?=\p{M}*\p{L})'
-      r'|\p{L}\u0d4d\u200d(?=$|[\s\p{P}])'
+      r'|\p{L}\p{M}*[\u094d\u09cd\u0a4d\u0acd\u0b4d\u0bcd\u0c4d\u0ccd\u0d4d\u0dca][\u200c\u200d](?=$|[\s\p{P}])'
+      r'|\p{Nd}\u200c(?=\p{L})'
       r'|\p{Extended_Pictographic}[\ufe0f\p{Emoji_Modifier}]*\u200d(?=\p{Extended_Pictographic})',
       unicode: true);
 
@@ -188,7 +189,10 @@ final class PaymentRequest {
     if (info.isValid == false) {
       return SignatureResult(code: BiometricError.keyInvalidated);
     }
-    if (info.requiresAuthentication == null) {
+    if (info.requiresAuthentication == null ||
+        (tier == 'C' &&
+            info.requiresAuthentication == true &&
+            info.allowsDeviceCredentials == null)) {
       throw const ApprovalKeyPolicyUnknown();
     }
     if (info.requiresAuthentication != true ||

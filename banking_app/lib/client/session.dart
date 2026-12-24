@@ -101,6 +101,9 @@ class BankSession extends ChangeNotifier {
   bool _ready = false;
   ClientEnrollment? _enrollment;
   AccountsSnapshot? _snapshot;
+
+  /// Keep the signed transfer reachable across navigation until resolved.
+  PreparedTransfer? pendingConfirmation;
   String? _approvalsLockedReason;
   String? _bindingLostReason;
   String? _previousDeviceId;
@@ -363,6 +366,7 @@ class BankSession extends ChangeNotifier {
 
   Future<void> _clearBinding() async {
     _enrollment = null;
+    pendingConfirmation = null;
     _snapshot = null;
     _approvalsLockedReason = null;
     deviceKeyHealth = null;

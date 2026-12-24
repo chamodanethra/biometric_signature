@@ -1,5 +1,6 @@
 import 'package:banking_app_example/app.dart';
 import 'package:banking_app_example/server/models.dart';
+import 'package:banking_app_example/server/request_signing.dart';
 import 'package:biometric_signature/biometric_signature.dart';
 import 'package:examples_shared/ui.dart';
 import 'package:flutter/material.dart';
@@ -36,6 +37,30 @@ void main() {
     await tester.pumpAndSettle();
     await tapKey(tester, 'review-transfer');
   }
+
+  testWidgets('pending confirmation refreshes accounts and resumes from Home',
+      (tester) async {
+    await useTallView(tester);
+    final h = Harness();
+    await tester.pumpWidget(BankingApp(services: h.services));
+    await tester.pumpAndSettle();
+    await bindDevice(tester);
+    await startTransfer(tester, '1250');
+    final previous = h.services.session.snapshot;
+    h.services.transport.failNext(BankRoutes.confirm.path);
+    await tapKey(tester, 'approve');
+    expect(h.services.session.snapshot, isNot(same(previous)));
+    final pending = h.services.session.pendingConfirmation!;
+    await tester.tap(find.text('Cancel'));
+    await tester.pumpAndSettle();
+    await tapKey(tester, 'new-transfer');
+    expect(find.text('Retry confirmation'), findsOneWidget);
+    await tapKey(tester, 'approve');
+    expect(find.text('Transfer sent'), findsOneWidget);
+    expect(h.services.session.pendingConfirmation, isNull);
+    expect(
+        h.services.session.snapshot!.recent.first.txnId, pending.payload.txnId);
+  });
 
   testWidgets('agent preview and local expiry give actionable feedback',
       (tester) async {

@@ -234,12 +234,15 @@ void main() {
       final before = h.checkingBalance;
       h.services.transport.tamper(BankRoutes.confirm.path, 'body.payload',
           TransactionPayload.tamperAmount(900000));
-      final result = await h.transfer(125000);
-      expect(result.accepted, isFalse);
-      expect(result.requestOk, isFalse);
-      expect(check(result.requestChecks, 'request.signature').detail,
+      final prepared = await h.prepare(125000);
+      final outcome = await h.approve(prepared);
+      expect(outcome, isA<ApprovalFailed>());
+      expect(h.services.approvals.awaitingConfirmation(prepared), isTrue);
+      expect(
+          check(h.client.requestLog.entries.last.serverChecks,
+                  'request.signature')
+              .detail,
           contains('Signature mismatch'));
-      expect(result.checks, isEmpty);
       expect(h.checkingBalance, before);
       expect(h.client.requestLog.entries.last.status, RequestStatus.rejected);
     });
@@ -406,9 +409,14 @@ void main() {
       expect(await submit(), isA<ApprovalFailed>());
       expect(h.checkingBalance, before - 125000);
       h.clock.advance(const Duration(seconds: 121));
+      proxy.tamper(BankRoutes.confirm.path, 'body.payload',
+          TransactionPayload.tamperAmount(900000));
+      expect(await submit(), isA<ApprovalFailed>());
+      expect(service.awaitingConfirmation(prepared), isTrue);
       final retry = await submit() as ApprovalSubmitted;
-      expect(check(retry.result.checks, 'txn.nonce').detail,
-          contains('already submitted'));
+      expect(retry.result.accepted, isTrue);
+      expect(retry.result.transfer!.txnId, prepared.payload.txnId);
+      expect(check(retry.result.checks, 'ledger.post').failed, isFalse);
       expect(h.checkingBalance, before - 125000);
       expect(service.awaitingConfirmation(prepared), isFalse);
     });

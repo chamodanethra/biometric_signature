@@ -6,6 +6,7 @@ import '../client/bank_client.dart';
 import '../client/session.dart';
 import '../money.dart';
 import '../widgets/bank_widgets.dart';
+import 'approve_screen.dart';
 import 'request_log_screen.dart';
 import 'reverify_screen.dart';
 import 'security_screen.dart';
@@ -28,6 +29,7 @@ class HomeScreen extends StatelessWidget {
       ]),
       builder: (context, _) {
         final snapshot = session.snapshot;
+        final pending = session.pendingConfirmation;
         return BankScaffold(
           title: 'Step-up Banking',
           actions: [
@@ -49,9 +51,12 @@ class HomeScreen extends StatelessWidget {
               : FloatingActionButton.extended(
                   key: const ValueKey('new-transfer'),
                   onPressed: () => Navigator.of(context).push(MaterialPageRoute(
-                      builder: (_) => const TransferScreen())),
+                      builder: (_) => pending == null
+                          ? const TransferScreen()
+                          : ApproveScreen(prepared: pending))),
                   icon: const Icon(Icons.send),
-                  label: const Text('Transfer'),
+                  label:
+                      Text(pending == null ? 'Transfer' : 'Retry confirmation'),
                 ),
           body: RefreshIndicator(
             onRefresh: session.refresh,

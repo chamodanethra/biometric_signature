@@ -185,7 +185,13 @@ class ApprovalService {
           signature: sent,
           signer: alias,
           authenticationType: sig.authenticationType,
+          retry: awaitingConfirmation(prepared),
         );
+        if (!result.requestOk) {
+          _pending[prepared] = submit;
+          return ApprovalFailed(
+              result.reason ?? 'Request refused. Retry confirmation.');
+        }
         _pending[prepared] = null;
         return ApprovalSubmitted(result, sig, fault: fault);
       } on BankError catch (e) {

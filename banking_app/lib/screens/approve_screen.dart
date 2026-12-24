@@ -39,11 +39,17 @@ class _ApproveScreenState extends State<ApproveScreen> {
       widget.prepared,
       allowDeviceCredential: session.enrollment?.allowDeviceCredential ?? false,
     );
+    if (services.approvals.awaitingConfirmation(widget.prepared)) {
+      session.pendingConfirmation = widget.prepared;
+      if (outcome is ApprovalFailed) await session.refresh();
+    } else if (outcome is ApprovalSubmitted) {
+      session.pendingConfirmation = null;
+      session.applyConfirm(outcome.result);
+    }
     if (!mounted) return;
     setState(() => _busy = false);
     switch (outcome) {
       case ApprovalSubmitted(:final result, :final signature, :final fault):
-        session.applyConfirm(result);
         await Navigator.of(context).pushReplacement(MaterialPageRoute(
           builder: (_) => ReceiptScreen(
             payload: widget.prepared.payload,
@@ -77,7 +83,9 @@ class _ApproveScreenState extends State<ApproveScreen> {
     final deviceKeyMatches =
         p.deviceKey == session.enrollment?.deviceKeyFingerprint;
     final needsApprovalKey = p.tier != RiskTier.a;
-    final locked = needsApprovalKey && session.approvalsLocked;
+    final locked = needsApprovalKey &&
+        session.approvalsLocked &&
+        !services.approvals.awaitingConfirmation(widget.prepared);
     return BankScaffold(
       title: 'Review & approve',
       body: ListView(

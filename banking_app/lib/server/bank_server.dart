@@ -153,6 +153,9 @@ class PendingTransfer {
 
   /// Whether a confirmation consumed the nonce.
   bool used = false;
+
+  /// First decision, retained for authenticated lost-reply retries.
+  TransferRecord? decision;
 }
 
 class _Ctx {
@@ -753,6 +756,17 @@ class BankServer with Observable {
           severity: AuditSeverity.danger);
       return _reject(checks.single.detail, code: 'txn', checks: checks);
     }
+    if (body['retry'] == true && pending.used) {
+      final original = pending.decision;
+      if (original == null) {
+        return {
+          'ok': false,
+          'processing': true,
+          'reason': 'Confirmation in progress.'
+        };
+      }
+      return _decisionResponse(device, original);
+    }
     final tier = pending.tier;
     checks.add(ServerCheck.pass(
         'txn.known',
@@ -761,7 +775,8 @@ class BankServer with Observable {
             '${formatTime(pending.issuedAt)}.'));
 
     // 1. The nonce is single-use: consumed now, whatever happens next.
-    if (pending.used) {
+    final firstSubmission = !pending.used;
+    if (!firstSubmission) {
       checks.add(const ServerCheck.fail(
           'txn.nonce',
           'Nonce not used before',
@@ -968,6 +983,7 @@ class BankServer with Observable {
       reason: failure == null ? null : '${failure.title}: ${failure.detail}',
       balanceAfterCents: balanceAfter,
     );
+    if (firstSubmission) pending.decision = record;
     _transfers.add(record);
     if (_transfers.length > 100) _transfers.removeAt(0);
     await store.write('transfers', [for (final t in _transfers) t.toJson()]);
@@ -990,8 +1006,13 @@ class BankServer with Observable {
           severity: AuditSeverity.danger);
     }
     notifyListeners();
+    return _decisionResponse(device, record);
+  }
+
+  Map<String, dynamic> _decisionResponse(
+      DeviceRecord device, TransferRecord record) {
     return {
-      'ok': failure == null,
+      'ok': record.accepted,
       'reason': record.reason,
       'transfer': record.toJson(),
       'accounts': _snapshot(device)['accounts'],
