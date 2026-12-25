@@ -64,6 +64,29 @@ struct AppleKeyLifecycleTests {
         precondition(removed == 2)
     }
 
+    /// Answers as an iPhone does. One item behind Face ID fails a search for
+    /// several, unless the search skips such items.
+    private static func checkInventory() throws {
+        func keychain(locked: Bool) -> AppleKeychain.CopyMatching {
+            { query, result in
+                let ui = (query as NSDictionary)[kSecUseAuthenticationUI as String] as? String
+                guard !locked, ui == kSecUseAuthenticationUISkip as String else {
+                    return errSecInteractionNotAllowed
+                }
+                let account = kSecAttrAccount as String
+                let items = ["default", "alias:default", "alias:work", "another library"]
+                result?.pointee = items.map { [account: $0] } as CFArray
+                return errSecSuccess
+            }
+        }
+        let found = try AppleKeychain.aliases([:], copyMatching: keychain(locked: false))
+        precondition(found == [nil, "default", "work"])
+        // An incomplete list would look like deleted keys.
+        precondition((try? AppleKeychain.aliases([:], copyMatching: keychain(locked: true))) == nil)
+        // A check for one key must not take a protected item for a missing one.
+        precondition((try? AppleKeychain.attributes([:], copyMatching: keychain(locked: false))) == nil)
+    }
+
     private static func checkRsaRetirement() {
         let failure = AppleKeychain.Failure(status: errSecNotAvailable)
         // Deletion can succeed even when verification cannot reach Keychain.
@@ -231,6 +254,7 @@ struct AppleKeyLifecycleTests {
 
     static func main() throws {
         try checkReadsAndMigration()
+        try checkInventory()
         checkRsaRetirement()
         try checkUnscopedDefaults()
         try checkPaddingTransitions()

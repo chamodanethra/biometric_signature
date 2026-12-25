@@ -57,7 +57,7 @@ enum RetryKind {
   again,
 
   /// Start over with a fresh server challenge (e.g. the keystore could not
-  /// attest right now: `notAvailable`).
+  /// attest right now: `attestationErrorCode` is `notAvailable`).
   freshChallenge,
 
   /// Re-send the registration: the key exists, only the upload failed. The
@@ -87,7 +87,8 @@ final class Retryable<T> extends AuthOutcome<T> {
 }
 
 /// The user has to do something first (set a screen lock, enroll a
-/// biometric, unlock with the device credential, confirm replacing a key).
+/// biometric, allow biometrics for the app, unlock with the device
+/// credential, confirm replacing a key).
 final class Blocked<T> extends AuthOutcome<T> {
   /// Creates the outcome.
   const Blocked(this.guidance, {this.rawMessage});

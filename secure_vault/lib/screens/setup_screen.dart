@@ -370,8 +370,8 @@ class _PreflightCard extends StatelessWidget {
                 title: p.availability.canAuthenticate == true
                     ? 'Biometrics available'
                     : 'Biometrics not available',
-                detail: 'Enrolled: ${p.biometricsLabel}'
-                    '${p.availability.reason == null ? '' : ' · ${p.availability.reason}'}',
+                detail:
+                    p.availability.reason ?? 'Enrolled: ${p.biometricsLabel}',
               ),
               CheckRow(
                 kind: p.deviceLockSet ? StatusKind.success : StatusKind.danger,

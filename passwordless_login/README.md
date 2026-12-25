@@ -80,9 +80,10 @@ Expect three prompts: one to create the key and one signature from each key. The
 | Code | Outcome |
 |---|---|
 | `keyAlreadyExists` | A key is still stored under the alias, for example an invalidated key during re-bind, and `failIfExists` kept it. The app asks before running "Delete the old key and continue". |
-| `notSupported` (with a challenge) | This keystore cannot attest. If the policy allows unattested keys, the app retries without the challenge. Otherwise it explains that the server will reject the device. |
-| `notAvailable` | Retry key creation, with a fresh challenge if attestation was requested. If a key lookup fails, retry the lookup. Pending uploads keep their original challenge until it expires. |
-| `passcodeNotSet`, `notEnrolled` | The app links to the Device check screen. |
+| `notSupported` (with `attestationErrorCode`) | This keystore cannot attest. If the policy allows unattested keys, the app retries without the challenge. Otherwise it explains that the server will reject the device. |
+| `notAvailable` (with `attestationErrorCode`) | Retry key creation with a fresh challenge. |
+| `notAvailable` from a key lookup | Retry the lookup. Pending uploads keep their original challenge until it expires. |
+| `passcodeNotSet`, `notEnrolled`, any other `notAvailable` | The app links to the Device check screen. Biometrics may be turned off for the app in Settings, for example after Face ID was denied. |
 | `keyInvalidated`, `keyNotFound`, or any unexpected error | The app runs `probeKey`. If the key is gone or invalid, the result is **NeedsRebind**, which offers the recovery code, or a new account instead. |
 | `lockedOutPermanent` | The user unlocks with the device PIN through `simplePrompt`, then the sign-in retries. |
 | `lockedOut`, `userCanceled`, `systemCanceled`, `authenticationFailed`, `notInteractive`, `promptError` | Try again. |

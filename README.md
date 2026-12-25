@@ -21,7 +21,7 @@ Even if an attacker bypasses or hooks biometric APIs, your backend will still re
 - **Hardware Security:** Uses Secure Enclave (iOS/macOS) and Keystore/StrongBox (Android).
 - **Key Attestation (Android):** Pass a server challenge when creating keys and get the keystore's X.509 attestation chain, so your backend can verify the key was generated in the TEE or StrongBox. See [Hardware Key Attestation](#hardware-key-attestation).
 - **Hybrid Architectures:**
-  - **Android Hybrid EC:** Hardware EC signing + software ECIES decryption. Software EC private key is AES-wrapped using a Keystore/StrongBox AES-256 master key that requires biometric authentication for every unwrap.
+  - **Android Hybrid EC:** Hardware EC signing + software ECIES decryption. Software EC private key is AES-wrapped using a Keystore AES-256 master key that requires biometric authentication for every unwrap.
   - **iOS/macOS Hybrid RSA:** Software RSA key for **both signing and decryption**, wrapped using ECIES with Secure Enclave EC public key. Hardware EC is only used for wrapping/unwrapping, so these keys report `isHybridMode: false` (one key signs and decrypts).
 - **Named Key Aliases:** Manage multiple independent key pairs per app (e.g., one for auth, one for payment signing) via optional `keyAlias` parameter, and find them again with `listKeyAliases()`.
 - **Key Security Level & Policy:** `getKeyInfo()` reports where a key lives (StrongBox, TEE, Secure Enclave or software) and its effective authentication policy. See [Key security level and policy](#key-security-level-and-policy).
@@ -112,8 +112,12 @@ Android supports four key modes:
 3. **Hybrid EC Mode** (`KeyType.ecdsaP256` created with `DecryptionAlgorithm.classical`):
    - Hardware EC key for signing
    - Software EC key for ECIES decryption
-   - Software EC private key encrypted using AES-256 GCM master key (Keystore/StrongBox)
+   - Software EC private key encrypted using AES-256 GCM master key (Keystore)
    - Per-operation biometric authentication required for decryption
+   - Creating the key always prompts once, unless `requireAuthentication` is `false`. The prompt
+     comes before an existing key is replaced, so cancelling it keeps that key.
+   - The master key is made in app memory, used once to encrypt the private key, and imported into
+     the Keystore. After that it can only decrypt, and only inside the Keystore.
 
 4. **ML-DSA Mode** (`KeyType.mlDsa65`, `KeyType.mlDsa87`):
    - Hardware-backed ML-DSA key in the TEE (Android 17+, KeyMint 5)
@@ -427,7 +431,7 @@ To get started with Biometric Signature, follow these steps:
 
 ```yaml
 dependencies:
-  biometric_signature: ^14.1.0
+  biometric_signature: ^14.2.0
 ```
 
 |             | Android | iOS   | macOS  | Windows |
@@ -1039,10 +1043,12 @@ if (result.code == BiometricError.success) {
   // DER X.509 certificates, leaf first (null on iOS/macOS/Windows).
   final chain = result.attestationCertificateChain?.map(base64Encode).toList();
   await api.registerKey(publicKey: result.publicKey, attestationChain: chain);
-} else if (result.code == BiometricError.notAvailable) {
+} else if (result.attestationErrorCode == BiometricError.notAvailable) {
   // Transient keystore failure: retry later with a fresh challenge.
-} else if (result.code == BiometricError.notSupported) {
+} else if (result.attestationErrorCode == BiometricError.notSupported) {
   // This device can't attest keys: apply your server's policy.
+} else {
+  // Not about attestation, e.g. a cancelled prompt: handle result.code.
 }
 ```
 
@@ -1058,6 +1064,10 @@ relax this):
 | `notAvailable` | A transient keystore failure, e.g. attestation keys not provisioned yet. Retry later with a fresh challenge. Detected on Android 13+; older versions report `notSupported`. | Deleted |
 | `notSupported` | iOS, macOS or Windows | Untouched |
 
+- `notSupported` and `notAvailable` have other causes too: an unavailable biometric sensor, or Face
+  ID denied for the app, is also `notAvailable`. If creation failed because of attestation,
+  `attestationErrorCode` has the same value as `code`. If it failed for another reason,
+  `attestationErrorCode` is `null`.
 - A failed attempt never leaves an unattested key behind. To keep an existing key if creation
   fails, pass `failIfExists: true` (checked first) or use a fresh `keyAlias`.
 - During attested key creation (`attestationChallenge != null`), if StrongBox key generation fails,
@@ -1175,7 +1185,7 @@ Generates a new key pair (RSA, ECDSA or ML-DSA; see [Key Types](#key-types)) for
   - `decryptionAlgorithm`: what the new key decrypts with (`classical` or `xWing`), `null` if it only signs; see [Creating a key that decrypts](#creating-a-key-that-decrypts).
   - `decryptingPublicKey` / `isHybridMode`: the separate decryption key, when there is one: the Android hybrid EC key, or an X-Wing key on any platform.
   - `attestationCertificateChain`: DER X.509 attestation chain of the new key, leaf first. Android only, and only when `attestationChallenge` was set; see [Hardware Key Attestation](#hardware-key-attestation).
-  - `attestationErrorCode` / `attestationError`: why the key was created without attestation although `attestationChallenge` was set. Only when `attestationMode` fell back; see [Falling back to an unattested key](#falling-back-to-an-unattested-key).
+  - `attestationErrorCode` / `attestationError`: why the key couldn't be attested although `attestationChallenge` was set. Set when creation [failed because of it](#hardware-key-attestation), or when `attestationMode` [fell back to an unattested key](#falling-back-to-an-unattested-key).
   - `securityLevel`: where the new key lives; see [Key security level and policy](#key-security-level-and-policy).
 
 #### CreateKeysConfig Options
@@ -1183,7 +1193,7 @@ Generates a new key pair (RSA, ECDSA or ML-DSA; see [Key Types](#key-types)) for
 | Option | Platforms | Default | Description |
 |--------|-----------|---------|-------------|
 | `keyTypes` | All | `[KeyType.rsa2048]` | The signing key types you accept, in order of preference: `rsa2048`, `ecdsaP256`, `rsa3072`, `ecdsaP384`, `mlDsa65`, `mlDsa87`. The first one the device supports is created. Returns `notSupported` if it supports none of them and `invalidInput` for an empty list; see [Key Types](#key-types) |
-| `enforceBiometric` | Android/iOS/macOS | `false` | Require biometric during key creation |
+| `enforceBiometric` | Android/iOS/macOS | `false` | Require biometric during key creation. On Android, a P-256 key that decrypts with `classical` asks for it either way |
 | `setInvalidatedByBiometricEnrollment` | Android/iOS/macOS | `true` | Invalidate key on biometric changes |
 | `useDeviceCredentials` | Android/iOS/macOS | `false` | Allow PIN/passcode fallback |
 | `requireAuthentication` | Android/iOS/macOS | `true` | Require authentication at signing/decryption time. With `false`, the key signs and decrypts without a prompt, which on Android also works without a foreground activity |
@@ -1245,7 +1255,7 @@ Prompts the user for biometric authentication and generates a cryptographic sign
 
 | Option | Platforms | Description |
 |--------|-----------|-------------|
-| `allowDeviceCredentials` | Android | Allow PIN/pattern fallback |
+| `allowDeviceCredentials` | Android/iOS/macOS | Android: allow PIN/pattern fallback. iOS/macOS: `true` only turns off `fallbackButtonText`; the key's `useDeviceCredentials` decides whether the passcode is allowed |
 | `promptSubtitle` | Android | Subtitle for biometric prompt |
 | `promptDescription` | Android | Description for biometric prompt |
 | `cancelButtonText` | Android/iOS/macOS | Cancel button text (`"Cancel"` on Android, the system default on iOS/macOS when unset) |
@@ -1286,7 +1296,7 @@ Prompts the user for biometric authentication and generates a cryptographic sign
 
 | Option | Platforms | Description |
 |--------|-----------|-------------|
-| `allowDeviceCredentials` | Android | Allow PIN/pattern fallback |
+| `allowDeviceCredentials` | Android/iOS/macOS | Android: allow PIN/pattern fallback. iOS/macOS: `true` only turns off `fallbackButtonText`; the key's `useDeviceCredentials` decides whether the passcode is allowed |
 | `promptSubtitle` | Android | Subtitle for biometric prompt |
 | `promptDescription` | Android | Description for biometric prompt |
 | `cancelButtonText` | Android/iOS/macOS | Cancel button text (`"Cancel"` on Android, the system default on iOS/macOS when unset) |
@@ -1332,7 +1342,7 @@ Decrypts the given payload using the private key and biometrics.
 
 | Option | Platforms | Description |
 |--------|-----------|-------------|
-| `allowDeviceCredentials` | Android | Allow PIN/pattern fallback |
+| `allowDeviceCredentials` | Android/iOS/macOS | Android: allow PIN/pattern fallback. iOS/macOS: `true` only turns off `fallbackButtonText`; the key's `useDeviceCredentials` decides whether the passcode is allowed |
 | `promptSubtitle` | Android | Subtitle for biometric prompt |
 | `promptDescription` | Android | Description for biometric prompt |
 | `cancelButtonText` | Android/iOS/macOS | Cancel button text (`"Cancel"` on Android, the system default on iOS/macOS when unset) |
@@ -1621,12 +1631,14 @@ Check `result.code` to see how the user closed the prompt.
 Only a nonblank `fallbackButtonText` on a biometric-only prompt can produce `userFallback`. The plugin ignores the label when `allowDeviceCredentials` is true, or when `useDeviceCredentials` is true for key creation.
 
 - **Android** uses one negative button. An active `fallbackButtonText` overrides `cancelButtonText`, even if the labels are identical. Otherwise, a blank or missing `cancelButtonText` defaults to "Cancel".
-- **iOS and macOS** keep Cancel separate. The system decides when to show the fallback button. Without an active label, tapping the system's own fallback button returns `userCanceled`, except in the two cases below.
+- **iOS and macOS** keep Cancel separate. The system decides when to show the fallback button. Where the passcode is allowed, the system's own button opens the passcode screen and the prompt continues. On biometric-only prompts without an active label, `simplePrompt` and `createKeys` hide the button. Signing and decryption leave it to the system: with Face ID on iOS 27, only Cancel appears. If a button does appear, tapping it returns `userCanceled`, except in the two cases below.
 - **Windows** ignores this option.
 
-For signing and decryption on iOS and macOS, the plugin uses the label only when the stored key policy confirms biometrics are required without device credentials. Older keys (before 11.1.0), migrated v2.x keys and keys with unreadable settings keep the system button. X-Wing decryption and legacy RSA migration also keep the system button, and tapping it returns `authenticationFailed`: those Keychain reads can't tell a fallback tap from a failed attempt.
+For signing and decryption on iOS and macOS, the plugin uses the label only when the stored key policy confirms biometrics are required without device credentials. It ignores the label for older keys (before 11.1.0), migrated v2.x keys and keys with unreadable settings. X-Wing decryption and legacy RSA migration ignore it too. If the system shows its own button there for a biometric-only key, tapping it returns `authenticationFailed`: those Keychain reads can't tell a fallback tap from a failed attempt.
 
-Some error codes changed when this option was added, even for apps that don't use it. See [Error codes that changed after 14.1](#error-codes-that-changed-after-141).
+Some error codes changed when this option was added, even for apps that don't use it. See [Error codes that changed in 14.2](#error-codes-that-changed-in-142).
+
+`BiometricError` may gain values in minor releases, so give switches over it a default.
 
 #### SimplePromptConfig Options
 
@@ -2232,10 +2244,25 @@ key itself, as in [Backend Verification](#backend-verification).
 - **X-Wing builds** on Android and older Apple platforms need the portable engine.
   See [Enabling X-Wing](#enabling-x-wing) before upgrading a preview build.
 
-#### Error codes that changed after 14.1
+#### Added in 14.2, opt-in
+
+- A [custom fallback button](#prompt-errors) on biometric prompts: `fallbackButtonText`, which
+  returns the new `BiometricError.userFallback`.
+
+#### Error codes that changed in 14.2
 
 - **`BiometricError` has a new value**, `userFallback`, returned only when `fallbackButtonText` is
-  used. Add the case to exhaustive `switch`es. Existing enum indexes are unchanged.
+  used. Add the case to exhaustive `switch`es, or a default: more values may follow in minor
+  releases. Existing enum indexes are unchanged.
 - On Android, system cancellation (5) now returns `systemCanceled` and insufficient storage (4) returns `unknown`. Sending the app to the background usually still returns `userCanceled`, because Android reports it as a user cancellation.
-- On iOS and macOS, `createKeys` with `enforceBiometric` now reports specific failures such as `lockedOut`, `notEnrolled` and `passcodeNotSet` instead of treating them as cancellations.
+- On Android, a sensor that becomes unavailable while the prompt is open (1) now returns `notAvailable` instead of `unknown`.
+- On iOS and macOS, `createKeys` with `enforceBiometric` now reports specific failures such as `lockedOut`, `notEnrolled`, `passcodeNotSet` and `notAvailable` (for example, Face ID denied for the app) instead of treating them as cancellations.
+- On macOS, a Touch ID keyboard that isn't paired or connected now returns `notAvailable` instead of `unknown`.
 - On iOS and macOS, P-256 decryption and RSA key unwrapping now report more specific errors such as `userCanceled`, `lockedOut` and `authenticationFailed` when available. Earlier versions could return `unknown`.
+- `createKeys` now also sets `attestationErrorCode` and `attestationError` when it fails because the key can't be attested. If your code reads every `notAvailable` or `notSupported` from `createKeys` as an attestation problem, check `attestationErrorCode` instead. If it takes a non-null `attestationErrorCode` to mean that an unattested key was created, check `code` as well.
+
+#### Prompts that changed in 14.2
+
+- On Android, creating a P-256 key that decrypts with `classical` prompts before it deletes the key it replaces, so cancelling keeps the old key. With `enforceBiometric` it prompts once instead of twice.
+- On iOS and macOS, the `createKeys` prompt now offers the passcode when `useDeviceCredentials` is true.
+- A blank `promptMessage` now shows the default text. `simplePrompt` with an empty message used to crash on iOS and macOS, and to return `unknown` without a prompt on Android.

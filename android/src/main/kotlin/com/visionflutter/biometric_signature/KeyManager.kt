@@ -7,6 +7,7 @@ import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyInfo
 import android.security.keystore.KeyPermanentlyInvalidatedException
 import android.security.keystore.KeyProperties
+import android.security.keystore.KeyProtection
 import android.security.keystore.UserNotAuthenticatedException
 import java.io.File
 import java.security.GeneralSecurityException
@@ -23,7 +24,7 @@ import java.security.cert.X509Certificate
 import java.security.spec.ECGenParameterSpec
 import java.security.spec.RSAKeyGenParameterSpec
 import javax.crypto.Cipher
-import javax.crypto.KeyGenerator
+import javax.crypto.spec.SecretKeySpec
 
 /**
  * Attestation was requested but the device could not produce an attested key.
@@ -43,11 +44,56 @@ class KeyAttestationException(
 fun attestationRequiresApi24Failure() =
     KeyAttestationException("Key attestation requires Android 7.0 (API 24) or newer")
 
+/**
+ * What `createKeys` returns when it fails for this reason. The attestation
+ * fields are what tells the failure apart from others with the same code, such
+ * as an unavailable sensor.
+ */
+internal fun KeyAttestationException.toCreationResult() = KeyCreationResult(
+    code = errorCode,
+    error = message,
+    attestationErrorCode = errorCode,
+    attestationError = message
+)
+
 /** Whether this mode accepts an unattested key after [failure]. */
 fun AttestationMode.allowsFallback(failure: KeyAttestationException): Boolean = when (this) {
     AttestationMode.ENFORCE_ON_CHALLENGE -> false
     AttestationMode.ENFORCE_ON_CHALLENGE_IF_SUPPORTED -> !failure.isTransient
     AttestationMode.PREFERRED, AttestationMode.DISABLED -> true
+}
+
+/**
+ * How an imported AES key that seals a software decryption key is protected:
+ * decrypt-only, with the same authentication and enrollment rules as the
+ * signing keys [KeyManager] generates.
+ */
+internal fun wrapKeyProtection(
+    useDeviceCredentials: Boolean,
+    invalidateOnEnrollment: Boolean,
+    requireAuthentication: Boolean
+): KeyProtection {
+    val builder = KeyProtection.Builder(KeyProperties.PURPOSE_DECRYPT)
+        .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+        .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+        .setUserAuthenticationRequired(requireAuthentication)
+    if (!requireAuthentication) return builder.build()
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+        val authType = if (useDeviceCredentials) {
+            KeyProperties.AUTH_BIOMETRIC_STRONG or KeyProperties.AUTH_DEVICE_CREDENTIAL
+        } else {
+            KeyProperties.AUTH_BIOMETRIC_STRONG
+        }
+        builder.setUserAuthenticationParameters(0, authType)
+    } else {
+        @Suppress("DEPRECATION")
+        builder.setUserAuthenticationValidityDurationSeconds(-1)
+    }
+    // Always set: the keystore's own default is `true`.
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+        builder.setInvalidatedByBiometricEnrollment(invalidateOnEnrollment)
+    }
+    return builder.build()
 }
 
 /**
@@ -526,25 +572,22 @@ class KeyManager(private val appContext: Context, private val fileIO: FileIOHelp
         }
     }
 
-    fun generateMasterKey(keyAlias: String?, useDeviceCredentials: Boolean, invalidateOnEnrollment: Boolean, requireAuthentication: Boolean) {
-        val alias = Constants.masterKeyAlias(keyAlias)
-        val builder = KeyGenParameterSpec.Builder(
-            alias,
-            KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT
+    /**
+     * Imports [wrapKey], the AES key that sealed a hybrid key's decryption key.
+     * From here on it can only unseal it, under the policy given.
+     */
+    fun importMasterKey(
+        keyAlias: String?,
+        wrapKey: ByteArray,
+        useDeviceCredentials: Boolean,
+        invalidateOnEnrollment: Boolean,
+        requireAuthentication: Boolean
+    ) {
+        KeyStore.getInstance(Constants.KEYSTORE_PROVIDER).apply { load(null) }.setEntry(
+            Constants.masterKeyAlias(keyAlias),
+            KeyStore.SecretKeyEntry(SecretKeySpec(wrapKey, KeyProperties.KEY_ALGORITHM_AES)),
+            wrapKeyProtection(useDeviceCredentials, invalidateOnEnrollment, requireAuthentication)
         )
-            .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
-            .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
-            .setKeySize(256)
-            .setUserAuthenticationRequired(requireAuthentication)
-
-        if (requireAuthentication) {
-            configurePerOperationAuth(builder, useDeviceCredentials)
-            configureInvalidation(builder, invalidateOnEnrollment)
-        }
-
-        val keyGen = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, Constants.KEYSTORE_PROVIDER)
-        keyGen.init(builder.build())
-        keyGen.generateKey()
     }
 
     // An early v2 pair may never have been opened by this version. Retain

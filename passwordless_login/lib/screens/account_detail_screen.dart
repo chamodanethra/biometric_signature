@@ -12,6 +12,7 @@ import '../widgets/app_scaffold.dart';
 import '../widgets/outcome_view.dart';
 import 'attestation_report_screen.dart';
 import 'login_screen.dart';
+import 'preflight_screen.dart';
 import 'recovery_screen.dart';
 import 'upgrade_key_screen.dart';
 
@@ -247,6 +248,7 @@ class _AccountDetailScreenState extends State<AccountDetailScreen> {
               OutcomeView(
                 outcome: problem,
                 onRetry: () => _remove(account),
+                onPreflight: () => _open(const PreflightScreen()),
                 onRebind: () => _open(RecoveryScreen(account: account)),
               ),
             if (problem is NeedsRebind)

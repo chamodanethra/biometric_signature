@@ -323,7 +323,8 @@ class _DecryptOptions extends StatelessWidget {
             name: 'config.fallbackButtonText',
             platforms: mobileAndMac,
             controller: c.fallbackButtonText,
-            helper: 'Only used for biometric-only prompts.',
+            helper: 'Only used for biometric-only prompts. X-Wing keys ignore '
+                'it on iOS and macOS.',
           ),
           if (c.payloadError != null)
             CapabilityBanner(
@@ -335,10 +336,11 @@ class _DecryptOptions extends StatelessWidget {
           OptionSwitch(
             key: const ValueKey('decrypt.allowDeviceCredentials'),
             name: 'config.allowDeviceCredentials',
-            platforms: androidOnly,
+            platforms: mobileAndMac,
             value: c.allowDeviceCredentials,
             description: 'Offer the device PIN/pattern in the prompt (the key '
-                'must allow it).',
+                'must allow it). On iOS and macOS it only turns off the '
+                'fallback label.',
             onChanged: busy
                 ? null
                 : (v) => c.update(() => c.allowDeviceCredentials = v),

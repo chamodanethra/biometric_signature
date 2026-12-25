@@ -1,6 +1,8 @@
 package com.visionflutter.biometric_signature_example
 
 import android.app.Activity
+import android.security.keystore.KeyGenParameterSpec
+import android.security.keystore.KeyProperties
 import android.util.Base64
 import android.util.Log
 import androidx.test.core.app.ActivityScenario
@@ -22,12 +24,22 @@ import com.visionflutter.biometric_signature.SignatureFormat
 import com.visionflutter.biometric_signature.SignatureResult
 import io.flutter.embedding.android.ExclusiveAppComponent
 import io.flutter.embedding.engine.FlutterEngine
+import java.io.File
 import java.security.KeyFactory
+import java.security.KeyPairGenerator
+import java.security.MessageDigest
+import java.security.PublicKey
 import java.security.Signature
+import java.security.spec.ECGenParameterSpec
 import java.security.spec.X509EncodedKeySpec
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicReference
+import javax.crypto.Cipher
+import javax.crypto.KeyAgreement
+import javax.crypto.KeyGenerator
+import javax.crypto.spec.GCMParameterSpec
+import javax.crypto.spec.SecretKeySpec
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotEquals
@@ -226,6 +238,48 @@ class KeyTypesTest {
     }
 
     /**
+     * Earlier versions sealed a P-256 key's decryption key with an AES key the
+     * Keystore generated. Now the AES key is imported, under the same names.
+     */
+    @Test
+    fun aDecryptionKeySealedByAnEarlierVersionStillDecrypts() {
+        val created = create(
+            CreateKeysConfig(
+                keyTypes = listOf(KeyType.ECDSA_P256),
+                requireAuthentication = false,
+                decryptionAlgorithms = listOf(DecryptionAlgorithm.CLASSICAL),
+            )
+        )
+        assertEquals(created.error, BiometricError.SUCCESS, created.code)
+
+        val wrapKey = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore").run {
+            init(
+                KeyGenParameterSpec.Builder(
+                    "biometric_master_key_$ALIAS",
+                    KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT,
+                )
+                    .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+                    .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+                    .setKeySize(256)
+                    .build()
+            )
+            generateKey()
+        }
+        val decryptionKey = newP256KeyPair()
+        val sealed = Cipher.getInstance("AES/GCM/NoPadding").run {
+            init(Cipher.ENCRYPT_MODE, wrapKey)
+            iv + doFinal(decryptionKey.private.encoded)
+        }
+        val files = instrumentation.targetContext.filesDir
+        File(files, "biometric_ec_wrapped_$ALIAS.bin").writeBytes(sealed)
+        File(files, "biometric_ec_pub_$ALIAS.der").writeBytes(decryptionKey.public.encoded)
+
+        val decrypted = decrypt(eciesSeal("secret", decryptionKey.public))
+        assertEquals(decrypted.error, BiometricError.SUCCESS, decrypted.code)
+        assertEquals("secret", decrypted.decryptedData)
+    }
+
+    /**
      * Android 13+ attaches a KeyStoreException to a ciphertext the Keystore
      * rejects. That is neither an outage, which apps retry, nor a lost key,
      * which apps replace.
@@ -354,6 +408,33 @@ class KeyTypesTest {
             verify(signed.signatureBytes!!)
         }
         assertTrue("$type signature does not verify with $verifyWith", verified)
+    }
+
+    private fun newP256KeyPair() = KeyPairGenerator.getInstance("EC").run {
+        initialize(ECGenParameterSpec("secp256r1"))
+        generateKeyPair()
+    }
+
+    /** Seals [text] to [recipient] the way the README tells a server to. */
+    private fun eciesSeal(text: String, recipient: PublicKey): ByteArray {
+        val ephemeral = newP256KeyPair()
+        val secret = KeyAgreement.getInstance("ECDH").run {
+            init(ephemeral.private)
+            doPhase(recipient, true)
+            generateSecret()
+        }
+        // X9.63 KDF: one SHA-256 block covers the 16-byte key and 12-byte IV.
+        val derived = MessageDigest.getInstance("SHA-256").digest(secret + byteArrayOf(0, 0, 0, 1))
+        val ciphertext = Cipher.getInstance("AES/GCM/NoPadding").run {
+            init(
+                Cipher.ENCRYPT_MODE,
+                SecretKeySpec(derived, 0, 16, "AES"),
+                GCMParameterSpec(128, derived, 16, 12),
+            )
+            doFinal(text.toByteArray())
+        }
+        // The encoded key ends with the uncompressed point.
+        return ephemeral.public.encoded.takeLast(65).toByteArray() + ciphertext
     }
 
     private fun isSupported(type: KeyType): Boolean =

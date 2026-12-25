@@ -557,33 +557,45 @@ void main() {
         isNull);
   });
 
-  // The results of each createKeys call, and the retry the app offers.
+  // The result of each createKeys call: the code, and whether attestation is
+  // what failed. Then the button the app offers.
+  const deviceCheck = 'Open device check';
   for (final (name, platform, results, label) in [
     (
-      'with a challenge',
+      'attestation keys that are not ready',
       DevicePlatform.android,
-      [BiometricError.notAvailable],
+      [(BiometricError.notAvailable, attestation: true)],
       'Start again with a fresh challenge'
     ),
     (
-      'in the automatic retry without a challenge',
+      'an unavailable sensor, with a challenge',
       DevicePlatform.android,
-      [BiometricError.notSupported, BiometricError.notAvailable],
-      'Try again'
+      [(BiometricError.notAvailable, attestation: false)],
+      deviceCheck
     ),
     (
-      'on iOS, which never gets a challenge',
+      'an unavailable sensor in the automatic retry without a challenge',
+      DevicePlatform.android,
+      [
+        (BiometricError.notSupported, attestation: true),
+        (BiometricError.notAvailable, attestation: false),
+      ],
+      deviceCheck
+    ),
+    (
+      'denied Face ID on iOS',
       DevicePlatform.ios,
-      [BiometricError.notAvailable],
-      'Try again'
+      [(BiometricError.notAvailable, attestation: false)],
+      deviceCheck
     ),
   ]) {
-    testWidgets('notAvailable $name offers "$label"', (tester) async {
+    testWidgets('createKeys failure: $name → "$label"', (tester) async {
       final services = await pumpApp(tester, platform: platform);
       await services.server.updatePolicy(
           services.server.policy.copyWith(requireAttestation: false));
-      for (final code in results) {
-        fake.enqueueResult(FakeOperation.createKeys, code);
+      for (final (code, :attestation) in results) {
+        fake.enqueueResult(FakeOperation.createKeys, code,
+            attestation: attestation);
       }
       await tapKey(tester, 'create-account');
       await tester.enterText(find.byKey(const Key('username')), 'erin');
@@ -591,7 +603,71 @@ void main() {
       expect(fake.calls.where((c) => c.method == 'createKeys'),
           hasLength(results.length));
       await tapText(tester, label);
+      if (label == deviceCheck) {
+        expect(find.text('biometricAuthAvailable()'), findsOneWidget);
+        await tester.pageBack();
+        await tester.pumpAndSettle();
+        await tapKey(tester, 'register-submit');
+      }
       expect(find.text('Account created'), findsOneWidget);
     });
   }
+
+  testWidgets('the device check tells an unavailable sensor from no enrollment',
+      (tester) async {
+    await pumpApp(tester);
+    expect(find.text('Biometrics enrolled'), findsOneWidget);
+    for (final (reason, problem, code) in [
+      (
+        'BIOMETRIC_ERROR_HW_UNAVAILABLE',
+        'Biometrics unavailable',
+        BiometricError.notAvailable
+      ),
+      (
+        'BIOMETRIC_ERROR_NONE_ENROLLED',
+        'No biometrics enrolled',
+        BiometricError.notEnrolled
+      ),
+    ]) {
+      // On Android, only the reason differs.
+      fake.availability = BiometricAvailability(
+          canAuthenticate: false,
+          hasEnrolledBiometrics: false,
+          availableBiometrics: [],
+          reason: reason);
+      await tapText(tester, 'Details');
+      expect(find.text('$problem (${code.name})'), findsOneWidget);
+      await tester.pageBack();
+      await tester.pumpAndSettle();
+      expect(find.text(problem), findsOneWidget);
+    }
+  });
+
+  testWidgets('unavailable biometrics → device check when signing, too',
+      (tester) async {
+    await pumpApp(tester);
+    await register(tester, 'alice');
+    Future<void> openDeviceCheckAndReturn() async {
+      await tapText(tester, deviceCheck);
+      expect(find.text('biometricAuthAvailable()'), findsOneWidget);
+      await tester.pageBack();
+      await tester.pumpAndSettle();
+    }
+
+    // Removing an account signs a request.
+    await tapKey(tester, 'account-alice');
+    fake.enqueueResult(FakeOperation.sign, BiometricError.notAvailable);
+    await tapKey(tester, 'remove-account');
+    await tester.tap(find.widgetWithText(FilledButton, 'Remove'));
+    await tester.pumpAndSettle();
+    await openDeviceCheckAndReturn();
+    await tester.pageBack();
+    await tester.pumpAndSettle();
+
+    fake.enqueueResult(FakeOperation.sign, BiometricError.notAvailable);
+    await signIn(tester, 'alice');
+    await openDeviceCheckAndReturn();
+    await tapKey(tester, 'sign-in');
+    expect(find.text('ACCEPTED'), findsOneWidget);
+  });
 }

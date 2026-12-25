@@ -15,7 +15,7 @@ packages:
       path: ".."
       relative: true
     source: path
-    version: "14.1.0"
+    version: "14.2.0"
   biometric_signature_finance:
     dependency: "direct main"
     description:

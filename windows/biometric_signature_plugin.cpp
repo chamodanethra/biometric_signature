@@ -729,6 +729,8 @@ void BiometricSignaturePlugin::CreateKeys(
       KeyCreationResult response;
       response.set_error(unsupported);
       response.set_code(BiometricError::kNotSupported);
+      response.set_attestation_error_code(BiometricError::kNotSupported);
+      response.set_attestation_error(unsupported);
       result(response);
       return;
     }

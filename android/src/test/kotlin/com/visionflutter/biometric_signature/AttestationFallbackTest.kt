@@ -116,4 +116,18 @@ class AttestationFallbackTest {
         assertSame(attested, result)
         assertEquals(emptyList<Boolean>(), attempts)
     }
+
+    @Test
+    fun `a failure to attest is reported in the attestation fields as well`() {
+        for ((failure, code) in listOf(
+            KeyAttestationException("no keys yet", isTransient = true) to BiometricError.NOT_AVAILABLE,
+            attestationRequiresApi24Failure() to BiometricError.NOT_SUPPORTED,
+        )) {
+            val result = failure.toCreationResult()
+            assertEquals(code, result.code)
+            assertEquals(failure.message, result.error)
+            assertEquals(code, result.attestationErrorCode)
+            assertEquals(failure.message, result.attestationError)
+        }
+    }
 }

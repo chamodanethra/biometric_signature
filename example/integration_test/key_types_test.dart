@@ -395,6 +395,60 @@ void main() {
     });
   }
 
+  // On Android such a key has two parts, and creating one that requires
+  // authentication prompts.
+  group('replacing a P-256 key that decrypts', () {
+    const classical = [DecryptionAlgorithm.classical];
+    final isAndroid = defaultTargetPlatform == TargetPlatform.android;
+
+    Future<void> expectOpens(KeyCreationResult key) async {
+      final opened = await plugin.decrypt(
+        payload: schemeOf(key).encryptToBase64('sealed'),
+        payloadFormat: PayloadFormat.base64,
+        keyAlias: _alias,
+      );
+      expect(opened.code, BiometricError.success, reason: opened.error);
+      expect(opened.decryptedData, 'sealed');
+    }
+
+    testWidgets('leaves the alias with the new key', (_) async {
+      if (!isAndroid) {
+        markTestSkipped('Android only');
+        return;
+      }
+      final first =
+          await createAny([KeyType.ecdsaP256], decryptionAlgorithms: classical);
+      final second =
+          await createAny([KeyType.ecdsaP256], decryptionAlgorithms: classical);
+      expect(second.code, BiometricError.success, reason: second.error);
+      expect(second.decryptingPublicKey, isNot(first.decryptingPublicKey));
+      await expectOpens(second);
+    });
+
+    testWidgets('keeps the old key if the prompt cannot be shown', (_) async {
+      if (!isAndroid) {
+        markTestSkipped('Android only');
+        return;
+      }
+      if ((await plugin.biometricAuthAvailable()).canAuthenticate == true) {
+        markTestSkipped('A fingerprint or face is enrolled: it would prompt');
+        return;
+      }
+      final existing =
+          await createAny([KeyType.ecdsaP256], decryptionAlgorithms: classical);
+      expect(existing.code, BiometricError.success, reason: existing.error);
+      final refused = await plugin.createKeys(
+        keyAlias: _alias,
+        config: CreateKeysConfig(
+          keyTypes: [KeyType.ecdsaP256],
+          decryptionAlgorithms: classical,
+        ),
+      );
+      expect(refused.code, isNot(BiometricError.success));
+      await expectOpens(existing);
+    });
+  });
+
   group('with authentication (approve each prompt)', () {
     for (final type in KeyType.values) {
       testWidgets('$type signs after one prompt', (_) async {
@@ -454,8 +508,8 @@ void main() {
         markTestSkipped('KeyType.ecdsaP256 is not supported on this device');
         return;
       }
-      // On Android this is a hybrid key: creating it prompts once, to wrap
-      // its decryption key. On iOS and macOS only decrypting prompts.
+      // On Android this is a hybrid key: creating it prompts once, before
+      // anything is replaced. On iOS and macOS only decrypting prompts.
       final created = await plugin.createKeys(
         keyAlias: _alias,
         promptMessage: 'Approve to create a key that decrypts',

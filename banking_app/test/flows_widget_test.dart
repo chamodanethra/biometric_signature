@@ -217,6 +217,30 @@ void main() {
     expect(find.text('The bank declined this transfer'), findsOneWidget);
   });
 
+  const withoutAttestation = 'Continue without attestation (tier B max)';
+  // Android reports `enrolled: false` for an unavailable sensor, too.
+  BiometricAvailability unavailable(String reason, {required bool enrolled}) =>
+      BiometricAvailability(
+          canAuthenticate: false,
+          hasEnrolledBiometrics: enrolled,
+          availableBiometrics: [],
+          reason: reason);
+
+  // What an iPhone reports after Face ID was denied, and what the app adds.
+  const faceIdDenied = 'Biometry is not available.';
+  const faceIdHint = 'Biometrics are unavailable: Biometry is not available. '
+      'If Face ID is turned off for this app, turn it on in Settings.';
+
+  /// Ends at the re-verification screen, with the code entered.
+  Future<void> startReverification(WidgetTester tester, Harness h) async {
+    h.fake.simulateBiometricEnrollmentChange();
+    await startTransfer(tester, '1250');
+    await tapKey(tester, 'approve');
+    await tapKey(tester, 'go-reverify');
+    await tapKey(tester, 'reverify-send-code');
+    await tapKey(tester, 'use-sms-code');
+  }
+
   testWidgets('iOS: denied Face ID offers no attestation choices',
       (tester) async {
     await useTallView(tester);
@@ -228,22 +252,17 @@ void main() {
     await tapKey(tester, 'use-sms-code');
     // The silent device key is created first, then the approval key's prompt
     // is denied.
-    h.fake.availability = BiometricAvailability(
-        canAuthenticate: false,
-        hasEnrolledBiometrics: true,
-        availableBiometrics: [],
-        reason: 'Face ID denied');
+    h.fake.availability = unavailable(faceIdDenied, enrolled: true);
     await tapKey(tester, 'bind-device');
     expect(find.text('Retry with a new challenge'), findsNothing);
-    expect(
-        find.text('Continue without attestation (tier B max)'), findsNothing);
+    expect(find.text(withoutAttestation), findsNothing);
 
     // Checking again shows what blocks onboarding.
     await tester.ensureVisible(find.text('Check again').last);
     await tester.tap(find.text('Check again').last);
     await tester.pumpAndSettle();
-    expect(find.text('Biometrics are unavailable: Face ID denied.'),
-        findsOneWidget);
+    expect(find.text(faceIdHint), findsOneWidget);
+    expect(find.textContaining('Enrolled: none'), findsNothing);
 
     // Allowed in Settings: onboarding continues.
     h.fake.availability = available;
@@ -251,22 +270,67 @@ void main() {
     await tester.pumpAndSettle();
     await tapKey(tester, 'bind-device');
     expect(find.text('Hi, Alex'), findsOneWidget);
+  });
 
-    // Re-verification offers a plain retry.
-    h.fake.simulateBiometricEnrollmentChange();
-    await startTransfer(tester, '1250');
-    await tapKey(tester, 'approve');
-    await tapKey(tester, 'go-reverify');
-    await tapKey(tester, 'reverify-send-code');
-    await tapKey(tester, 'use-sms-code');
-    h.fake.enqueueResult(FakeOperation.createKeys, BiometricError.notAvailable);
+  testWidgets('re-verification with unavailable biometrics checks the device',
+      (tester) async {
+    await useTallView(tester);
+    for (final (platform, reason, :enrolled, problem) in [
+      (
+        DevicePlatform.android,
+        'BIOMETRIC_ERROR_HW_UNAVAILABLE',
+        enrolled: false,
+        'Biometrics are unavailable: BIOMETRIC_ERROR_HW_UNAVAILABLE.'
+      ),
+      (
+        DevicePlatform.android,
+        'BIOMETRIC_ERROR_NONE_ENROLLED',
+        enrolled: false,
+        'Enroll a fingerprint or face: the approval key is biometric-only.'
+      ),
+      (DevicePlatform.ios, faceIdDenied, enrolled: true, faceIdHint),
+    ]) {
+      final h = Harness(platform: platform);
+      final available = h.fake.availability;
+      await tester
+          .pumpWidget(BankingApp(key: ValueKey(reason), services: h.services));
+      await tester.pumpAndSettle();
+      await bindDevice(tester);
+      await startReverification(tester, h);
+
+      // Attestation isn't the problem, although Android sent a challenge.
+      h.fake.availability = unavailable(reason, enrolled: enrolled);
+      await tapKey(tester, 'reverify-finish');
+      expect(find.text(withoutAttestation), findsNothing);
+      await tester.tap(find.text('Check again'));
+      await tester.pumpAndSettle();
+      expect(find.text(problem), findsOneWidget);
+
+      // Once they work again, the same button goes on.
+      h.fake.availability = available;
+      await tester.tap(find.text('Check again'));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey('reverify-success')), findsOneWidget);
+      expect(h.fake.keyFor(KeyAliases.approval)!.attestationChain,
+          platform == DevicePlatform.android ? isNotEmpty : isNull);
+    }
+  });
+
+  testWidgets('re-verification while attestation is not ready can go without',
+      (tester) async {
+    await useTallView(tester);
+    final h = Harness();
+    await tester.pumpWidget(BankingApp(services: h.services));
+    await tester.pumpAndSettle();
+    await bindDevice(tester);
+    await startReverification(tester, h);
+    h.fake.attestationMode = FakeAttestationMode.transientFailure;
     await tapKey(tester, 'reverify-finish');
-    expect(
-        find.text('Continue without attestation (tier B max)'), findsNothing);
-    await tester.ensureVisible(find.text('Try again'));
-    await tester.tap(find.text('Try again'));
+    expect(find.text('Check again'), findsNothing);
+    await tester.tap(find.text(withoutAttestation));
     await tester.pumpAndSettle();
     expect(find.byKey(const ValueKey('reverify-success')), findsOneWidget);
+    expect(h.fake.keyFor(KeyAliases.approval)!.attestationChain, isNull);
   });
 
   testWidgets('Windows: no background refresh; the banner explains why',

@@ -276,8 +276,8 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
                       ? StatusKind.success
                       : StatusKind.danger,
                   title: 'Biometrics available',
-                  detail: 'Enrolled: ${p.biometricTypes}'
-                      '${p.availability.reason == null ? '' : ' — ${p.availability.reason}'}',
+                  detail:
+                      p.availability.reason ?? 'Enrolled: ${p.biometricTypes}',
                 ),
                 for (final problem in p.problems)
                   Padding(
@@ -324,12 +324,9 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
           ],
         );
       }
-      final guidance = guidanceFor(error.code);
-      final recheck = error.code == BiometricError.passcodeNotSet ||
-          error.code == BiometricError.notEnrolled ||
-          error.code == BiometricError.notAvailable;
+      final recheck = error.deviceNotReady;
       return ErrorBanner(
-        guidance: guidance,
+        guidance: guidanceFor(error.code),
         rawMessage: '${error.alias}: ${error.message}',
         actionLabel: recheck ? 'Check again' : 'Try again',
         onAction: _busy ? null : (recheck ? _checkDevice : _bind),

@@ -280,6 +280,22 @@ void main() {
     expect(find.textContaining('Hybrid mode'), findsOneWidget);
   });
 
+  testWidgets('setup tells an unavailable sensor from no enrollment',
+      (tester) async {
+    tallView(tester);
+    final device = TestDevice(DevicePlatform.android)..use();
+    // Android also says that nothing is enrolled.
+    device.fake.availability = BiometricAvailability(
+        canAuthenticate: false,
+        hasEnrolledBiometrics: false,
+        availableBiometrics: [],
+        reason: 'BIOMETRIC_ERROR_HW_UNAVAILABLE');
+    await tester.pumpWidget(SecureVaultApp(services: device.services));
+    await tester.pumpAndSettle();
+    expect(find.text('Biometrics unavailable (notAvailable)'), findsOneWidget);
+    expect(find.text('BIOMETRIC_ERROR_HW_UNAVAILABLE'), findsOneWidget);
+  });
+
   testWidgets('Android credential switch and live policy agree',
       (tester) async {
     tallView(tester);

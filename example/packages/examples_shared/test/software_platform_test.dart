@@ -860,6 +860,13 @@ void main() {
       expect(prompt.success, isFalse);
       expect(prompt.code, BiometricError.lockedOutPermanent);
       expect((await api.simplePrompt(promptMessage: 'Unlock')).success, isTrue);
+      fake
+        ..enqueueResult(FakeOperation.createKeys, BiometricError.notAvailable)
+        ..enqueueResult(FakeOperation.createKeys, BiometricError.notAvailable,
+            attestation: true);
+      expect((await api.createKeys()).attestationErrorCode, isNull);
+      expect((await api.createKeys()).attestationErrorCode,
+          BiometricError.notAvailable);
     });
 
     test('no screen lock → passcodeNotSet; invalid inputs', () async {
@@ -1104,8 +1111,10 @@ void main() {
       test('Android: unsupported keystore', () async {
         install(DevicePlatform.android).attestationMode =
             FakeAttestationMode.notSupported;
-        expect((await create(AttestationMode.enforceOnChallenge)).code,
-            BiometricError.notSupported);
+        final failed = await create(AttestationMode.enforceOnChallenge);
+        expect(failed.code, BiometricError.notSupported);
+        expect(failed.attestationErrorCode, BiometricError.notSupported);
+        expect(failed.attestationError, failed.error);
         for (final mode in [
           AttestationMode.enforceOnChallengeIfSupported,
           AttestationMode.preferred,
@@ -1125,12 +1134,28 @@ void main() {
           AttestationMode.enforceOnChallenge,
           AttestationMode.enforceOnChallengeIfSupported,
         ]) {
-          expect((await create(mode)).code, BiometricError.notAvailable,
+          final failed = await create(mode);
+          expect(failed.code, BiometricError.notAvailable, reason: mode.name);
+          expect(failed.attestationErrorCode, BiometricError.notAvailable,
               reason: mode.name);
         }
         final r = await create(AttestationMode.preferred);
         expect(r.code, BiometricError.success);
         expect(r.attestationErrorCode, BiometricError.notAvailable);
+      });
+
+      test('Android: a sensor failure is not about attestation', () async {
+        install(DevicePlatform.android).availability = BiometricAvailability(
+            canAuthenticate: false,
+            hasEnrolledBiometrics: false,
+            reason: 'BIOMETRIC_ERROR_HW_UNAVAILABLE');
+        final r = await api.createKeys(
+          config: CreateKeysConfig(
+              enforceBiometric: true, attestationChallenge: Uint8List(8)),
+        );
+        expect(r.code, BiometricError.notAvailable);
+        expect(r.attestationErrorCode, isNull);
+        expect(r.attestationError, isNull);
       });
 
       test('Android: attested keys carry no fallback reason', () async {

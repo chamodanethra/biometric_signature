@@ -1,6 +1,5 @@
 package com.visionflutter.biometric_signature
 
-import android.os.Build
 import android.security.keystore.KeyPermanentlyInvalidatedException
 import android.security.keystore.KeyProperties
 import android.security.keystore.KeyProtection
@@ -44,15 +43,7 @@ internal class XWingKeyStore(private val fileIO: FileIOHelper) {
         val wrapKey = ByteArray(WRAP_KEY_BYTES).also(random::nextBytes)
         try {
             val record = sealSeed(random, wrapKey)
-            val protection = KeyProtection.Builder(KeyProperties.PURPOSE_DECRYPT)
-                .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
-                .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
-                .setUserAuthenticationRequired(requireAuthentication)
-            if (requireAuthentication) {
-                configurePerOperationAuth(protection, useDeviceCredentials)
-                configureInvalidation(protection, invalidateOnEnrollment)
-            }
-            val policy = protection.build()
+            val policy = wrapKeyProtection(useDeviceCredentials, invalidateOnEnrollment, requireAuthentication)
             lateinit var generated: GeneratedKey
             commitRecord(keyAlias, record) {
                 replace()
@@ -303,28 +294,6 @@ internal class XWingKeyStore(private val fileIO: FileIOHelper) {
     }
 
     private fun keyStore(): KeyStore = KeyStore.getInstance(Constants.KEYSTORE_PROVIDER).apply { load(null) }
-
-    // As KeyManager configures its keystore-generated keys.
-    private fun configurePerOperationAuth(builder: KeyProtection.Builder, useDeviceCredentials: Boolean) {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            val authType = if (useDeviceCredentials) {
-                KeyProperties.AUTH_BIOMETRIC_STRONG or KeyProperties.AUTH_DEVICE_CREDENTIAL
-            } else {
-                KeyProperties.AUTH_BIOMETRIC_STRONG
-            }
-            builder.setUserAuthenticationParameters(0, authType)
-        } else {
-            @Suppress("DEPRECATION")
-            builder.setUserAuthenticationValidityDurationSeconds(-1)
-        }
-    }
-
-    /** The setter is always called: the keystore's own default is `true`. */
-    private fun configureInvalidation(builder: KeyProtection.Builder, invalidateOnEnrollment: Boolean) {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
-            builder.setInvalidatedByBiometricEnrollment(invalidateOnEnrollment)
-        }
-    }
 
     private companion object {
         const val AES_GCM = "AES/GCM/NoPadding"

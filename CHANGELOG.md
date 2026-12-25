@@ -1,3 +1,33 @@
+## [14.2.0] - 2026-12-25
+
+This minor release adds a custom fallback button to biometric prompts. It fixes a crash and failing bulk deletion on iOS and macOS, and a way to lose a P-256 key on Android. It also reports more precise error codes. Some of those codes changed for every app, so read the upgrade notes first.
+
+### Upgrade notes
+
+* **Source change:** `BiometricError` has a new value, `userFallback`, so an exhaustive `switch` over it needs the new case or a default. More values may follow in minor releases. Existing enum indexes are unchanged.
+* **Rebuild the app.** `CreateKeysConfig`, `CreateSignatureConfig`, `DecryptConfig` and `SimplePromptConfig` have a new field. Rebuild so the Dart and native code agree.
+* **Android error codes:** a prompt that the system cancels (5) returns `systemCanceled` instead of `userCanceled`. Sending the app to the background usually still returns `userCanceled`. Insufficient storage (4) returns `unknown` instead of `systemCanceled`, and a sensor that becomes unavailable while the prompt is open (1) returns `notAvailable` instead of `unknown`.
+* **iOS and macOS error codes:** when its prompt fails, `createKeys` with `enforceBiometric` returns the cause, such as `lockedOut`, `notEnrolled`, `passcodeNotSet` or `notAvailable` (for example, Face ID denied for the app). It used to return `userCanceled` every time. P-256 decryption and RSA key unwrapping can return `userCanceled`, `lockedOut` or `authenticationFailed` where they returned `unknown`. On macOS, a Touch ID keyboard that isn't paired or connected is `notAvailable` instead of `unknown`.
+* **`attestationErrorCode` is now also set when `createKeys` fails** because the key can't be attested. It then has the same value as `code`, and `attestationError` has the details. A `notAvailable` or `notSupported` without it has another cause, such as an unavailable sensor. If your code takes a non-null `attestationErrorCode` to mean that an unattested key was created, check `code` as well.
+
+### Added
+
+* **Custom fallback button.** On prompts that accept only biometrics, `fallbackButtonText` labels a button for another way to continue, such as "Use PIN instead". Tapping it returns the new `BiometricError.userFallback`. On Android it takes the place of the Cancel button. iOS and macOS keep Cancel and add the button when the system offers a fallback, for example after failed Face ID scans. The option is ignored on Windows and when the device credential is allowed. [Prompt errors](https://github.com/chamodanethra/biometric_signature#prompt-errors) lists the results of each button and the keys that ignore the label on iOS and macOS.
+
+### Fixed
+
+* **iOS and macOS:** `simplePrompt` with an empty `promptMessage` no longer crashes the app, and neither does `createKeys` with `enforceBiometric`. A blank message now shows the default text on every prompt. On Android, an empty one made the call return `unknown` without a prompt.
+* **Android:** cancelling the prompt while replacing a P-256 key that decrypts with `classical` no longer loses the old key. Creating such a key now prompts before anything is deleted, and only once: with `enforceBiometric` it used to prompt twice. The AES key that protects the decryption key is now made in app memory and imported into the Keystore, where it can only decrypt, as for X-Wing keys. Existing keys keep working.
+* **iOS and macOS:** `listKeyAliases` and `deleteAllKeys` work when the app's Keychain holds an item that needs the user, such as an X-Wing key with `requireAuthentication` (the default) or a password that another library keeps behind Face ID. In 14.1.0, such an item made `listKeyAliases` throw `notAvailable` and `deleteAllKeys` return `false` without deleting anything.
+* **iOS and macOS:** the `createKeys` prompt offers the passcode when `useDeviceCredentials` is true. Its passcode button was always hidden.
+* **Android:** a blank `cancelButtonText` shows "Cancel".
+
+### Examples
+
+* Passwordless Login and Step-up Banking offer attestation choices only when attestation is what failed. When biometrics are unavailable, for example because Face ID was denied, they point to a device check instead of a retry that can't work.
+* The device check in Passwordless Login no longer crashes on devices that report a fingerprint or face.
+* The API Explorer has a `fallbackButtonText` field on its Keys, Sign, Decrypt and Prompt screens.
+
 ## [14.1.0] - 2026-12-15
 
 This minor release adds post-quantum decryption keys (preview), `decryptBytes`, `DecryptConfig.info` and Android biometric hardware reporting. It also hardens key storage, migration and cleanup on every platform. It contains everything in 14.1.0-dev.1 to dev.3, listed below, plus the security fixes in this entry. Coming from 14.0.0, read the upgrade notes first. Coming from a dev build with X-Wing keys, check [Enabling X-Wing](https://github.com/chamodanethra/biometric_signature#enabling-x-wing) before updating.

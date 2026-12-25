@@ -32,6 +32,8 @@ enum AppleKeyOperations {
 /// Keychain operations that must distinguish a missing item from a failed
 /// read. Never load private data to inventory or verify deletion.
 enum AppleKeychain {
+    typealias CopyMatching = (CFDictionary, UnsafeMutablePointer<CFTypeRef?>?) -> OSStatus
+
     struct Failure: Error, CustomStringConvertible {
         let status: OSStatus
         var description: String { "Keychain error (\(status))" }
@@ -84,15 +86,26 @@ enum AppleKeychain {
         return data
     }
 
-    static func attributes(_ query: [String: Any]) throws -> [[String: Any]] {
+    /// The attributes of every match, without prompting. One item that needs
+    /// the user fails the whole search, even though its data isn't read.
+    /// `skippingProtected` leaves such items out instead: any library in the
+    /// app can store them. A locked device still fails the search.
+    static func attributes(
+        _ query: [String: Any], skippingProtected: Bool = false,
+        copyMatching: CopyMatching = SecItemCopyMatching
+    ) throws -> [[String: Any]] {
         var read = query
-        let context = LAContext()
-        context.interactionNotAllowed = true
-        read[kSecUseAuthenticationContext as String] = context
+        if skippingProtected {
+            read[kSecUseAuthenticationUI as String] = kSecUseAuthenticationUISkip
+        } else {
+            let context = LAContext()
+            context.interactionNotAllowed = true
+            read[kSecUseAuthenticationContext as String] = context
+        }
         read[kSecReturnAttributes as String] = true
         read[kSecMatchLimit as String] = kSecMatchLimitAll
         var result: CFTypeRef?
-        let status = SecItemCopyMatching(read as CFDictionary, &result)
+        let status = copyMatching(read as CFDictionary, &result)
         guard try found(status) else { return [] }
         guard let records = result as? [[String: Any]] else { throw Failure(status: errSecDecode) }
         return records
@@ -150,8 +163,13 @@ enum AppleKeychain {
         return (try? sourceExists()) == false
     }
 
-    static func aliases(_ query: [String: Any]) throws -> [String?] {
-        try attributes(query).compactMap { item -> String?? in
+    /// Leaves out items that need the user. Of the plugin's own records only
+    /// an X-Wing seed can, and its signer and public record name the same alias.
+    static func aliases(
+        _ query: [String: Any], copyMatching: CopyMatching = SecItemCopyMatching
+    ) throws -> [String?] {
+        let items = try attributes(query, skippingProtected: true, copyMatching: copyMatching)
+        return items.compactMap { item -> String?? in
             guard let account = item[kSecAttrAccount as String] as? String else { return nil }
             if account == "default" { return .some(nil) }
             guard account.hasPrefix("alias:") else { return nil }

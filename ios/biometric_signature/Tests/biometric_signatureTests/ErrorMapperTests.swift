@@ -77,4 +77,35 @@ final class ErrorMapperTests: XCTestCase {
             XCTAssertEqual(buttons.outcome(plugin.mapLAError(failure)), code)
         }
     }
+
+    func testMissingBiometricAccessoryIsNotAvailable() {
+        let plugin = BiometricSignaturePlugin()
+        for code in [kLAErrorBiometryNotPaired, kLAErrorBiometryDisconnected] {
+            XCTAssertEqual(plugin.mapLAError(NSError(domain: LAErrorDomain, code: Int(code))), .notAvailable)
+        }
+    }
+
+    // evaluatePolicy raises an Objective-C exception for an empty reason,
+    // which Swift can't catch.
+    func testBlankPromptMessageUsesDefault() {
+        for blank: String? in [nil, "", " \n"] {
+            XCTAssertEqual(BiometricSignaturePlugin.promptReason(blank), "Authenticate")
+            XCTAssertEqual(BiometricSignaturePlugin.promptReason(blank, default: "Create a key"), "Create a key")
+        }
+        XCTAssertEqual(BiometricSignaturePlugin.promptReason("Approve", default: "Create a key"), "Approve")
+    }
+
+    func testPasscodeButtonIsHiddenOnlyWhereThePasscodeIsNotAllowed() {
+        func title(fallback: String?, allowDeviceCredentials: Bool) -> String? {
+            let buttons = Buttons(cancel: nil, fallback: fallback, allowDeviceCredentials: allowDeviceCredentials)
+            return BiometricSignaturePlugin
+                .promptContext(buttons: buttons, allowDeviceCredentials: allowDeviceCredentials)
+                .localizedFallbackTitle
+        }
+        // Nil keeps the system's own button, which opens the passcode screen.
+        XCTAssertNil(title(fallback: nil, allowDeviceCredentials: true))
+        XCTAssertNil(title(fallback: "Other", allowDeviceCredentials: true))
+        XCTAssertEqual(title(fallback: nil, allowDeviceCredentials: false), "")
+        XCTAssertEqual(title(fallback: "Other", allowDeviceCredentials: false), "Other")
+    }
 }

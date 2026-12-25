@@ -121,9 +121,10 @@ ErrorGuidance guidanceFor(BiometricError? code) {
         code: c,
         title: 'Biometrics unavailable',
         message: 'Biometric authentication is not available right now: the '
-            'sensor may be missing, busy or disabled. For key attestation it '
-            'can also mean the keystore is not ready yet — retry later with '
-            'a fresh challenge. On Windows, decryption always reports this.',
+            'sensor may be missing or busy, or biometrics may be turned off '
+            'for this app in Settings. For key attestation it can also mean '
+            'the keystore is not ready yet — retry later with a fresh '
+            'challenge. On Windows, decryption always reports this.',
         action: RecoveryAction.retryLater,
         isTransient: true,
         emittedOn: _all,

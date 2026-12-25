@@ -476,6 +476,27 @@ public class BiometricSignaturePlugin: NSObject, FlutterPlugin, BiometricSignatu
         }
     }
 
+    /// The text a prompt shows. A blank `message` counts as missing:
+    /// `evaluatePolicy` raises an exception for an empty reason.
+    static func promptReason(_ message: String?, default defaultReason: String = "Authenticate") -> String {
+        guard let message, !message.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            return defaultReason
+        }
+        return message
+    }
+
+    /// The context for a prompt the plugin evaluates itself. An empty fallback
+    /// title hides the system's button for entering the passcode, so it is
+    /// only set where the passcode isn't allowed.
+    static func promptContext(buttons: PromptButtons, allowDeviceCredentials: Bool) -> LAContext {
+        let context = LAContext()
+        if !allowDeviceCredentials {
+            context.localizedFallbackTitle = ""
+        }
+        buttons.apply(to: context)
+        return context
+    }
+
     struct PromptButtons {
         let cancel: String?
         let fallback: String?
@@ -628,7 +649,12 @@ public class BiometricSignaturePlugin: NSObject, FlutterPlugin, BiometricSignatu
             }
             let unsupported = "Key attestation (attestationChallenge) is only supported on Android"
             if attestationMode == .enforceOnChallenge {
-                completion(.success(KeyCreationResult(error: unsupported, code: .notSupported)))
+                completion(.success(KeyCreationResult(
+                    error: unsupported,
+                    code: .notSupported,
+                    attestationErrorCode: .notSupported,
+                    attestationError: unsupported
+                )))
                 return
             }
             attestationFallbackReason = unsupported
@@ -679,7 +705,7 @@ public class BiometricSignaturePlugin: NSObject, FlutterPlugin, BiometricSignatu
         // A non-interactive key (requireAuthentication == false) must never prompt,
         // not even at creation time, regardless of enforceBiometric.
         let enforceBiometric = (config?.enforceBiometric ?? false) && requireAuthentication
-        let prompt = promptMessage ?? "Authenticate to create keys"
+        let prompt = Self.promptReason(promptMessage, default: "Authenticate to create keys")
 
         let authType: AuthenticationType? = enforceBiometric ? inferAuthenticationType(allowDeviceCredentials: useDeviceCredentials) : nil
 
@@ -753,15 +779,13 @@ public class BiometricSignaturePlugin: NSObject, FlutterPlugin, BiometricSignatu
         }
 
         if enforceBiometric {
-            let context = LAContext()
-            context.localizedFallbackTitle = ""
-            context.localizedReason = prompt
             let buttons = PromptButtons(
                 cancel: config?.cancelButtonText,
                 fallback: config?.fallbackButtonText,
                 allowDeviceCredentials: useDeviceCredentials
             )
-            buttons.apply(to: context)
+            let context = Self.promptContext(buttons: buttons, allowDeviceCredentials: useDeviceCredentials)
+            context.localizedReason = prompt
 
             let policy: LAPolicy = useDeviceCredentials ? .deviceOwnerAuthentication : .deviceOwnerAuthenticationWithBiometrics
             context.evaluatePolicy(policy, localizedReason: prompt) { success, error in
@@ -868,7 +892,7 @@ public class BiometricSignaturePlugin: NSObject, FlutterPlugin, BiometricSignatu
             return
         }
 
-        let prompt = promptMessage ?? "Authenticate"
+        let prompt = Self.promptReason(promptMessage)
         let buttons = keyPromptButtons(
             keyAlias: keyAlias,
             cancel: config?.cancelButtonText,
@@ -1133,7 +1157,7 @@ public class BiometricSignaturePlugin: NSObject, FlutterPlugin, BiometricSignatu
                 upgrade: upgrade,
                 payload: ciphertext,
                 info: info,
-                prompt: promptMessage ?? "Authenticate",
+                prompt: Self.promptReason(promptMessage),
                 cancelTitle: config?.cancelButtonText,
                 asText: asText,
                 completion: completion
@@ -1162,7 +1186,7 @@ public class BiometricSignaturePlugin: NSObject, FlutterPlugin, BiometricSignatu
             return
         }
 
-        let prompt = promptMessage ?? "Authenticate"
+        let prompt = Self.promptReason(promptMessage)
         let buttons = keyPromptButtons(
             keyAlias: keyAlias,
             cancel: config?.cancelButtonText,
@@ -1218,6 +1242,7 @@ public class BiometricSignaturePlugin: NSObject, FlutterPlugin, BiometricSignatu
                 for alias in aliases {
                     if !self.deleteExistingKeys(alias) { success = false }
                 }
+                if success, XWingSeedStore.hasEntitlement { success = XWingSeedStore.deleteAll() }
                 // Retain policy metadata if any signer survived the sweep.
                 guard success, try self.keyAliases().isEmpty else {
                     done(.success(false))
@@ -1408,22 +1433,17 @@ public class BiometricSignaturePlugin: NSObject, FlutterPlugin, BiometricSignatu
         config: SimplePromptConfig?,
         completion: @escaping (Result<SimplePromptResult, Error>) -> Void
     ) {
-        let context = LAContext()
-
         let allowDeviceCredentials = config?.allowDeviceCredentials ?? false
         let policy: LAPolicy = allowDeviceCredentials
             ? .deviceOwnerAuthentication
             : .deviceOwnerAuthenticationWithBiometrics
 
-        if !allowDeviceCredentials {
-            context.localizedFallbackTitle = ""
-        }
         let buttons = PromptButtons(
             cancel: config?.cancelButtonText,
             fallback: config?.fallbackButtonText,
             allowDeviceCredentials: allowDeviceCredentials
         )
-        buttons.apply(to: context)
+        let context = Self.promptContext(buttons: buttons, allowDeviceCredentials: allowDeviceCredentials)
 
         var laError: NSError?
         guard context.canEvaluatePolicy(policy, error: &laError) else {
@@ -1439,7 +1459,7 @@ public class BiometricSignaturePlugin: NSObject, FlutterPlugin, BiometricSignatu
 
         let authType = inferAuthenticationType(allowDeviceCredentials: allowDeviceCredentials)
 
-        context.evaluatePolicy(policy, localizedReason: promptMessage) { success, error in
+        context.evaluatePolicy(policy, localizedReason: Self.promptReason(promptMessage)) { success, error in
             DispatchQueue.main.async {
                 if success {
                     completion(.success(SimplePromptResult(
@@ -1658,7 +1678,9 @@ public class BiometricSignaturePlugin: NSObject, FlutterPlugin, BiometricSignatu
             return .systemCanceled
         case kLAErrorUserFallback:
             return .userFallback
-        case kLAErrorBiometryNotAvailable:
+        // The last two are macOS only: biometry comes from an accessory, such
+        // as a Touch ID keyboard, that isn't paired or connected.
+        case kLAErrorBiometryNotAvailable, kLAErrorBiometryNotPaired, kLAErrorBiometryDisconnected:
             return .notAvailable
         case kLAErrorBiometryNotEnrolled:
             return .notEnrolled
@@ -2472,7 +2494,7 @@ public class BiometricSignaturePlugin: NSObject, FlutterPlugin, BiometricSignatu
             ])
         }
         for query in genericQueries {
-            for item in try AppleKeychain.attributes(query) {
+            for item in try AppleKeychain.attributes(query, skippingProtected: true) {
                 guard let name = item[kSecAttrService as String] as? String,
                       (item[kSecAttrAccount as String] as? String) == name else { continue }
                 addTag(name, prefix: Constants.biometricKeyPrefix)
@@ -2486,7 +2508,7 @@ public class BiometricSignaturePlugin: NSObject, FlutterPlugin, BiometricSignatu
         if dataProtection {
             query[kSecUseDataProtectionKeychain as String] = true
         }
-        for item in try AppleKeychain.attributes(query) {
+        for item in try AppleKeychain.attributes(query, skippingProtected: true) {
             guard let name = item[kSecAttrService as String] as? String,
                   let account = item[kSecAttrAccount as String] as? String else { continue }
             let domain = name == DomainState.service &&

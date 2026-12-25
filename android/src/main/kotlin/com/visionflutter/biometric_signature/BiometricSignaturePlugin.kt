@@ -11,7 +11,6 @@ import kotlinx.coroutines.*
 import java.security.*
 import kotlin.coroutines.cancellation.CancellationException
 import java.security.spec.X509EncodedKeySpec
-import javax.crypto.Cipher
 
 class BiometricSignaturePlugin : FlutterPlugin, BiometricSignatureApi, ActivityAware {
 
@@ -179,11 +178,7 @@ class BiometricSignaturePlugin : FlutterPlugin, BiometricSignatureApi, ActivityA
                     if (Build.VERSION.SDK_INT < Build.VERSION_CODES.N &&
                         !attestationMode.allowsFallback(unsupported)
                     ) {
-                        callback(
-                            Result.success(
-                                KeyCreationResult(code = unsupported.errorCode, error = unsupported.message)
-                            )
-                        )
+                        callback(Result.success(unsupported.toCreationResult()))
                         return@launchKeyOperation
                     }
                 }
@@ -254,7 +249,7 @@ class BiometricSignaturePlugin : FlutterPlugin, BiometricSignatureApi, ActivityA
                 // prompt, not even at creation time, regardless of enforceBiometric.
                 val enforceBiometric = (config?.enforceBiometric ?: false) && requireAuthentication
 
-                val prompt = promptMessage ?: "Authenticate to create keys"
+                val prompt = promptTitle(promptMessage, default = "Authenticate to create keys")
                 val promptSubtitle = config?.promptSubtitle
                 val promptDescription = config?.promptDescription
                 val button = NegativeButton(config?.cancelButtonText, config?.fallbackButtonText, useDeviceCredentials)
@@ -270,7 +265,6 @@ class BiometricSignaturePlugin : FlutterPlugin, BiometricSignatureApi, ActivityA
                         useDeviceCredentials,
                         invalidateOnEnrollment,
                         keyFormat,
-                        enforceBiometric,
                         prompt,
                         promptSubtitle,
                         promptDescription,
@@ -308,14 +302,7 @@ class BiometricSignaturePlugin : FlutterPlugin, BiometricSignatureApi, ActivityA
                 // unrelated keystore errors in the sign/decrypt paths.
                 // Transient failures (e.g. attestation keys not provisioned yet)
                 // are retryable, so they must not read as "never supported".
-                callback(
-                    Result.success(
-                        KeyCreationResult(
-                            code = e.errorCode,
-                            error = e.message
-                        )
-                    )
-                )
+                callback(Result.success(e.toCreationResult()))
             } catch (e: Exception) {
                 callback(
                     Result.success(
@@ -403,6 +390,7 @@ class BiometricSignaturePlugin : FlutterPlugin, BiometricSignatureApi, ActivityA
         callback(Result.success(response))
     }
 
+    /** Creates a P-256 signer and the software ECIES key that decrypts beside it. */
     private suspend fun createHybridEcKeys(
         activity: FlutterFragmentActivity,
         algorithmSpec: KeyAlgorithmSpec,
@@ -411,7 +399,6 @@ class BiometricSignaturePlugin : FlutterPlugin, BiometricSignatureApi, ActivityA
         useDeviceCredentials: Boolean,
         invalidateOnEnrollment: Boolean,
         keyFormat: KeyFormat,
-        enforceBiometric: Boolean,
         promptMessage: String,
         promptSubtitle: String?,
         promptDescription: String?,
@@ -420,92 +407,66 @@ class BiometricSignaturePlugin : FlutterPlugin, BiometricSignatureApi, ActivityA
         attestationChallenge: ByteArray?,
         attestationMode: AttestationMode
     ) {
-        if (enforceBiometric) {
+        // Creating this kind of key always prompts if using it does, with or
+        // without enforceBiometric. Ask before anything stored changes, so an
+        // existing key survives a prompt that is declined or can't be shown.
+        var authType = AuthenticationType.UNKNOWN
+        if (requireAuthentication) {
             biometricPromptHelper.checkBiometricAvailability(activity, useDeviceCredentials)
-            biometricPromptHelper.authenticate(
+            authType = biometricPromptHelper.authenticate(
                 activity, promptMessage, promptSubtitle, promptDescription, button,
                 useDeviceCredentials, null
-            )
+            ).authenticationType
         }
 
-        // Key generation sits inside the try so a generateMasterKey failure, or a
-        // cancellation withContext throws after its block created both keys, is
-        // cleaned up too instead of leaving a signing-only EC key under the alias.
-        // Cancellation can also stop the block before it runs, leaving the existing
-        // key untouched, so the cancellation cleanup is skipped in that case.
+        // Set once the existing key is gone. Until then a failure, or a
+        // cancellation that stops the block before it runs, must not clean up.
         var keyGenerationStarted = false
-        try {
-            // Only the keystore EC signing key can carry an attestation chain;
-            // the software decryption key generated below cannot be attested.
-            val signingKey = withContext(Dispatchers.IO) {
-                keyManager.deleteKeysForAlias(keyAlias)
-                keyGenerationStarted = true
-                val generated = keyManager.generateSigningKeyInKeyStore(
-                    algorithmSpec,
-                    keyAlias,
-                    useDeviceCredentials,
-                    invalidateOnEnrollment,
-                    enableDecryption = false,
-                    requireAuthentication,
-                    attestationChallenge,
-                    attestationMode
-                )
-                keyManager.generateMasterKey(keyAlias, useDeviceCredentials, invalidateOnEnrollment, requireAuthentication)
-                generated
+        val response = try {
+            withContext(Dispatchers.IO) {
+                val decryptionKey = cryptoOperations.generateSealedEcKey()
+                try {
+                    keyManager.deleteKeysForAlias(keyAlias)
+                    keyGenerationStarted = true
+                    // Only the keystore EC signing key can carry an attestation
+                    // chain; the software decryption key cannot be attested.
+                    val signingKey = keyManager.generateSigningKeyInKeyStore(
+                        algorithmSpec,
+                        keyAlias,
+                        useDeviceCredentials,
+                        invalidateOnEnrollment,
+                        enableDecryption = false,
+                        requireAuthentication,
+                        attestationChallenge,
+                        attestationMode
+                    )
+                    keyManager.importMasterKey(
+                        keyAlias, decryptionKey.wrapKey,
+                        useDeviceCredentials, invalidateOnEnrollment, requireAuthentication
+                    )
+                    fileIOHelper.writeFileAtomic(Constants.ecWrappedFilename(keyAlias), decryptionKey.wrappedPrivateKey)
+                    fileIOHelper.writeFileAtomic(Constants.ecPubFilename(keyAlias), decryptionKey.publicKey.encoded)
+
+                    buildKeyResponse(
+                        publicKey = signingKey.keyPair.public,
+                        format = keyFormat,
+                        decryptingKey = decryptionKey.publicKey,
+                        authenticationType = authType,
+                        attestationCertificateChain = signingKey.attestationCertChain,
+                        attestationFailure = signingKey.attestationFailure,
+                        securityLevel = keyManager.describeKey(signingKey.keyPair.private).securityLevel
+                    )
+                } finally {
+                    decryptionKey.wrapKey.fill(0)
+                }
             }
-
-            val cipherForWrap = withContext(Dispatchers.IO) { cryptoOperations.getCipherForEncryption(keyAlias) }
-
-            val authenticatedCipher: Cipher
-            val wrapAuthType: AuthenticationType
-            if (requireAuthentication) {
-                biometricPromptHelper.checkBiometricAvailability(activity, useDeviceCredentials)
-                val wrapSuccess = biometricPromptHelper.authenticate(
-                    activity, promptMessage, promptSubtitle, promptDescription, button,
-                    useDeviceCredentials, BiometricPrompt.CryptoObject(cipherForWrap)
-                )
-                authenticatedCipher = wrapSuccess.cryptoObject?.cipher
-                    ?: throw SecurityException("Authentication failed - no cipher returned")
-                wrapAuthType = wrapSuccess.authenticationType
-            } else {
-                // No user authentication required: the master key is usable without
-                // a BiometricPrompt, so seal the decryption key directly.
-                authenticatedCipher = cipherForWrap
-                wrapAuthType = AuthenticationType.UNKNOWN
-            }
-
-            val (wrappedBlob, publicKeyBytes) = withContext(Dispatchers.IO) {
-                cryptoOperations.generateAndSealDecryptionEcKeyLocal(authenticatedCipher)
-            }
-
-            fileIOHelper.writeFileAtomic(Constants.ecWrappedFilename(keyAlias), wrappedBlob)
-            fileIOHelper.writeFileAtomic(Constants.ecPubFilename(keyAlias), publicKeyBytes)
-
-            val decryptingPublicKey = KeyFactory.getInstance("EC").generatePublic(X509EncodedKeySpec(publicKeyBytes))
-            val securityLevel = withContext(Dispatchers.IO) {
-                keyManager.describeKey(signingKey.keyPair.private).securityLevel
-            }
-
-            val response = buildKeyResponse(
-                publicKey = signingKey.keyPair.public,
-                format = keyFormat,
-                decryptingKey = decryptingPublicKey,
-                authenticationType = wrapAuthType,
-                attestationCertificateChain = signingKey.attestationCertChain,
-                attestationFailure = signingKey.attestationFailure,
-                securityLevel = securityLevel
-            )
-
-            callback(Result.success(response))
-        } catch (e: CancellationException) {
-            if (keyGenerationStarted) {
-                withContext(NonCancellable + Dispatchers.IO) { keyManager.deleteKeysForAlias(keyAlias) }
-            }
-            throw e
         } catch (e: Exception) {
+            // Never leave a signing-only key, or half a pair, under the alias.
+            // Cancellation may be delivered after both keys were created.
             if (keyGenerationStarted) withContext(NonCancellable + Dispatchers.IO) { keyManager.deleteKeysForAlias(keyAlias) }
             throw e
         }
+        callback(Result.success(response))
     }
 
     override fun createSignature(
@@ -673,7 +634,7 @@ class BiometricSignaturePlugin : FlutterPlugin, BiometricSignatureApi, ActivityA
                         biometricPromptHelper.checkBiometricAvailability(act, allowDeviceCredentials)
 
                         val successOutcome = biometricPromptHelper.authenticate(
-                            act, promptMessage ?: "Authenticate", config?.promptSubtitle, config?.promptDescription,
+                            act, promptTitle(promptMessage), config?.promptSubtitle, config?.promptDescription,
                             NegativeButton(config?.cancelButtonText, config?.fallbackButtonText, allowDeviceCredentials), allowDeviceCredentials, cryptoObject
                         )
 
@@ -862,7 +823,7 @@ class BiometricSignaturePlugin : FlutterPlugin, BiometricSignatureApi, ActivityA
                 }
 
                 val allowDeviceCredentials = config?.allowDeviceCredentials ?: false
-                val prompt = promptMessage ?: "Authenticate"
+                val prompt = promptTitle(promptMessage)
                 val subtitle = config?.promptSubtitle
                 val description = config?.promptDescription
                 val button = NegativeButton(config?.cancelButtonText, config?.fallbackButtonText, allowDeviceCredentials)
@@ -1193,7 +1154,7 @@ class BiometricSignaturePlugin : FlutterPlugin, BiometricSignatureApi, ActivityA
                 val button = NegativeButton(config?.cancelButtonText, config?.fallbackButtonText, allowDeviceCredentials)
 
                 val successOutcome = biometricPromptHelper.authenticate(
-                    act, promptMessage, config?.subtitle, config?.description,
+                    act, promptTitle(promptMessage), config?.subtitle, config?.description,
                     button, allowDeviceCredentials, cryptoObject = null,
                     authenticators = authenticators
                 )
@@ -1402,7 +1363,7 @@ class BiometricSignaturePlugin : FlutterPlugin, BiometricSignatureApi, ActivityA
             biometricPromptHelper.checkBiometricAvailability(act, allowDeviceCredentials)
 
             val outcome = biometricPromptHelper.authenticate(
-                act, promptMessage ?: "Authenticate", config?.promptSubtitle, config?.promptDescription,
+                act, promptTitle(promptMessage), config?.promptSubtitle, config?.promptDescription,
                 NegativeButton(config?.cancelButtonText, config?.fallbackButtonText, allowDeviceCredentials), allowDeviceCredentials,
                 BiometricPrompt.CryptoObject(unsealCipher)
             )

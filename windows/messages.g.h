@@ -506,14 +506,20 @@ class KeyCreationResult {
   void set_attestation_certificate_chain(const flutter::EncodableList* value_arg);
   void set_attestation_certificate_chain(const flutter::EncodableList& value_arg);
 
-  // Why the key was created without attestation although
+  // Why the key could not be attested although
   // [CreateKeysConfig.attestationChallenge] was provided.
   //
-  // Set only when [CreateKeysConfig.attestationMode] allowed falling back to
-  // an unattested key: [BiometricError.notSupported] when the device or
-  // platform cannot attest keys, [BiometricError.notAvailable] when the
-  // keystore reported a transient failure. Null when the key is attested,
-  // when no challenge was provided, and for [AttestationMode.disabled].
+  // [BiometricError.notSupported] when the device or platform cannot attest
+  // keys, [BiometricError.notAvailable] when the keystore reported a
+  // transient failure. Set in two cases:
+  // - [CreateKeysConfig.attestationMode] allowed falling back, and an
+  //   unattested key was created.
+  // - Key creation failed because of it. [code] then has the same value.
+  //
+  // Null when the key is attested, when no challenge was provided, for
+  // [AttestationMode.disabled], and when creation failed for another reason.
+  // If [code] is [BiometricError.notAvailable] and this is null, biometrics or
+  // the key store are unavailable and attestation is not the problem.
   const BiometricError* attestation_error_code() const;
   void set_attestation_error_code(const BiometricError* value_arg);
   void set_attestation_error_code(const BiometricError& value_arg);
@@ -874,6 +880,11 @@ class CreateKeysConfig {
 
   // [Android/iOS/macOS] Whether to require biometric authentication
   // during key creation. Windows always authenticates via Windows Hello.
+  //
+  // On Android, a [KeyType.ecdsaP256] key created with
+  // [DecryptionAlgorithm.classical] prompts either way, unless
+  // [requireAuthentication] is `false`. The prompt always comes before an
+  // existing key is replaced, so declining it leaves that key in place.
   const bool* enforce_biometric() const;
   void set_enforce_biometric(const bool* value_arg);
   void set_enforce_biometric(bool value_arg);
@@ -1005,11 +1016,15 @@ class CreateKeysConfig {
   //   with a fresh challenge. Detected on Android 13+; older versions report
   //   [BiometricError.notSupported] instead.
   //
-  // The input checks (and [failIfExists]) run before anything is deleted. A
-  // failure during key generation happens after the existing key under the
-  // same alias was removed — as with any `createKeys` failure — and never
-  // leaves an unattested key behind. Use [failIfExists] or a fresh alias to
-  // protect an existing key.
+  // Other failures can have the same codes: an unavailable biometric sensor is
+  // [BiometricError.notAvailable] too. When attestation is what failed,
+  // [KeyCreationResult.attestationErrorCode] is set as well.
+  //
+  // The input checks (and [failIfExists]) and the prompt run before anything
+  // is deleted. A failure during key generation happens after the existing key
+  // under the same alias was removed, whether or not attestation caused it,
+  // and never leaves an unattested key behind. Use [failIfExists] or a fresh
+  // alias to protect an existing key.
   //
   // If StrongBox key generation fails, the plugin retries once in the TEE;
   // the chain's `attestationSecurityLevel` tells your server which one
@@ -1099,7 +1114,10 @@ class CreateSignatureConfig {
   void set_cancel_button_text(const std::string_view* value_arg);
   void set_cancel_button_text(std::string_view value_arg);
 
-  // [Android] Whether to allow device credentials (PIN/pattern) as fallback.
+  // [Android/iOS/macOS] On Android, whether to allow device credentials
+  // (PIN/pattern) as fallback. On iOS/macOS, true only turns off
+  // [fallbackButtonText]: the key's [CreateKeysConfig.useDeviceCredentials]
+  // decides whether the passcode is allowed.
   const bool* allow_device_credentials() const;
   void set_allow_device_credentials(const bool* value_arg);
   void set_allow_device_credentials(bool value_arg);
@@ -1164,7 +1182,10 @@ class DecryptConfig {
   void set_cancel_button_text(const std::string_view* value_arg);
   void set_cancel_button_text(std::string_view value_arg);
 
-  // [Android] Whether to allow device credentials (PIN/pattern) as fallback.
+  // [Android/iOS/macOS] On Android, whether to allow device credentials
+  // (PIN/pattern) as fallback. On iOS/macOS, true only turns off
+  // [fallbackButtonText]: the key's [CreateKeysConfig.useDeviceCredentials]
+  // decides whether the passcode is allowed.
   const bool* allow_device_credentials() const;
   void set_allow_device_credentials(const bool* value_arg);
   void set_allow_device_credentials(bool value_arg);

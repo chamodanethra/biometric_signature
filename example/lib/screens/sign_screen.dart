@@ -160,11 +160,12 @@ class SignScreen extends StatelessWidget {
                   OptionSwitch(
                     key: const ValueKey('sign.allowDeviceCredentials'),
                     name: 'config.allowDeviceCredentials',
-                    platforms: androidOnly,
+                    platforms: mobileAndMac,
                     value: c.allowDeviceCredentials,
                     description: 'Offer the device PIN/pattern in the prompt. '
                         'Only works if the key allows it '
-                        '(useDeviceCredentials at creation).',
+                        '(useDeviceCredentials at creation). On iOS and macOS '
+                        'it only turns off the fallback label.',
                     onChanged: busy
                         ? null
                         : (v) => c.update(() => c.allowDeviceCredentials = v),

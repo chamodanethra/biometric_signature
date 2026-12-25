@@ -46,11 +46,11 @@ class Preflight {
       : availability.canAuthenticate == true &&
           availability.hasEnrolledBiometrics == true;
 
-  /// Whether onboarding can continue.
+  /// Whether both keys can be created.
   bool get canProceed =>
       platform != DevicePlatform.other && deviceLockSet && biometricsReady;
 
-  /// What blocks onboarding, in plain words.
+  /// What is missing, in plain words.
   List<String> get problems => [
         if (platform == DevicePlatform.other)
           'biometric_signature does not support this platform.',
@@ -60,12 +60,23 @@ class Preflight {
               : 'Set a screen lock (PIN, pattern or passcode) first: keys '
                   'that need user authentication require one.',
         if (deviceLockSet && !biometricsReady)
-          availability.hasEnrolledBiometrics == false
+          availability.needsEnrollment
               ? 'Enroll a fingerprint or face: the approval key is '
                   'biometric-only.'
-              : 'Biometrics are unavailable: '
-                  '${availability.reason ?? 'no reason given'}.',
+              : _unavailable,
       ];
+
+  /// Why biometrics can't be used, unless the user only has to enroll one. If
+  /// Face ID is turned off for the app, iOS only says that biometry isn't
+  /// available.
+  String get _unavailable {
+    final reason = availability.reason ?? 'no reason given';
+    return [
+      'Biometrics are unavailable: $reason${reason.endsWith('.') ? '' : '.'}',
+      if (platform == DevicePlatform.ios)
+        'If Face ID is turned off for this app, turn it on in Settings.',
+    ].join(' ');
+  }
 }
 
 /// A key the plugin just created.
@@ -115,7 +126,7 @@ class CreatedKey {
 class KeySetupException implements Exception {
   /// Creates the exception.
   const KeySetupException(this.alias, this.code, this.message,
-      {required this.attestationRequested});
+      {this.attestationErrorCode});
 
   /// Alias being created.
   final String alias;
@@ -126,14 +137,24 @@ class KeySetupException implements Exception {
   /// Plugin message.
   final String message;
 
-  /// Whether the failed `createKeys` call included an attestation challenge.
-  final bool attestationRequested;
+  /// `KeyCreationResult.attestationErrorCode`: set only if attestation is
+  /// what failed.
+  final BiometricError? attestationErrorCode;
 
   /// Attestation keys may not be provisioned yet: retry later with a fresh
-  /// challenge, or continue unattested. Without a challenge, `notAvailable`
-  /// is about biometrics or the key store instead.
+  /// challenge, or continue unattested. Any other `notAvailable` is about
+  /// biometrics or the key store.
   bool get attestationNotReady =>
-      attestationRequested && code == BiometricError.notAvailable;
+      attestationErrorCode == BiometricError.notAvailable;
+
+  /// Something on the device has to change first, and [KeySetup.preflight]
+  /// can say what: set a screen lock, enroll a biometric, or allow
+  /// biometrics for this app.
+  bool get deviceNotReady => switch (code) {
+        BiometricError.passcodeNotSet || BiometricError.notEnrolled => true,
+        BiometricError.notAvailable => !attestationNotReady,
+        _ => false,
+      };
 
   @override
   String toString() => 'KeySetupException($alias, ${code.name}): $message';
@@ -228,15 +249,14 @@ class KeySetup {
       config: config(attestationChallenge),
       promptMessage: promptMessage,
     );
-    var attestationRequested = attestationChallenge != null;
     String? note;
-    if (attestationRequested && result.code == BiometricError.notSupported) {
+    if (result.code == BiometricError.notSupported &&
+        result.attestationErrorCode != null) {
       // This keystore cannot attest keys (Android 6, or no attestation
       // support). Attestation never silently degrades, so create the key
       // again without a challenge and tell the bank it is unattested.
       note = 'This device\'s keystore cannot attest keys (notSupported), so '
           'the key was registered without attestation.';
-      attestationRequested = false;
       result = await api.createKeys(
         keyAlias: alias,
         config: config(null),
@@ -247,7 +267,7 @@ class KeySetup {
     if (result.code != BiometricError.success || publicKey == null) {
       throw KeySetupException(alias, result.code ?? BiometricError.unknown,
           result.error ?? 'createKeys failed',
-          attestationRequested: attestationRequested);
+          attestationErrorCode: result.attestationErrorCode);
     }
     if (attestationChallenge == null) {
       note ??= attests
@@ -299,7 +319,8 @@ class DeviceEnrollment {
   /// Keys created during this attempt (kept for retries).
   CreatedKey? approvalKey;
 
-  /// Create keys without attestation (after `notAvailable`).
+  /// Create keys without attestation (after
+  /// [KeySetupException.attestationNotReady]).
   bool skipAttestation = false;
 
   /// Asks the bank for a one-time code and fresh attestation challenges.
