@@ -36,7 +36,7 @@ class Preflight {
           ? BiometricError.notAvailable
           : BiometricError.passcodeNotSet;
     }
-    if (availability.hasEnrolledBiometrics == false) {
+    if (availability.needsEnrollment) {
       return BiometricError.notEnrolled;
     }
     if (availability.canAuthenticate == false) {

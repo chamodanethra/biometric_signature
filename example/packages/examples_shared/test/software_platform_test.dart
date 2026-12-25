@@ -1145,8 +1145,10 @@ void main() {
       });
 
       test('Android: a sensor failure is not about attestation', () async {
-        install(DevicePlatform.android).availability =
-            BiometricAvailability(canAuthenticate: false);
+        install(DevicePlatform.android).availability = BiometricAvailability(
+            canAuthenticate: false,
+            hasEnrolledBiometrics: false,
+            reason: 'BIOMETRIC_ERROR_HW_UNAVAILABLE');
         final r = await api.createKeys(
           config: CreateKeysConfig(
               enforceBiometric: true, attestationChallenge: Uint8List(8)),

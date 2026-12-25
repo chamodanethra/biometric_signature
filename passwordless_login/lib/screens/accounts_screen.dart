@@ -307,7 +307,9 @@ class _PreflightCard extends StatelessWidget {
               StatusChip(
                 label: r.availability.hasEnrolledBiometrics == true
                     ? 'Biometrics enrolled'
-                    : 'No biometrics enrolled',
+                    : r.availability.needsEnrollment
+                        ? 'No biometrics enrolled'
+                        : 'Biometrics unavailable',
                 kind: r.availability.hasEnrolledBiometrics == true
                     ? StatusKind.success
                     : StatusKind.danger,

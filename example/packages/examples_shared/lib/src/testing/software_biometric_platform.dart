@@ -14,6 +14,7 @@ import '../crypto/software_keys.dart';
 import '../encoding/bytes.dart';
 import '../encoding/der.dart';
 import '../encoding/pem.dart';
+import '../platform/biometric_availability.dart';
 import '../platform/device_platform.dart';
 import 'rsa_test_keys.dart';
 import 'synthetic_attestation.dart';
@@ -610,7 +611,7 @@ class SoftwareBiometricPlatform extends BiometricSignaturePlatform {
     }
     if (config?.enforceBiometric == true &&
         platform != DevicePlatform.windows) {
-      if (availability.hasEnrolledBiometrics == false) {
+      if (availability.needsEnrollment) {
         return error(BiometricError.notEnrolled, 'No biometrics enrolled');
       }
       if (availability.canAuthenticate == false) {

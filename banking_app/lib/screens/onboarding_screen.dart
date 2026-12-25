@@ -276,8 +276,8 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
                       ? StatusKind.success
                       : StatusKind.danger,
                   title: 'Biometrics available',
-                  detail: 'Enrolled: ${p.biometricTypes}'
-                      '${p.availability.reason == null ? '' : ' — ${p.availability.reason}'}',
+                  detail:
+                      p.availability.reason ?? 'Enrolled: ${p.biometricTypes}',
                 ),
                 for (final problem in p.problems)
                   Padding(

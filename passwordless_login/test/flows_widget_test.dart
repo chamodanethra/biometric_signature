@@ -613,6 +613,36 @@ void main() {
     });
   }
 
+  testWidgets('the device check tells an unavailable sensor from no enrollment',
+      (tester) async {
+    await pumpApp(tester);
+    expect(find.text('Biometrics enrolled'), findsOneWidget);
+    for (final (reason, problem, code) in [
+      (
+        'BIOMETRIC_ERROR_HW_UNAVAILABLE',
+        'Biometrics unavailable',
+        BiometricError.notAvailable
+      ),
+      (
+        'BIOMETRIC_ERROR_NONE_ENROLLED',
+        'No biometrics enrolled',
+        BiometricError.notEnrolled
+      ),
+    ]) {
+      // On Android, only the reason differs.
+      fake.availability = BiometricAvailability(
+          canAuthenticate: false,
+          hasEnrolledBiometrics: false,
+          availableBiometrics: [],
+          reason: reason);
+      await tapText(tester, 'Details');
+      expect(find.text('$problem (${code.name})'), findsOneWidget);
+      await tester.pageBack();
+      await tester.pumpAndSettle();
+      expect(find.text(problem), findsOneWidget);
+    }
+  });
+
   testWidgets('unavailable biometrics → device check when signing, too',
       (tester) async {
     await pumpApp(tester);

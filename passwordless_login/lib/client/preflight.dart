@@ -46,8 +46,7 @@ Future<PreflightResult> runPreflight(
       platform == DevicePlatform.windows
           ? BiometricError.notAvailable
           : BiometricError.passcodeNotSet,
-    if (platform != DevicePlatform.windows &&
-        availability.hasEnrolledBiometrics == false)
+    if (platform != DevicePlatform.windows && availability.needsEnrollment)
       BiometricError.notEnrolled
     else if (availability.canAuthenticate == false)
       BiometricError.notAvailable,

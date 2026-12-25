@@ -4,6 +4,7 @@
 /// type labels and key health probing.
 library;
 
+export 'src/platform/biometric_availability.dart';
 export 'src/platform/current_platform.dart';
 export 'src/platform/device_platform.dart';
 export 'src/ui/auth_type_label.dart';

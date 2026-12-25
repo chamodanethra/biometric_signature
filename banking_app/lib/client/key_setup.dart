@@ -60,14 +60,15 @@ class Preflight {
               : 'Set a screen lock (PIN, pattern or passcode) first: keys '
                   'that need user authentication require one.',
         if (deviceLockSet && !biometricsReady)
-          availability.hasEnrolledBiometrics == false
+          availability.needsEnrollment
               ? 'Enroll a fingerprint or face: the approval key is '
                   'biometric-only.'
               : _unavailable,
       ];
 
-  /// Why enrolled biometrics can't be used. If Face ID is turned off for the
-  /// app, iOS only says that biometry isn't available.
+  /// Why biometrics can't be used, unless the user only has to enroll one. If
+  /// Face ID is turned off for the app, iOS only says that biometry isn't
+  /// available.
   String get _unavailable {
     final reason = availability.reason ?? 'no reason given';
     return [
