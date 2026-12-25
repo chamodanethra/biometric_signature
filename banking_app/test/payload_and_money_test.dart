@@ -9,14 +9,16 @@ import 'package:flutter_test/flutter_test.dart';
 
 void main() {
   Map<String, dynamic> fields() => {
-        'v': 1,
+        'v': 2,
+        'initiator': 'customer',
+        'payeeId': 'p-alice',
         'txnId': 'TX-0A1B2C3D',
         'amountCents': 125000,
         'currency': 'USD',
         'fromAccount': 'CHK-4821',
         'payee': 'Alice Chen',
         'payeeAccount': '••3310',
-        'nonce': 'bm9uY2U=',
+        'nonce': 'AAECAwQFBgcICQoLDA0ODw==',
         'iat': 1790000000,
         'exp': 1790000120,
         'tier': 'B',

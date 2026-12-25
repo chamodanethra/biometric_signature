@@ -31,6 +31,12 @@ Even if an attacker bypasses or hooks biometric APIs, your backend will still re
 - **Simple Prompt (No Crypto):** Verify user presence without key operations. Supports device-credential fallback and Android biometric strength selection.
 
 
+## Payment authorization preview
+
+The [finance companion package](https://github.com/chamodanethra/biometric_signature/tree/main/packages/biometric_signature_finance)
+checks a bank-issued payment against the selected transaction and signs the
+reviewed bytes. The banking example includes simulated invoice proposals.
+
 ## Example apps
 
 The repository has four example apps. Each scenario app runs a mock "server" in-process, so you

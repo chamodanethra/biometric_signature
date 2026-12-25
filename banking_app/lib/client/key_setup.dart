@@ -412,9 +412,11 @@ class ApprovalKeyReverification {
   }) async {
     final s = start;
     if (s == null) throw StateError('Call begin() first');
-    if (newKey == null) {
+    if (newKey == null ||
+        newKey!.useDeviceCredentials != allowDeviceCredential) {
       onStep?.call('Removing the old approval key…');
       await keys.deleteKey(KeyAliases.approval);
+      newKey = null;
       onStep?.call('Creating a new approval key — confirm with your '
           'biometric…');
       newKey = await keys.createApprovalKey(

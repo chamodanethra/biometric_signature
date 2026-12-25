@@ -23,6 +23,7 @@ class _TransferScreenState extends State<TransferScreen> {
   String? _fromAccount;
   String? _payeeId;
   bool _busy = false;
+  bool _agentProposal = false;
   BankError? _error;
 
   @override
@@ -46,14 +47,25 @@ class _TransferScreenState extends State<TransferScreen> {
       _error = null;
     });
     try {
+      final selected = services.session.snapshot?.payees
+          .where((payee) => payee.id == _payeeId)
+          .firstOrNull;
+      if (selected == null) {
+        throw BankError(BankErrorKind.rejected, 'Select a saved payee again.');
+      }
       final prepared = await services.client.prepareTransfer(
+        selectedPayee: selected,
         fromAccount: _fromAccount!,
         payeeId: _payeeId!,
         amountCents: cents,
+        agentProposal: _agentProposal,
       );
       if (!mounted) return;
       await Navigator.of(context).push(
           MaterialPageRoute(builder: (_) => ApproveScreen(prepared: prepared)));
+      if (mounted && services.session.pendingConfirmation != null) {
+        Navigator.of(context).pop();
+      }
     } on BankError catch (e) {
       if (mounted) setState(() => _error = e);
     } finally {
@@ -154,6 +166,17 @@ class _TransferScreenState extends State<TransferScreen> {
             ),
           ),
           gap,
+          SwitchListTile(
+            title: const Text('Simulate an invoice agent proposal'),
+            subtitle: const Text('Requires tier B or C and your approval.'),
+            value: _agentProposal,
+            onChanged: _busy
+                ? null
+                : (value) => setState(() {
+                      _agentProposal = value;
+                      _error = null;
+                    }),
+          ),
           if (cents == null)
             SectionCard(
               title: 'Risk tier',
@@ -162,7 +185,8 @@ class _TransferScreenState extends State<TransferScreen> {
             )
           else
             _TierPreview(
-                decision: policy.evaluate(cents, snapshot.device),
+                decision: policy.evaluate(cents, snapshot.device,
+                    agentProposal: _agentProposal),
                 policy: policy,
                 fetchedAt: snapshot.fetchedAt),
           if (_error != null) ...[
@@ -224,13 +248,14 @@ class _TierPreview extends StatelessWidget {
         children: [
           KeyValueRow(
               label: 'Requires', value: decision.requirement, copyable: false),
-          KeyValueRow(
-            label: 'Signed by',
-            value: tier == RiskTier.a
-                ? '${KeyAliases.deviceBinding} — silently, no prompt'
-                : '${KeyAliases.approval} — biometric prompt',
-            copyable: false,
-          ),
+          if (decision.allowed)
+            KeyValueRow(
+              label: 'Signed by',
+              value: tier == RiskTier.a
+                  ? '${KeyAliases.deviceBinding} — silently, no prompt'
+                  : '${KeyAliases.approval} — biometric prompt',
+              copyable: false,
+            ),
           if (decision.allowed)
             KeyValueRow(
                 label: 'Assurance', value: decision.assurance, copyable: false)
@@ -238,7 +263,7 @@ class _TierPreview extends StatelessWidget {
             const SizedBox(height: 8),
             CapabilityBanner(
               kind: StatusKind.warning,
-              title: 'Not allowed on this device',
+              title: 'Not allowed for this transfer',
               message: decision.reason!,
             ),
           ],
