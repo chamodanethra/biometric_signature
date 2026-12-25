@@ -39,11 +39,17 @@ class _ApproveScreenState extends State<ApproveScreen> {
       widget.prepared,
       allowDeviceCredential: session.enrollment?.allowDeviceCredential ?? false,
     );
+    if (services.approvals.awaitingConfirmation(widget.prepared)) {
+      session.pendingConfirmation = widget.prepared;
+      if (outcome is ApprovalFailed) await session.refresh();
+    } else if (outcome is ApprovalSubmitted) {
+      session.pendingConfirmation = null;
+      session.applyConfirm(outcome.result);
+    }
     if (!mounted) return;
     setState(() => _busy = false);
     switch (outcome) {
       case ApprovalSubmitted(:final result, :final signature, :final fault):
-        session.applyConfirm(result);
         await Navigator.of(context).pushReplacement(MaterialPageRoute(
           builder: (_) => ReceiptScreen(
             payload: widget.prepared.payload,
@@ -59,13 +65,19 @@ class _ApproveScreenState extends State<ApproveScreen> {
         await session.bindingLost(reason);
         services.navigatorKey.currentState?.popUntil((r) => r.isFirst);
       case ApprovalCancelled():
+      case ApprovalRefused():
       case ApprovalFailed():
         setState(() => _problem = outcome);
     }
   }
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context) => PopScope(
+        canPop: !_busy,
+        child: _buildReview(context),
+      );
+
+  Widget _buildReview(BuildContext context) {
     final services = AppScope.of(context);
     final session = services.session;
     final p = widget.prepared.payload;
@@ -76,7 +88,9 @@ class _ApproveScreenState extends State<ApproveScreen> {
     final deviceKeyMatches =
         p.deviceKey == session.enrollment?.deviceKeyFingerprint;
     final needsApprovalKey = p.tier != RiskTier.a;
-    final locked = needsApprovalKey && session.approvalsLocked;
+    final locked = needsApprovalKey &&
+        session.approvalsLocked &&
+        !services.approvals.awaitingConfirmation(widget.prepared);
     return BankScaffold(
       title: 'Review & approve',
       body: ListView(
@@ -103,8 +117,10 @@ class _ApproveScreenState extends State<ApproveScreen> {
                 const SizedBox(height: 8),
                 KeyValueRow(
                     label: 'Pay to',
-                    value: '${p.payee} ${p.payeeAccount}',
+                    value: '${p.payee} ${p.payeeAccount} (${p.payeeId})',
                     copyable: false),
+                KeyValueRow(
+                    label: 'Proposed by', value: p.initiator, copyable: false),
                 KeyValueRow(
                     label: 'From',
                     value: account == null
@@ -158,9 +174,9 @@ class _ApproveScreenState extends State<ApproveScreen> {
                           value: p.promptDescription,
                           copyable: false),
                       KeyValueRow(
-                          label: 'allowDeviceCredentials',
+                          label: 'Requested PIN fallback',
                           value:
-                              '${session.enrollment?.allowDeviceCredential ?? false}',
+                              '${p.tier == RiskTier.b && (session.enrollment?.allowDeviceCredential ?? false)}',
                           copyable: false),
                     ],
                   )
@@ -192,9 +208,11 @@ class _ApproveScreenState extends State<ApproveScreen> {
                     dimension: 18,
                     child: CircularProgressIndicator(strokeWidth: 2))
                 : Icon(needsApprovalKey ? Icons.fingerprint : Icons.check),
-            label: Text(needsApprovalKey
-                ? 'Approve with biometrics'
-                : 'Approve (silent device signature)'),
+            label: Text(services.approvals.awaitingConfirmation(widget.prepared)
+                ? 'Retry confirmation'
+                : needsApprovalKey
+                    ? 'Approve with biometrics'
+                    : 'Approve (silent device signature)'),
           ),
           const SizedBox(height: 8),
           TextButton(
@@ -234,6 +252,15 @@ class _ApproveScreenState extends State<ApproveScreen> {
           message: 'Nothing was sent. You can approve until '
               '${formatTime(widget.prepared.payload.expiresAt)}.',
         ),
+      ApprovalRefused(:final message) => Column(children: [
+          CapabilityBanner(
+              kind: StatusKind.warning,
+              title: 'Approval stopped on this device',
+              message: message),
+          TextButton(
+              onPressed: () => Navigator.of(context).pop(),
+              child: const Text('Prepare again')),
+        ]),
       ApprovalFailed(:final code, :final message) => code == null
           ? CapabilityBanner(
               kind: StatusKind.danger,

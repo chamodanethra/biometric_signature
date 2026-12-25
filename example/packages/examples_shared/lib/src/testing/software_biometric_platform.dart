@@ -253,6 +253,9 @@ class SoftwareBiometricPlatform extends BiometricSignaturePlatform {
   /// Simulate unavailable key inventory and bulk deletion.
   bool storeUnavailable = false;
 
+  /// Simulate changes between a successful preflight and the signing result.
+  void Function()? onSign;
+
   /// Report incomplete bulk deletion, leaving the keys for a retry.
   bool deleteAllFails = false;
 
@@ -773,6 +776,7 @@ class SoftwareBiometricPlatform extends BiometricSignaturePlatform {
     await _delay();
     SignatureResult error(BiometricError code, String message) =>
         SignatureResult(code: code, error: message);
+    onSign?.call();
     final scripted = _nextScripted(FakeOperation.sign);
     if (scripted != null) {
       return error(scripted.$1, scripted.$2 ?? 'Scripted ${scripted.$1.name}');

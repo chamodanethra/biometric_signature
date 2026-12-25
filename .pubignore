@@ -21,3 +21,4 @@ CLAUDE.md
 
 # Build artifacts
 build/
+/packages/biometric_signature_finance/

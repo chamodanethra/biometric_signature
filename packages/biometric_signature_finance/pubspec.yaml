@@ -1,0 +1,14 @@
+name: biometric_signature_finance
+description: Review and sign bank-issued payment requests using biometric_signature.
+version: 0.1.0
+publish_to: none
+environment:
+  sdk: '>=3.5.0 <4.0.0'
+  flutter: '>=3.24.5'
+dependencies:
+  biometric_signature:
+    path: ../..
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  flutter_lints: ^5.0.0

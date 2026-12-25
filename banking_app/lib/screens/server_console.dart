@@ -238,7 +238,7 @@ class _PolicyTab extends StatelessWidget {
                   'attestation shows hardware-enforced userAuthType 2 '
                   '(biometric) and no noAuthRequired qualifies; iOS, macOS '
                   'and Windows are capped at tier B. Off: a key declared '
-                  'biometric-only is accepted — declared, unverified.'),
+                  'biometric-only is accepted on Android, iOS and macOS. Windows stays capped at tier B.'),
             ),
             gap,
             _choice(context,

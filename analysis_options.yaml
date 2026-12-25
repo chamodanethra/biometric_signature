@@ -5,6 +5,7 @@ include: package:flutter_lints/flutter.yaml
 
 analyzer:
   exclude:
+    - packages/**
     - banking_app/**
     - secure_vault/**
     - passwordless_login/**

@@ -1,5 +1,6 @@
 import 'package:banking_app_example/app.dart';
 import 'package:banking_app_example/server/models.dart';
+import 'package:banking_app_example/server/request_signing.dart';
 import 'package:biometric_signature/biometric_signature.dart';
 import 'package:examples_shared/testing.dart';
 import 'package:examples_shared/ui.dart';
@@ -37,6 +38,90 @@ void main() {
     await tester.pumpAndSettle();
     await tapKey(tester, 'review-transfer');
   }
+
+  testWidgets('Back and the toolbar arrow wait for approval and retry',
+      (tester) async {
+    await useTallView(tester);
+    final h = Harness();
+    await tester.pumpWidget(BankingApp(services: h.services));
+    await tester.pumpAndSettle();
+    await bindDevice(tester);
+    await startTransfer(tester, '1250');
+    final before = h.checkingBalance;
+    h.services.transport.latency = const Duration(seconds: 2);
+    h.services.transport.failNext(BankRoutes.confirm.path);
+
+    Future<void> tryLeavingDuringRequest() async {
+      final approve = find.byKey(const ValueKey('approve'));
+      await tester.tap(approve);
+      await tester.pump();
+      expect(tester.widget<FilledButton>(approve).onPressed, isNull);
+      await tester.binding.handlePopRoute();
+      await tester.pump(const Duration(milliseconds: 400));
+      await tester.tap(find.byType(BackButton));
+      await tester.pump(const Duration(milliseconds: 400));
+      expect(find.text('Review & approve'), findsOneWidget);
+      await tester.pumpAndSettle();
+    }
+
+    await tryLeavingDuringRequest();
+    expect(find.text('Retry confirmation'), findsOneWidget);
+    await tryLeavingDuringRequest();
+    expect(find.text('Transfer sent'), findsOneWidget);
+    expect(h.checkingBalance, before - 125000);
+    expect(h.services.session.pendingConfirmation, isNull);
+  });
+
+  testWidgets('pending confirmation refreshes accounts and resumes from Home',
+      (tester) async {
+    await useTallView(tester);
+    final h = Harness();
+    await tester.pumpWidget(BankingApp(services: h.services));
+    await tester.pumpAndSettle();
+    await bindDevice(tester);
+    await startTransfer(tester, '1250');
+    final previous = h.services.session.snapshot;
+    h.services.transport.failNext(BankRoutes.confirm.path);
+    await tapKey(tester, 'approve');
+    expect(h.services.session.snapshot, isNot(same(previous)));
+    final pending = h.services.session.pendingConfirmation!;
+    await tester.tap(find.text('Cancel'));
+    await tester.pumpAndSettle();
+    await tapKey(tester, 'new-transfer');
+    expect(find.text('Retry confirmation'), findsOneWidget);
+    await tapKey(tester, 'approve');
+    expect(find.text('Transfer sent'), findsOneWidget);
+    expect(h.services.session.pendingConfirmation, isNull);
+    expect(
+        h.services.session.snapshot!.recent.first.txnId, pending.payload.txnId);
+  });
+
+  testWidgets('agent preview and local expiry give actionable feedback',
+      (tester) async {
+    await useTallView(tester);
+    final h = Harness();
+    await tester.pumpWidget(BankingApp(services: h.services));
+    await tester.pumpAndSettle();
+    await bindDevice(tester);
+    await tapKey(tester, 'new-transfer');
+    final amount = find.byKey(const ValueKey('amount-field'));
+    await tester.enterText(amount, '45');
+    await tester.tap(find.text('Simulate an invoice agent proposal'));
+    await tester.pumpAndSettle();
+    expect(find.text('Not allowed for this transfer'), findsOneWidget);
+    expect(find.text('Signed by'), findsNothing);
+    await tester.enterText(amount, '1250');
+    await tester.pumpAndSettle();
+    await tapKey(tester, 'review-transfer');
+    expect(find.text('invoice-agent'), findsOneWidget);
+    h.clock.advance(const Duration(seconds: 121));
+    await tapKey(tester, 'approve');
+    expect(find.text('Approval stopped on this device'), findsOneWidget);
+    expect(find.text('The bank could not be reached'), findsNothing);
+    await tester.tap(find.text('Prepare again'));
+    await tester.pumpAndSettle();
+    expect(amount, findsOneWidget);
+  });
 
   testWidgets(
       'onboarding → tier B transfer → receipt; enrollment change → re-verify',
@@ -127,7 +212,7 @@ void main() {
     await tapKey(tester, 'new-transfer');
     await tester.enterText(find.byKey(const ValueKey('amount-field')), '2400');
     await tester.pumpAndSettle();
-    expect(find.text('Not allowed on this device'), findsOneWidget);
+    expect(find.text('Not allowed for this transfer'), findsOneWidget);
     await tapKey(tester, 'review-transfer');
     expect(find.text('The bank declined this transfer'), findsOneWidget);
   });

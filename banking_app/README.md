@@ -18,6 +18,17 @@ has a console for injecting attacks.
 > one-time codes to a simulated SMS card, and does not check attestation
 > certificate revocation. See [What a real server must add](#what-a-real-server-must-add).
 
+## Try an invoice proposal
+
+On New transfer, enable **Simulate an invoice agent proposal**. With default
+limits, try $45 to see the bank refuse silent approval, then $1,250 to review
+the invoice agent, beneficiary and amount before signing. The initiator is
+a simulation label. No external agent or financial service is contacted.
+
+The [finance package](../packages/biometric_signature_finance/) now handles
+payment decoding and interactive approval. The mock bank issues v2 requests
+in USD. The package also accepts LKR fixtures. Re-prepare older v1 requests.
+
 ## The story
 
 1. **Bind the device.** The preflight calls `biometricAuthAvailable()` and
@@ -41,7 +52,7 @@ has a console for injecting attacks.
    The **Signed requests** screen lists each request with the bank's verdict.
 3. **Transfer: what you see is what you sign.** `/transfers/prepare` returns
    canonical JSON bytes that the bank built:
-   `{v, txnId, amountCents, currency, fromAccount, payee, payeeAccount,
+   `{v, txnId, amountCents, currency, fromAccount, payeeId, payee, payeeAccount, initiator,
    nonce, iat, exp, tier, deviceKey}`.
 
    The app decodes those bytes strictly. It refuses unknown fields, missing
@@ -119,7 +130,8 @@ server console → **Policy** tab.
 - An Android key created with the PIN fallback is attested as `userAuthType 3`,
   so it is also capped at tier B.
 
-Turning the toggle off lets tier C accept an unattested key that was
+Windows remains capped at tier B because Windows Hello cannot confirm a biometric-only policy.
+Turning the toggle off on Android, iOS or macOS lets tier C accept an unattested key that was
 *declared* biometric-only. The trace labels this "declared, unverified".
 
 `authenticationType` is reported by the client and is not signed. The bank
@@ -205,7 +217,7 @@ Tap the terminal icon in any app bar to open the console. It has five tabs:
 4. **Tier C.** Transfer $2,400:
    - On Android with a biometric-only key, it is accepted.
    - On iOS, macOS or Windows, it is declined and the preview explains why.
-   - Turn the tier C toggle off in the console and try again: it is accepted
+   - On iOS or macOS, turn the tier C toggle off and try again. A biometric-only key is accepted
      as "declared, unverified".
 5. **Tamper.** Console → Faults → Tamper amount on next confirm, then make a
    transfer. It is rejected with a request signature mismatch.
