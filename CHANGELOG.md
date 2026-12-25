@@ -1,4 +1,4 @@
-## [14.2.0] - 2026-12-23
+## [14.2.0] - 2026-12-25
 
 This minor release adds a custom fallback button to biometric prompts. It fixes a crash and failing bulk deletion on iOS and macOS, and a way to lose a P-256 key on Android. It also reports more precise error codes. Some of those codes changed for every app, so read the upgrade notes first.
 
