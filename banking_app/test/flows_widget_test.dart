@@ -38,6 +38,39 @@ void main() {
     await tapKey(tester, 'review-transfer');
   }
 
+  testWidgets('Back and the toolbar arrow wait for approval and retry',
+      (tester) async {
+    await useTallView(tester);
+    final h = Harness();
+    await tester.pumpWidget(BankingApp(services: h.services));
+    await tester.pumpAndSettle();
+    await bindDevice(tester);
+    await startTransfer(tester, '1250');
+    final before = h.checkingBalance;
+    h.services.transport.latency = const Duration(seconds: 2);
+    h.services.transport.failNext(BankRoutes.confirm.path);
+
+    Future<void> tryLeavingDuringRequest() async {
+      final approve = find.byKey(const ValueKey('approve'));
+      await tester.tap(approve);
+      await tester.pump();
+      expect(tester.widget<FilledButton>(approve).onPressed, isNull);
+      await tester.binding.handlePopRoute();
+      await tester.pump(const Duration(milliseconds: 400));
+      await tester.tap(find.byType(BackButton));
+      await tester.pump(const Duration(milliseconds: 400));
+      expect(find.text('Review & approve'), findsOneWidget);
+      await tester.pumpAndSettle();
+    }
+
+    await tryLeavingDuringRequest();
+    expect(find.text('Retry confirmation'), findsOneWidget);
+    await tryLeavingDuringRequest();
+    expect(find.text('Transfer sent'), findsOneWidget);
+    expect(h.checkingBalance, before - 125000);
+    expect(h.services.session.pendingConfirmation, isNull);
+  });
+
   testWidgets('pending confirmation refreshes accounts and resumes from Home',
       (tester) async {
     await useTallView(tester);

@@ -72,7 +72,12 @@ class _ApproveScreenState extends State<ApproveScreen> {
   }
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context) => PopScope(
+        canPop: !_busy,
+        child: _buildReview(context),
+      );
+
+  Widget _buildReview(BuildContext context) {
     final services = AppScope.of(context);
     final session = services.session;
     final p = widget.prepared.payload;
