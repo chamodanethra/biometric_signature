@@ -101,13 +101,15 @@ class BiometricSignaturePlugin : public flutter::Plugin,
 
  private:
   void CreateSignatureInternal(
-      const std::vector<uint8_t>& payload_bytes,
+      std::vector<uint8_t> payload_bytes,
       const std::string* key_alias,
       const CreateSignatureConfig* config,
       const SignatureFormat& signature_format,
       const KeyFormat& key_format,
       const std::string* prompt_message,
       std::function<void(ErrorOr<SignatureResult> reply)> result);
+
+  HWND window_handle_ = nullptr;
 };
 
 }  // namespace biometric_signature

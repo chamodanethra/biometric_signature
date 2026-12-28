@@ -2,6 +2,7 @@
 // c++ -std=c++17 tool/windows_alias_index_tests.cpp -o /tmp/alias_tests && /tmp/alias_tests
 #include "../windows/alias_index.h"
 
+#include <atomic>
 #include <cassert>
 #include <iostream>
 #include <thread>
@@ -73,6 +74,148 @@ void ExistingCredentialNamesRoundTrip() {
   const std::string nul("a\0b", 3);
   assert(KeyAliasError(&empty, AliasUse::kExisting));
   assert(KeyAliasError(&nul, AliasUse::kExisting));
+
+  // "__default__" stays valid as a distinct named alias, separate from nullptr.
+  const std::string dunder_default = "__default__";
+  assert(!KeyAliasError(&dunder_default, AliasUse::kCreate));
+  assert(!KeyAliasError(&dunder_default, AliasUse::kExisting));
+  assert(KeyNameFromAliasMarker(AliasMarkerFor(&dunder_default)) ==
+         L"BiometricSignatureKey___default__");
+  assert(KeyNameFromAliasMarker(AliasMarkerFor(nullptr)) !=
+         KeyNameFromAliasMarker(AliasMarkerFor(&dunder_default)));
+  assert(AliasFromMarker(*AliasMarkerFor(&dunder_default)) == dunder_default);
+}
+
+void CreateAliasValidationMatchesCrossPlatformContract() {
+  const std::string valid_cases[] = {"primary-key", "user_1:device",
+                                     "__default__", "caf\xc3\xa9",
+                                     "\xf0\x9f\x94\x91"};
+  for (const auto& alias : valid_cases) {
+    assert(!KeyAliasError(&alias, AliasUse::kCreate));
+    assert(!KeyAliasError(&alias, AliasUse::kExisting));
+  }
+
+  // Whitespace-only aliases.
+  const std::string whitespace_cases[] = {
+      " ", "   \t\r\n  ", "\xc2\xa0", "\xe3\x80\x80", "\xef\xbb\xbf"};
+  for (const auto& alias : whitespace_cases) {
+    assert(KeyAliasError(&alias, AliasUse::kCreate));
+  }
+
+  // ASCII controls, C1 controls, and Unicode bidirectional overrides.
+  const std::string unsafe_cases[] = {
+      std::string("\x01", 1),
+      std::string("a\x1f" "b", 3),
+      "a\nb",
+      "a\rb",
+      "a\x7f" "b",
+      "\xc2\x80",
+      "\xc2\x85",
+      "\xc2\x9f",
+      "\xd8\x9c",  // U+061C
+      "\xe2\x80\x8e",  // U+200E
+      "\xe2\x80\x8f",  // U+200F
+      "\xe2\x80\xaa",  // U+202A
+      "\xe2\x80\xae",  // U+202E
+      "\xe2\x81\xa6",  // U+2066
+      "\xe2\x81\xa9",  // U+2069
+  };
+  for (const auto& alias : unsafe_cases) {
+    assert(KeyAliasError(&alias, AliasUse::kCreate));
+    // Legacy keys with these characters remain readable/deletable.
+    assert(!KeyAliasError(&alias, AliasUse::kExisting));
+  }
+
+  // Path separators and dots.
+  const std::string path_cases[] = {"a/b", "a\\b", ".", "..", "a.b", "../x"};
+  for (const auto& alias : path_cases) {
+    assert(KeyAliasError(&alias, AliasUse::kCreate));
+    assert(!KeyAliasError(&alias, AliasUse::kExisting));
+  }
+
+  // Invalid UTF-8 rejected on create.
+  const std::string invalid_utf8[] = {"\xff", "\xc0\xaf", "\xed\xa0\x80"};
+  for (const auto& alias : invalid_utf8) {
+    assert(KeyAliasError(&alias, AliasUse::kCreate));
+  }
+
+  // Payload cap constant matches cross-platform 16 MiB limit.
+  assert(kMaxPayloadBytes == 16U * 1024U * 1024U);
+}
+
+void EmbeddedNulAndEmptyMarkersAreRejected() {
+  TestStore settings, registry;
+  const AliasIndex index{&settings, registry};
+  const std::wstring nul_marker(L"abc\0def", 7);
+  const std::wstring empty_marker;
+
+  registry.markers.insert(L"abc");
+  registry.markers.insert(L"keep");
+  settings.markers.insert(L"abc");
+
+  ExpectFailure([&] { AliasFromMarker(nul_marker); });
+  ExpectFailure([&] { AliasFromMarker(empty_marker); });
+  ExpectFailure([&] { index.Reserve(nul_marker); });
+  ExpectFailure([&] { index.Reserve(empty_marker); });
+  assert(!index.Remove(nul_marker));
+  assert(!index.Remove(empty_marker));
+  // Prefix-matching "abc" must not be deleted by embedded-NUL marker "abc\0def".
+  assert(registry.markers.count(L"abc") == 1U);
+  assert(registry.markers.count(L"keep") == 1U);
+  assert(settings.markers.count(L"abc") == 1U);
+}
+
+void DefaultAndTempMutationSentinelsDoNotCollideAndLockConcurrently() {
+  const auto default_key = AliasMutationKeyFor(std::nullopt);
+  const auto dunder_key =
+      AliasMutationKeyFor(AliasMarkerFor(nullptr) ? std::nullopt
+                                                  : std::optional<std::wstring>(L"__default__"));
+  const std::string literal_default = "default:";
+  const auto literal_key = AliasMutationKeyFor(AliasMarkerFor(&literal_default));
+  assert(default_key != dunder_key);
+  assert(default_key != literal_key);
+  assert(default_key != kTempPromptMutationKey);
+  assert(dunder_key != kTempPromptMutationKey);
+
+  std::function<void(bool)> done = [](bool) {};
+  std::atomic<int> acquired{0};
+  std::atomic<int> rejected{0};
+  std::atomic<bool> go{false};
+  std::atomic<bool> release{false};
+
+  auto worker = [&] {
+    while (!go.load(std::memory_order_acquire)) {
+      std::this_thread::yield();
+    }
+    try {
+      auto guard = GuardAliasMutation(default_key, done);
+      acquired.fetch_add(1, std::memory_order_relaxed);
+      while (!release.load(std::memory_order_acquire)) {
+        std::this_thread::yield();
+      }
+      guard(true);
+    } catch (const std::runtime_error&) {
+      rejected.fetch_add(1, std::memory_order_relaxed);
+    }
+  };
+
+  std::thread t1(worker);
+  std::thread t2(worker);
+  go.store(true, std::memory_order_release);
+  while (acquired.load(std::memory_order_relaxed) == 0) {
+    std::this_thread::yield();
+  }
+  while (rejected.load(std::memory_order_relaxed) == 0) {
+    std::this_thread::yield();
+  }
+  release.store(true, std::memory_order_release);
+  t1.join();
+  t2.join();
+
+  assert(acquired.load() == 1);
+  assert(rejected.load() == 1);
+  // After release, the default key sentinel can be acquired again.
+  GuardAliasMutation(default_key, done)(true);
 }
 
 void SettingsRecoveryMergesAndRemovesBothCopies() {
@@ -195,6 +338,9 @@ void OnlyNotFoundMeansAbsent() {
 int main() {
   using namespace biometric_signature;
   ExistingCredentialNamesRoundTrip();
+  CreateAliasValidationMatchesCrossPlatformContract();
+  EmbeddedNulAndEmptyMarkersAreRejected();
+  DefaultAndTempMutationSentinelsDoNotCollideAndLockConcurrently();
   SettingsRecoveryMergesAndRemovesBothCopies();
   ReadFailureNeverReturnsAPartialInventory();
   FailedRegistrationAndCleanupAreRetryable();

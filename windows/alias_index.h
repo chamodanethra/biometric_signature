@@ -1,6 +1,8 @@
 #ifndef BIOMETRIC_SIGNATURE_WINDOWS_ALIAS_INDEX_H_
 #define BIOMETRIC_SIGNATURE_WINDOWS_ALIAS_INDEX_H_
 
+#include <cstddef>
+#include <cstdint>
 #include <functional>
 #include <memory>
 #include <mutex>
@@ -14,6 +16,90 @@ namespace biometric_signature {
 
 enum class AliasUse { kCreate, kExisting };
 
+inline constexpr size_t kMaxKeyAliasUtf8Bytes = 128U;
+inline constexpr size_t kMaxPayloadBytes = 16U * 1024U * 1024U;
+
+inline bool IsUnsafeAliasCodePoint(uint32_t cp) {
+  return (cp <= 0x1FU) || (cp >= 0x7FU && cp <= 0x9FU) || cp == 0x061CU ||
+         cp == 0x200EU || cp == 0x200FU || (cp >= 0x202AU && cp <= 0x202EU) ||
+         (cp >= 0x2066U && cp <= 0x2069U);
+}
+
+inline bool IsAliasWhitespace(uint32_t cp) {
+  return (cp >= 0x0009U && cp <= 0x000DU) || cp == 0x0020U || cp == 0x0085U ||
+         cp == 0x00A0U || cp == 0x1680U || (cp >= 0x2000U && cp <= 0x200AU) ||
+         cp == 0x2028U || cp == 0x2029U || cp == 0x202FU || cp == 0x205FU ||
+         cp == 0x3000U || cp == 0xFEFFU;
+}
+
+inline bool DecodeNextUtf8CodePoint(const std::string& s, size_t* index,
+                                    uint32_t* code_point) {
+  if (*index >= s.size()) {
+    return false;
+  }
+  const uint8_t b0 = static_cast<uint8_t>(s[*index]);
+  if (b0 < 0x80U) {
+    *code_point = b0;
+    *index += 1U;
+    return true;
+  }
+  if ((b0 & 0xE0U) == 0xC0U) {
+    if (b0 < 0xC2U || *index + 1U >= s.size()) {
+      return false;
+    }
+    const uint8_t b1 = static_cast<uint8_t>(s[*index + 1U]);
+    if ((b1 & 0xC0U) != 0x80U) {
+      return false;
+    }
+    *code_point = (static_cast<uint32_t>(b0 & 0x1FU) << 6U) |
+                  static_cast<uint32_t>(b1 & 0x3FU);
+    *index += 2U;
+    return true;
+  }
+  if ((b0 & 0xF0U) == 0xE0U) {
+    if (*index + 2U >= s.size()) {
+      return false;
+    }
+    const uint8_t b1 = static_cast<uint8_t>(s[*index + 1U]);
+    const uint8_t b2 = static_cast<uint8_t>(s[*index + 2U]);
+    if ((b1 & 0xC0U) != 0x80U || (b2 & 0xC0U) != 0x80U) {
+      return false;
+    }
+    const uint32_t cp = (static_cast<uint32_t>(b0 & 0x0FU) << 12U) |
+                        (static_cast<uint32_t>(b1 & 0x3FU) << 6U) |
+                        static_cast<uint32_t>(b2 & 0x3FU);
+    if (cp < 0x0800U || (cp >= 0xD800U && cp <= 0xDFFFU)) {
+      return false;
+    }
+    *code_point = cp;
+    *index += 3U;
+    return true;
+  }
+  if ((b0 & 0xF8U) == 0xF0U) {
+    if (b0 > 0xF4U || *index + 3U >= s.size()) {
+      return false;
+    }
+    const uint8_t b1 = static_cast<uint8_t>(s[*index + 1U]);
+    const uint8_t b2 = static_cast<uint8_t>(s[*index + 2U]);
+    const uint8_t b3 = static_cast<uint8_t>(s[*index + 3U]);
+    if ((b1 & 0xC0U) != 0x80U || (b2 & 0xC0U) != 0x80U ||
+        (b3 & 0xC0U) != 0x80U) {
+      return false;
+    }
+    const uint32_t cp = (static_cast<uint32_t>(b0 & 0x07U) << 18U) |
+                        (static_cast<uint32_t>(b1 & 0x3FU) << 12U) |
+                        (static_cast<uint32_t>(b2 & 0x3FU) << 6U) |
+                        static_cast<uint32_t>(b3 & 0x3FU);
+    if (cp < 0x10000U || cp > 0x10FFFFU) {
+      return false;
+    }
+    *code_point = cp;
+    *index += 4U;
+    return true;
+  }
+  return false;
+}
+
 inline const char* KeyAliasError(const std::string* alias, AliasUse use) {
   if (!alias) {
     return nullptr;
@@ -24,13 +110,44 @@ inline const char* KeyAliasError(const std::string* alias, AliasUse use) {
   if (alias->find('\0') != std::string::npos) {
     return "keyAlias must not contain NUL characters";
   }
-  if (use == AliasUse::kCreate && alias->size() > 128U) {
-    return "keyAlias must be at most 128 UTF-8 bytes";
+  if (use == AliasUse::kCreate) {
+    if (alias->size() > kMaxKeyAliasUtf8Bytes) {
+      return "keyAlias must be at most 128 UTF-8 bytes";
+    }
+    bool has_non_whitespace = false;
+    size_t i = 0;
+    while (i < alias->size()) {
+      uint32_t cp = 0;
+      if (!DecodeNextUtf8CodePoint(*alias, &i, &cp)) {
+        return "keyAlias must be valid UTF-8";
+      }
+      if (IsUnsafeAliasCodePoint(cp)) {
+        return "keyAlias must not contain control or bidirectional override "
+               "characters";
+      }
+      if (cp == '/' || cp == '\\' || cp == '.') {
+        return "keyAlias must not contain path separators or dots";
+      }
+      if (!IsAliasWhitespace(cp)) {
+        has_non_whitespace = true;
+      }
+    }
+    if (!has_non_whitespace) {
+      return "keyAlias must not be whitespace-only";
+    }
   }
   return nullptr;
 }
 
 inline const std::wstring kDefaultKeyName = L"BiometricSignatureKey";
+inline const std::wstring kTempPromptKeyName = L"BiometricSignatureTemp";
+
+// Internal mutation lock keys that cannot collide with any named alias marker.
+inline std::wstring AliasMutationKeyFor(
+    const std::optional<std::wstring>& marker) {
+  return marker ? L"alias:" + *marker : L"default:";
+}
+inline const std::wstring kTempPromptMutationKey = L"temp:";
 
 // The original Windows credential namespace stores each UTF-8 byte in one
 // wchar_t, including the compiler's char signedness. Keep this exact mapping
@@ -49,6 +166,9 @@ inline std::wstring KeyNameFromAliasMarker(
 }
 
 inline std::string AliasFromMarker(const std::wstring& marker) {
+  if (marker.empty() || marker.find(L'\0') != std::wstring::npos) {
+    throw std::runtime_error("Invalid Windows Hello alias marker");
+  }
   std::string alias;
   alias.reserve(marker.size());
   for (wchar_t ch : marker) {
@@ -135,6 +255,9 @@ struct AliasIndex {
   // A canceled prompt can leave a harmless stale marker. Listing verifies the
   // credential exists, and deletion treats an absent key as already deleted.
   void Reserve(const std::wstring& marker) const {
+    if (marker.empty() || marker.find(L'\0') != std::wstring::npos) {
+      throw std::runtime_error("Invalid Windows Hello alias marker");
+    }
     if (settings) {
       try {
         settings->Insert(marker);
@@ -158,6 +281,9 @@ struct AliasIndex {
   }
 
   bool Remove(const std::wstring& marker) const noexcept {
+    if (marker.empty() || marker.find(L'\0') != std::wstring::npos) {
+      return false;
+    }
     bool success = true;
     if (settings) {
       try {
