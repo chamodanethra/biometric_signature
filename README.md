@@ -192,7 +192,7 @@ PCI DSS v4.0.1 certifies the full merchant or service-provider environment
 To support QSA reviews and PCI SSF secure-development alignment, this
 repository provides:
 
-- **[`docs/PCI_DSS_COMPLIANCE.md`](docs/PCI_DSS_COMPLIANCE.md)** — PCI DSS
+- **[`doc/PCI_DSS_COMPLIANCE.md`](doc/PCI_DSS_COMPLIANCE.md)** — PCI DSS
   v4.0.1 requirement mapping (Req 3, 4, 6, 8, 10, 12), full cryptographic
   inventory, shared responsibility matrix, third-party/vendored software
   inventory, Req 12.3.4 known limitations & TRA guidance, and a hardened

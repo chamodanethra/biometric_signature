@@ -111,7 +111,7 @@ bash tool/check_security_supply_chain.sh --sbom sbom.cdx.json
 
 Note that `biometric_signature` is a Flutter client plugin library, not a
 standalone certified Cardholder Data Environment (CDE) or validated payment
-application. See [docs/PCI_DSS_COMPLIANCE.md](docs/PCI_DSS_COMPLIANCE.md) for
+application. See [doc/PCI_DSS_COMPLIANCE.md](doc/PCI_DSS_COMPLIANCE.md) for
 the PCI DSS v4.0.1 requirement mapping, cryptographic inventory, shared
 responsibility matrix, known limitations, and hardened integration checklist.
 Downstream integrators remain responsible for committing lockfiles, generating
