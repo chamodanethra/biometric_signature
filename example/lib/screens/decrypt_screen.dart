@@ -334,6 +334,16 @@ class _DecryptOptions extends StatelessWidget {
               kind: StatusKind.warning,
             ),
           OptionSwitch(
+            key: const ValueKey('decrypt.allowLegacyRsaPkcs1'),
+            name: 'config.allowLegacyRsaPkcs1',
+            platforms: mobileAndMac,
+            value: c.allowLegacyRsaPkcs1,
+            description: 'Allow PKCS#1 v1.5 decryption for eligible legacy '
+                'RSA keys. Turn off to require RSA-OAEP.',
+            onChanged:
+                busy ? null : (v) => c.update(() => c.allowLegacyRsaPkcs1 = v),
+          ),
+          OptionSwitch(
             key: const ValueKey('decrypt.allowDeviceCredentials'),
             name: 'config.allowDeviceCredentials',
             platforms: mobileAndMac,

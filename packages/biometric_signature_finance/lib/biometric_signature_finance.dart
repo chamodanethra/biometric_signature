@@ -15,13 +15,15 @@ final class ApprovalKeyPolicyUnknown implements Exception {
 
 /// Masks an account identifier for display without revealing short values.
 ///
-/// Identifiers of 4 characters or fewer return `'••••'`; longer identifiers
-/// return `'••'` followed by the last 4 characters.
+/// Identifiers of 4 Unicode code points or fewer return `'••••'`. Longer
+/// identifiers return `'••'` followed by the last 4 code points.
 String maskAccountIdentifier(String value) {
-  if (value.length <= 4) {
+  final characters = value.runes;
+  final length = characters.length;
+  if (length <= 4) {
     return '••••';
   }
-  return '••${value.substring(value.length - 4)}';
+  return '••${String.fromCharCodes(characters.skip(length - 4))}';
 }
 
 /// A snapshot of the payment displayed for review. Only flat, sorted v2
@@ -62,7 +64,6 @@ final class PaymentRequest {
       unicode: true);
 
   static final _panCandidate = RegExp(r'(?<!\d)(?:\d[ -]?){12,18}\d(?!\d)');
-  static final _standardBase64 = RegExp(r'^[A-Za-z0-9+/]+={0,2}$');
   static final _lowerHex64 = RegExp(r'^[0-9a-f]{64}$');
   static final _unsafeAlias = RegExp(
       r'[\x00-\x1f\x7f-\x9f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]',
@@ -99,6 +100,15 @@ final class PaymentRequest {
     return !_joiner.hasMatch(value.replaceAll(_wordJoin, ''));
   }
 
+  static bool _validNonce(String value) {
+    try {
+      final bytes = base64.decode(value);
+      return bytes.length >= 16 && base64.encode(bytes) == value;
+    } on FormatException {
+      return false;
+    }
+  }
+
   factory PaymentRequest.decode(
     Uint8List input, {
     Duration maxWindow = const Duration(hours: 24),
@@ -106,8 +116,15 @@ final class PaymentRequest {
     if (input.isEmpty) throw const FormatException('Empty payment');
     if (input.length > 4096) throw const FormatException('Oversized payment');
     final bytes = Uint8List.fromList(input).asUnmodifiableView();
-    final raw = utf8.decode(bytes);
-    final Object? data = jsonDecode(raw);
+    final String raw;
+    final Object? data;
+    try {
+      raw = utf8.decode(bytes);
+      data = jsonDecode(raw);
+    } on FormatException {
+      // The decoder's exception can include the original payment text.
+      throw const FormatException('Malformed payment');
+    }
     if (data is! Map<String, dynamic>) {
       throw const FormatException('Expected payment object');
     }
@@ -139,10 +156,6 @@ final class PaymentRequest {
       throw const FormatException('Non-canonical payment');
     }
     final p = PaymentRequest._(bytes, data);
-    if (p.nonce.length % 4 != 0 || !_standardBase64.hasMatch(p.nonce)) {
-      throw const FormatException(
-          'Unsupported payment or invalid authorization policy');
-    }
     final iat = data['iat'] as int;
     final exp = data['exp'] as int;
     if (data['v'] != 2 ||
@@ -151,7 +164,7 @@ final class PaymentRequest {
         !const {'customer', 'invoice-agent'}.contains(p.initiator) ||
         (p.tier == 'A' && p.initiator != 'customer') ||
         !_lowerHex64.hasMatch(p.deviceKey) ||
-        base64.decode(p.nonce).length < 16 ||
+        !_validNonce(p.nonce) ||
         exp > 253402300799 ||
         iat >= exp ||
         maxWindow <= Duration.zero ||

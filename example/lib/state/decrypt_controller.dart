@@ -67,6 +67,9 @@ class DecryptController extends ExplorerController {
   /// `DecryptConfig.allowDeviceCredentials`.
   bool allowDeviceCredentials = false;
 
+  /// `DecryptConfig.allowLegacyRsaPkcs1`. Older keys allow fallback by default.
+  bool allowLegacyRsaPkcs1 = true;
+
   /// `promptMessage`.
   final TextEditingController promptMessage =
       TextEditingController(text: 'Decrypt with your Explorer key');
@@ -291,6 +294,7 @@ class DecryptController extends ExplorerController {
       fallbackButtonText: ExplorerController.optionalText(fallbackButtonText),
       allowDeviceCredentials: allowDeviceCredentials,
       info: hpkeInfoBytes,
+      allowLegacyRsaPkcs1: allowLegacyRsaPkcs1,
     );
     final message = ExplorerController.optionalText(promptMessage);
     final DecryptResult r;

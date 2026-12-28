@@ -549,7 +549,8 @@ class SoftwareBiometricPlatform extends BiometricSignaturePlatform {
         );
       }
       if (platform == DevicePlatform.android &&
-          androidSecurityLevel == KeySecurityLevel.software) {
+          (androidSecurityLevel == null ||
+              androidSecurityLevel == KeySecurityLevel.software)) {
         return error(
           BiometricError.notSupported,
           'Hardware-backed key storage is not available on this device',
@@ -593,12 +594,7 @@ class SoftwareBiometricPlatform extends BiometricSignaturePlatform {
     // with the first algorithm that works for it. Nothing outside the lists
     // is created, and a request nothing satisfies fails before anything is
     // deleted.
-    final keyTypes = config?.keyTypes ??
-        [
-          platform == DevicePlatform.windows
-              ? KeyType.rsa2048
-              : KeyType.ecdsaP256,
-        ];
+    final keyTypes = config?.keyTypes ?? const [KeyType.rsa2048];
     final decryptionAlgorithms =
         config?.decryptionAlgorithms ?? const <DecryptionAlgorithm>[];
     if (keyTypes.isEmpty) {
@@ -882,6 +878,9 @@ class SoftwareBiometricPlatform extends BiometricSignaturePlatform {
       if (payload.trim().isEmpty) return (null, 'Payload is required');
       // Like the plugin, decode before touching the key, so malformed input,
       // or input that decodes to nothing, is invalidInput before any prompt.
+      if (payloadFormat == PayloadFormat.hex && !isHexString(payload)) {
+        return (null, 'Invalid payload');
+      }
       try {
         final data = payloadFormat == PayloadFormat.hex
             ? fromHex(payload)

@@ -25,13 +25,13 @@ class KeysScreen extends StatelessWidget {
         final platform = state.platform;
         final caps = state.capabilities;
         final busy = c.isBusy(KeysController.createOp);
+        final previewType = c.selectionPreview?.$1;
         return ScreenList(
           children: [
             const ScreenIntro(
-              'createKeys generates a hardware-backed key pair under an '
-              'alias and returns its public key — send that to your server. '
-              'Every argument is below; tags show which platforms honour '
-              'each one.',
+              'createKeys generates a key pair under an alias and returns '
+              'its public key. Send that to your server. Tags show which '
+              'platforms honour each option.',
             ),
             UnexpectedErrorBanner(controller: c),
             const SectionCard(title: 'Alias', child: AliasPicker()),
@@ -91,7 +91,7 @@ class KeysScreen extends StatelessWidget {
                         busy ? null : (v) => c.update(() => c.keyFormat = v),
                     description: '${_keyFormatHelp(c.keyFormat)} '
                         'publicKeyBytes is always returned. '
-                        '${c.keyTypes.isEmpty ? '' : _publicKeyBytesLayout(platform, c.keyTypes.first)}',
+                        '${previewType == null ? '' : _publicKeyBytesLayout(platform, previewType)}',
                   ),
                 ],
               ),
@@ -125,6 +125,30 @@ class KeysScreen extends StatelessWidget {
                           '${caps.silentKeysPrompt ? ' Windows Hello still '
                               'prompts for every use.' : ''}',
                     ),
+                  OptionSwitch(
+                    key: const ValueKey('keys.requireHardwareBacked'),
+                    name: 'requireHardwareBacked',
+                    platforms: allPlatforms,
+                    value: c.requireHardwareBacked,
+                    description: 'Require hardware backing for the signing '
+                        'key and any Android wrapping key. iOS and macOS skip '
+                        'RSA. Windows Hello returns notSupported.',
+                    onChanged: busy
+                        ? null
+                        : (v) => c.update(() => c.requireHardwareBacked = v),
+                  ),
+                  OptionSwitch(
+                    key: const ValueKey('keys.unlockedDeviceRequired'),
+                    name: 'unlockedDeviceRequired',
+                    platforms: mobileAndMac,
+                    value: c.unlockedDeviceRequired,
+                    description: 'Only use the key while the device is '
+                        'unlocked. Requires Android 9 or later. On iOS and '
+                        'macOS this restricts silent keys.',
+                    onChanged: busy
+                        ? null
+                        : (v) => c.update(() => c.unlockedDeviceRequired = v),
+                  ),
                   OptionSwitch(
                     key: const ValueKey('keys.enforceBiometric'),
                     name: 'enforceBiometric',
@@ -374,6 +398,19 @@ class _SelectionPreview extends StatelessWidget {
     }
     final selection = c.selectionPreview;
     if (selection == null) {
+      if (c.requireHardwareBacked &&
+          (c.state.platform.isApple ||
+              c.state.platform == DevicePlatform.windows)) {
+        return CapabilityBanner(
+          key: const ValueKey('keys.unsupportedSelection'),
+          title: 'No hardware-backed key matches this request',
+          message: c.state.platform.isApple
+              ? 'Choose a supported Secure Enclave key. RSA uses a '
+                  'software key on this device.'
+              : 'Windows Hello cannot confirm hardware backing. '
+                  'createKeys returns notSupported.',
+        );
+      }
       // Still creatable: it shows the notSupported result an app has to
       // handle.
       return CapabilityBanner(
@@ -391,16 +428,26 @@ class _SelectionPreview extends StatelessWidget {
     }
     final (type, algorithm) = selection;
     final skipped = c.keyTypes.indexOf(type);
+    final label = '${keyTypeLabel(type)}'
+        '${algorithm == null ? '' : ' with ${decryptionAlgorithmLabel(algorithm)} decryption'}';
+    if (c.state.platform == DevicePlatform.android &&
+        (c.requireHardwareBacked || c.unlockedDeviceRequired)) {
+      return CheckRow(
+        key: const ValueKey('keys.selectionPreview'),
+        kind: StatusKind.info,
+        title: 'Android may create $label',
+        detail: 'Android checks the requested policy during creation. '
+            'Use a fresh alias to protect existing keys.',
+      );
+    }
     return CheckRow(
       key: const ValueKey('keys.selectionPreview'),
       kind: StatusKind.info,
-      title: 'createKeys will create: ${keyTypeLabel(type)}'
-          '${algorithm == null ? '' : ' with ${decryptionAlgorithmLabel(algorithm)} decryption'}',
+      title: 'createKeys will create: $label',
       detail: skipped == 0
           ? 'The first choice works on this device.'
           : 'It skips $skipped earlier choice${skipped == 1 ? '' : 's'} '
-              'that this device can\'t create, or that can\'t decrypt as '
-              'asked.',
+              'that cannot meet the request.',
     );
   }
 }

@@ -221,6 +221,8 @@ void main() {
     expect(maskAccountIdentifier(''), '••••');
     expect(maskAccountIdentifier('1234'), '••••');
     expect(maskAccountIdentifier('12345'), '••2345');
+    expect(maskAccountIdentifier('😀123'), '••••');
+    expect(maskAccountIdentifier('A😀123'), '••😀123');
     expect(maskAccountIdentifier('DEBIT-4321'), '••4321');
 
     final shortReq = PaymentRequest.decode(issue({'fromAccount': '1234'}));
@@ -283,6 +285,14 @@ void main() {
       () => PaymentRequest.decode(issue({'nonce': 'AAECAwQFBgcICQoLDA0O-w=='})),
       throwsFormatException,
     );
+    for (final nonce in [
+      'AAECAwQFBgcICQoLDA0ODw',
+      'AAECAwQFBgcICQoLDA0ODx==',
+      'AAECAwQFBgcICQoLDA0ODw%3D%3D',
+    ]) {
+      expect(() => PaymentRequest.decode(issue({'nonce': nonce})),
+          throwsFormatException);
+    }
     // Reject uppercase hex in deviceKey.
     expect(
       () => PaymentRequest.decode(issue({'deviceKey': 'AB' * 32})),
@@ -295,6 +305,16 @@ void main() {
         isA<FormatException>()
             .having((e) => e.message, 'message', 'Unexpected payment fields'),
       ),
+    );
+  });
+
+  test('malformed JSON cannot expose payment data in a decoder error', () {
+    final malformed = utf8.encode('{"payee":"private name"');
+    expect(
+      () => PaymentRequest.decode(malformed),
+      throwsA(isA<FormatException>()
+          .having((e) => e.source, 'source', isNull)
+          .having((e) => e.toString(), 'text', isNot(contains('private')))),
     );
   });
 

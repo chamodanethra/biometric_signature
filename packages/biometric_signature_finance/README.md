@@ -37,6 +37,12 @@ applies it to later readings. Network delay can still make this estimate
 late. The server enforces expiry independently. Without a clock callback the
 package uses device time.
 
+Set `requireHardwareBacked` or `requireBiometricEnrollmentBinding` on
+`authorize` when your policy requires those properties. Unknown validity or
+missing evidence for a required property raises `ApprovalKeyPolicyUnknown`.
+For display, `maskedFromAccount` and `maskedPayeeAccount` hide short identifiers
+and reveal at most the last four Unicode code points of longer ones.
+
 Retry an `ApprovalKeyPolicyUnknown` read before offering re-verification.
 For `ApprovalKeyPolicyMismatch`, offer re-verification immediately.
 Route `keyInvalidated` and `keyNotFound` results to recovery too.
@@ -49,13 +55,18 @@ Wait for bank confirmation before reporting payment success.
 
 Version 2 uses a flat UTF-8 JSON object up to 4096 bytes with sorted keys,
 integer amounts in hundredths of USD or LKR, UTC epoch seconds for iat and
-exp, a base64 nonce of at least 16 bytes, and a hex SHA-256 device key
-fingerprint. See [the test fixture](test/payment_test.dart) for all fields.
+exp, a nonce of at least 16 bytes in canonical standard Base64 with padding
+where required, and a lowercase hex SHA-256 device key fingerprint. The
+approval window must be positive and defaults to a maximum of 24 hours.
+Pass `maxWindow` to `PaymentRequest.decode` to change the limit.
+See [the test fixture](test/payment_test.dart) for all fields.
 Encode keys in ascending order with no whitespace between tokens. Use
 Dart `jsonEncode` escaping and leave non-ASCII characters as UTF-8. Strings
 must be nonempty, trimmed, at most 128 UTF-16 code units and displayable.
 Bidi controls, lone surrogates and misplaced joiners are rejected. A joiner
 may follow a letter and its combining marks before another letter.
+Send account references or tokens only. A Luhn check rejects common card
+number patterns in display fields but cannot detect all sensitive data.
 
 Both sides must upgrade together. Discard pending v1 requests and prepare
 them again. No existing plugin API or stored key changes.

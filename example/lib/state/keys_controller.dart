@@ -94,6 +94,12 @@ class KeysController extends ExplorerController {
   /// `CreateKeysConfig.useDeviceCredentials`.
   bool useDeviceCredentials = false;
 
+  /// `CreateKeysConfig.requireHardwareBacked`.
+  bool requireHardwareBacked = false;
+
+  /// `CreateKeysConfig.unlockedDeviceRequired`.
+  bool unlockedDeviceRequired = false;
+
   /// `CreateKeysConfig.decryptionAlgorithms`, most preferred first. Empty
   /// asks for a key that signs.
   List<DecryptionAlgorithm> decryptionAlgorithms = [];
@@ -107,13 +113,21 @@ class KeysController extends ExplorerController {
         decryptionAlgorithms: decryptionAlgorithms,
         supportedTypes: {
           for (final e in state.device.keyTypeSupport.entries)
-            if (e.value) e.key,
+            if (e.value && _eligible(e.key)) e.key,
         },
         supportedAlgorithms: {
           for (final e in state.device.decryptionAlgorithmSupport.entries)
             if (e.value) e.key,
         },
       );
+
+  // Android can only confirm hardware backing during key creation.
+  bool _eligible(KeyType type) {
+    if (!requireHardwareBacked) return true;
+    if (state.platform == DevicePlatform.windows) return false;
+    return !state.platform.isApple ||
+        (type != KeyType.rsa2048 && type != KeyType.rsa3072);
+  }
 
   /// Whether the Device screen's support checks have run.
   bool get selectionKnown =>
@@ -175,6 +189,8 @@ class KeysController extends ExplorerController {
         failIfExists: failIfExists,
         requireAuthentication: requireAuthentication,
         attestationChallenge: challenge,
+        requireHardwareBacked: requireHardwareBacked,
+        unlockedDeviceRequired: unlockedDeviceRequired,
       );
 
   /// Applies a preset combination of options.

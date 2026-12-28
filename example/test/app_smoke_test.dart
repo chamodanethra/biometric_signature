@@ -503,6 +503,44 @@ void main() {
         findsOneWidget);
   });
 
+  testWidgets('Security options affect key selection and copied calls',
+      (tester) async {
+    final fake = await _pumpExplorer(tester, DevicePlatform.ios);
+    final state =
+        tester.widget<ExplorerScope>(find.byType(ExplorerScope)).state;
+    await _go(tester, ExplorerDestination.keys);
+    await _tapKey(tester, 'keys.preset.rsaWithDecryption');
+    expect(state.keys.selectionPreview?.$1, KeyType.rsa2048);
+    await _tapKey(tester, 'keys.requireHardwareBacked');
+    expect(find.byKey(const ValueKey('keys.unsupportedSelection')),
+        findsOneWidget);
+    await _choose(tester, 'keys.keyTypes', 'ECDSA P-256');
+    expect(state.keys.selectionPreview?.$1, KeyType.ecdsaP256);
+    await _tapKey(tester, 'keys.requireAuthentication');
+    await _tapKey(tester, 'keys.unlockedDeviceRequired');
+    await _tapKey(tester, 'keys.create');
+    final key = fake.keyFor('explorer_a')!;
+    expect(key.keyType, KeyType.ecdsaP256);
+    expect(key.unlockedDeviceRequired, isTrue);
+    expect(state.log.last!.snippet, contains('requireHardwareBacked: true'));
+    expect(state.log.last!.snippet, contains('unlockedDeviceRequired: true'));
+
+    await _go(tester, ExplorerDestination.decrypt);
+    await _tapKey(tester, 'decrypt.encrypt');
+    expect(state.decrypt.allowLegacyRsaPkcs1, isTrue);
+    await _tapKey(tester, 'decrypt.allowLegacyRsaPkcs1');
+    for (final method in ['decrypt', 'decryptBytes']) {
+      if (method == 'decryptBytes') {
+        await _choose(tester, 'decrypt.method', method);
+      }
+      await _tapKey(tester, 'decrypt.run');
+      expect(fake.calls.last.method, method);
+      final config = fake.calls.last.arguments['config'] as DecryptConfig;
+      expect(config.allowLegacyRsaPkcs1, isFalse);
+      expect(state.log.last!.snippet, contains('allowLegacyRsaPkcs1: false'));
+    }
+  });
+
   testWidgets('Apple RSA: OAEP with MGF1-SHA-256 decrypts', (tester) async {
     await _pumpExplorer(tester, DevicePlatform.macos);
     await _go(tester, ExplorerDestination.keys);
@@ -565,6 +603,9 @@ void main() {
     await _go(tester, ExplorerDestination.keys);
     expect(find.text('RSA only on Windows'), findsOneWidget);
     expect(find.text('Not available on Windows'), findsOneWidget);
+    await _tapKey(tester, 'keys.requireHardwareBacked');
+    expect(find.byKey(const ValueKey('keys.unsupportedSelection')),
+        findsOneWidget);
 
     await _go(tester, ExplorerDestination.decrypt);
     expect(find.byKey(const ValueKey('decrypt.unsupported')), findsOneWidget);

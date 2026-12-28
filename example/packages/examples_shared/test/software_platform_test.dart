@@ -904,6 +904,12 @@ void main() {
             BiometricError.invalidInput);
         expect(await decrypt(notEcies), BiometricError.invalidInput);
         // Decoding comes before the key lookup.
+        for (final malformed in ['abc', 'aa:bb', 'aa bb', '+1']) {
+          expect(
+              await decrypt(malformed,
+                  format: PayloadFormat.hex, alias: 'missing'),
+              BiometricError.invalidInput);
+        }
         expect(await decrypt('not base64!', alias: 'missing'),
             BiometricError.invalidInput);
         // A character outside the base64 alphabet (other than whitespace)
@@ -1406,6 +1412,18 @@ void main() {
       );
       expect(ec.code, BiometricError.success);
       expect(ec.keyType, KeyType.ecdsaP256);
+    });
+
+    test('hardware policy rejects unknown backing and default Apple RSA',
+        () async {
+      final policy = CreateKeysConfig(requireHardwareBacked: true);
+      install(DevicePlatform.android).androidSecurityLevel = null;
+      expect((await api.createKeys(config: policy)).code,
+          BiometricError.notSupported);
+      install(DevicePlatform.ios);
+      expect((await api.createKeys()).keyType, KeyType.rsa2048);
+      expect((await api.createKeys(config: policy)).code,
+          BiometricError.notSupported);
     });
 
     test('unlockedDeviceRequired is recorded and enforced on old Android',
