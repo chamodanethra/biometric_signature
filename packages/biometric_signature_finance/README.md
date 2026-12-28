@@ -65,8 +65,12 @@ Dart `jsonEncode` escaping and leave non-ASCII characters as UTF-8. Strings
 must be nonempty, trimmed, at most 128 UTF-16 code units and displayable.
 Bidi controls, lone surrogates and misplaced joiners are rejected. A joiner
 may follow a letter and its combining marks before another letter.
-Send account references or tokens only. A Luhn check rejects common card
-number patterns in display fields but cannot detect all sensitive data.
+Send account references or tokens only. A Luhn check rejects payee names that
+contain a common card number pattern but cannot detect all sensitive data.
+Account numbers and IDs aren't checked by default, because one in ten numbers
+of 13 to 19 digits passes a Luhn check by chance. If your bank never issues
+numbers of that length, name those fields in `cardNumberFields` when you call
+`PaymentRequest.decode`.
 
 Both sides must upgrade together. Discard pending v1 requests and prepare
 them again. No existing plugin API or stored key changes.

@@ -1,25 +1,28 @@
 ## [14.3.0] - 2026-12-29
 
-This minor release adds opt-in key protection policies and helpers for clearing decrypted bytes. It also tightens input checks and updates native key storage and error handling.
+This minor release adds opt-in key protection policies and helpers for clearing decrypted bytes. It also tightens input checks, updates native key storage and error handling, and fixes a way to lose a key on Android.
 
 ### Upgrade notes
 
 * **Rebuild the app** so the Dart and native versions of `CreateKeysConfig` and `DecryptConfig` agree. The new policies are off by default and existing keys keep their original settings.
-* **Check new key names.** Alongside the existing 128-byte UTF-8 limit, `createKeys` rejects whitespace-only names, dots, slashes, backslashes, control characters and bidirectional formatting controls. Keep the original alias to use, inspect or retire a confirmed legacy key. NUL is always invalid.
-* **Check prompts and payloads.** Each prompt field, including button labels, allows up to 512 UTF-16 code units and rejects line breaks, controls and bidirectional formatting characters. Signing and decryption accept at most 16 MiB per payload, measured before decoding text. Hex ciphertext must contain pairs of ASCII hex digits without separators. Invalid input returns `invalidInput` without prompting.
+* **Check new key names.** Alongside the existing 128-byte UTF-8 limit, `createKeys` rejects whitespace-only names, dots, slashes, backslashes, control characters and bidirectional formatting controls. Existing keys keep working under their original names, and every other call accepts the same names as before. `failIfExists: true` still returns `keyAlreadyExists` for such a key.
+* **Check prompts and payloads.** Each prompt field, including button labels, allows up to 512 UTF-16 code units and rejects line breaks, controls and bidirectional overrides, embeddings and isolates. It allows the direction marks that localized Arabic, Hebrew and Persian amounts contain. Signing and decryption accept at most 16 MiB per payload, measured before decoding text. Hex ciphertext must contain pairs of ASCII hex digits without separators. Invalid input returns `invalidInput` without prompting.
+* **iOS and macOS need available biometrics** to create a biometric-only key with `setInvalidatedByBiometricEnrollment` (the default). During a lockout, or with Face ID denied for the app, `createKeys` returns the cause and keeps the existing key.
+* **Android error codes:** without a screen lock, `createKeys` returns `passcodeNotSet` for a key that needs authentication. Without a usable biometric, it returns `notEnrolled` or `notAvailable` for a biometric-only key. Both used to return `unknown`, except that `enforceBiometric` and P-256 keys that decrypt with `classical` returned `notEnrolled` even without a screen lock.
 * Use error codes for recovery. Native errors now omit more internal details, including paths and aliases.
 
 ### Added
 
 * `CreateKeysConfig.requireHardwareBacked` checks signing keys and Android wrapping keys. Apple skips software RSA, so include P-256 or a supported ML-DSA type. Windows returns `notSupported` because the plugin cannot confirm TPM backing. **Use a fresh alias with `failIfExists: true`** when rotating keys. Android can only check hardware backing after generating the key, when a previous key under the same alias may already be gone.
-* `CreateKeysConfig.unlockedDeviceRequired` requires an unlocked device on Android API 28+ and restricts non-interactive keys on iOS and macOS. Android API 23–27 returns `notSupported` when this option is enabled.
+* `CreateKeysConfig.unlockedDeviceRequired` requires an unlocked device on Android API 28+ and restricts non-interactive keys on iOS and macOS. Android API 23–27 returns `notSupported` when this option is enabled, and Android 12 to 14 return `passcodeNotSet` without a screen lock. Android recommends the option from Android 15. The [README](https://github.com/chamodanethra/biometric_signature#createkeysconfig-options) lists its limits on Android 12 to 14.
 * `DecryptConfig.allowLegacyRsaPkcs1: false` disables PKCS#1 v1.5 decryption for eligible legacy RSA keys. Existing fallback rules still apply when omitted.
-* `withDecryptedBytes` clears the original mutable plaintext buffer after the callback completes or throws. Use `zeroizeBytes` on your own mutable buffers. Clearing is best effort and cannot erase other copies.
+* `withDecryptedBytes` overwrites the decrypted bytes after the callback completes or throws. `decryptBytes` now returns a writable copy, which you can clear with `zeroizeBytes`. Clearing is best effort and cannot erase other copies, such as the platform channel's read-only reply.
 
 ### Fixed
 
+* Android no longer loses the existing key when `createKeys` can't create its replacement because there is no screen lock or, for a biometric-only key, no enrolled biometric. It used to delete the old key first and then fail, even with default options.
 * Android stores new wrapped EC keys and public keys outside app backups, still reads older files and limits bulk cleanup to plugin key files.
-* iOS and macOS roll back key creation if required enrollment metadata cannot be saved. Authentication errors during RSA decryption no longer trigger a legacy padding retry.
+* iOS and macOS read the enrolled biometrics before replacing a key that depends on them, and roll back key creation if required enrollment metadata cannot be saved. Authentication errors during RSA decryption no longer trigger a legacy padding retry.
 * Windows checks the result of opening a Windows Hello credential before continuing a prompt and retries registry enumeration when the alias index changes during a read.
 
 ### Examples and release checks

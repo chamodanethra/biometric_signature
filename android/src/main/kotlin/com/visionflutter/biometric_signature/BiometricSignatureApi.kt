@@ -197,10 +197,11 @@ enum class BiometricError(val raw: Int) {
    * - **iOS/macOS**: Maps from `kLAErrorPasscodeNotSet`. Can surface during
    *   any operation that requires Secure Enclave access (key creation,
    *   signing, decryption, and simple prompt).
-   * - **Android**: Maps from `ERROR_NO_DEVICE_CREDENTIAL` (cause code 14).
-   *   Only surfaces when `allowDeviceCredentials: true` is set; for
-   *   biometric-only flows Android reports [notAvailable] or [notEnrolled]
-   *   instead.
+   * - **Android**: `createKeys` returns it, and keeps the existing key, when
+   *   the new key needs authentication and there is no screen lock. Prompts
+   *   map it from `ERROR_NO_DEVICE_CREDENTIAL` (cause code 14), which only
+   *   surfaces when `allowDeviceCredentials: true` is set; biometric-only
+   *   prompts report [notAvailable] or [notEnrolled] instead.
    * - **Windows**: Not applicable — Windows Hello manages its own credential
    *   requirements.
    *
@@ -981,7 +982,10 @@ data class CreateKeysConfig (
    *   API 23 always binds biometric-only keys. API 24+ allows opting out.
    *   Device credential fallback for these keys requires API 30+.
    * - Apple uses `.biometryCurrentSet` when enabled and `.biometryAny`
-   *   otherwise. Allowing the passcode selects `.userPresence`.
+   *   otherwise. Allowing the passcode selects `.userPresence`. A
+   *   `.biometryCurrentSet` key can only be created while biometrics are
+   *   available. Otherwise `createKeys` returns the cause, such as
+   *   [BiometricError.lockedOut], and keeps the existing key.
    */
   val setInvalidatedByBiometricEnrollment: Boolean? = null,
   /**
@@ -1092,11 +1096,12 @@ data class CreateKeysConfig (
    * [BiometricError.notAvailable] too. When attestation is what failed,
    * [KeyCreationResult.attestationErrorCode] is set as well.
    *
-   * The input checks (and [failIfExists]) and the prompt run before anything
-   * is deleted. A failure during key generation happens after the existing key
-   * under the same alias was removed, whether or not attestation caused it,
-   * and never leaves an unattested key behind. Use [failIfExists] or a fresh
-   * alias to protect an existing key.
+   * The input checks (and [failIfExists]), the check for the screen lock or
+   * biometrics the key needs, and the prompt run before anything is deleted.
+   * A failure during key generation happens after the existing key under the
+   * same alias was removed, whether or not attestation caused it, and never
+   * leaves an unattested key behind. Use [failIfExists] or a fresh alias to
+   * protect an existing key.
    *
    * If StrongBox key generation fails, the plugin retries once in the TEE;
    * the chain's `attestationSecurityLevel` tells your server which one
@@ -1150,7 +1155,11 @@ data class CreateKeysConfig (
    * Defaults to `null` (treated as `false`) for backward compatibility.
    * - **Android**: sets `setUnlockedDeviceRequired(true)` on signing and wrap
    *   keys on API 28+, and fails closed with [BiometricError.notSupported] on
-   *   API < 28.
+   *   API < 28. Android recommends this from Android 15, because of bugs in
+   *   Android 12 to 14: without a PIN, pattern or password the key can't be
+   *   created ([BiometricError.passcodeNotSet]), removing that screen lock
+   *   deletes the key, and unlocking the device with a biometric that isn't
+   *   strong leaves the key locked.
    * - **iOS/macOS**: uses `kSecAttrAccessibleWhenUnlockedThisDeviceOnly` for
    *   non-interactive keys instead of
    *   `kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly`.

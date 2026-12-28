@@ -56,13 +56,21 @@ class BiometricSignature {
   static const int _maxPromptCodeUnits = 512;
   static const int _maxAttestationChallengeBytes = 128;
 
-  static final RegExp _unsafeTextChars = RegExp(
+  static final RegExp _unsafeAliasChars = RegExp(
     r'[\x00-\x1f\x7f-\x9f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]',
     unicode: true,
   );
 
-  /// Validates [keyAlias] before creating a new key across the platform
-  /// channel.
+  // Prompts may contain the direction marks U+061C, U+200E and U+200F, which
+  // belong in Arabic, Hebrew and Persian text: package:intl puts them in
+  // amounts. They only place the punctuation next to them, while overrides,
+  // embeddings and isolates can make a prompt read differently from its text.
+  static final RegExp _unsafePromptChars = RegExp(
+    r'[\x00-\x1f\x7f-\x9f\u2028\u2029\u202a-\u202e\u2066-\u2069]',
+    unicode: true,
+  );
+
+  /// Validates [keyAlias] for any call that takes one.
   ///
   /// Returns `null` when valid, or an error message describing the violation.
   static String? _validateKeyAlias(String? keyAlias) {
@@ -78,10 +86,23 @@ class BiometricSignature {
     if (_exceedsMaxUtf8Bytes(keyAlias, _maxKeyAliasUtf8Bytes)) {
       return 'keyAlias must be at most 128 UTF-8 bytes';
     }
+    return null;
+  }
+
+  /// Validates [keyAlias] as the name of a new key, which has stricter rules
+  /// than using, inspecting or deleting a key: releases before 14.3.0 could
+  /// create keys under names that break them.
+  ///
+  /// Returns `null` when valid, or an error message describing the violation.
+  static String? _validateNewKeyAlias(String? keyAlias) {
+    final error = _validateKeyAlias(keyAlias);
+    if (error != null || keyAlias == null) {
+      return error;
+    }
     if (keyAlias.trim().isEmpty) {
       return 'keyAlias must not be whitespace-only';
     }
-    if (_unsafeTextChars.hasMatch(keyAlias)) {
+    if (_unsafeAliasChars.hasMatch(keyAlias)) {
       return 'keyAlias must not contain control or bidirectional override characters';
     }
     if (keyAlias.contains('/') ||
@@ -100,9 +121,7 @@ class BiometricSignature {
     if (value.length > _maxPromptCodeUnits) {
       return '$fieldName must be at most $_maxPromptCodeUnits UTF-16 code units';
     }
-    if (_unsafeTextChars.hasMatch(value) ||
-        value.contains('\u2028') ||
-        value.contains('\u2029')) {
+    if (_unsafePromptChars.hasMatch(value)) {
       return '$fieldName must not contain control characters, line breaks or bidirectional overrides';
     }
     return null;
@@ -212,7 +231,11 @@ class BiometricSignature {
   /// alias is used. When non-null, it must be non-empty, not whitespace-only,
   /// contain no NUL/control/bidirectional override characters, contain no `/`,
   /// `\`, or `.`, and be at most 128 UTF-8 bytes; otherwise
-  /// [BiometricError.invalidInput] is returned without prompting.
+  /// [BiometricError.invalidInput] is returned without prompting. A key from a
+  /// release before 14.3.0 can have a name that breaks these rules. It keeps
+  /// working, but can't be replaced under that name: rotate to a new one.
+  /// [CreateKeysConfig.failIfExists] still reports such a key as
+  /// [BiometricError.keyAlreadyExists].
   /// [config] contains platform-specific options. See [CreateKeysConfig] for
   /// available options and which platforms they apply to. When
   /// [CreateKeysConfig.attestationChallenge] is used (and
@@ -229,12 +252,19 @@ class BiometricSignature {
     KeyFormat keyFormat = KeyFormat.base64,
     String? promptMessage,
   }) async {
-    final aliasError = _validateKeyAlias(keyAlias);
+    final aliasError = _validateNewKeyAlias(keyAlias);
     if (aliasError != null) {
-      return KeyCreationResult(
-        code: BiometricError.invalidInput,
-        error: aliasError,
-      );
+      var failure = (code: BiometricError.invalidInput, message: aliasError);
+      // An app that creates its key only if there is none must still find out
+      // that there is one, whatever an earlier release allowed as its name.
+      if (config?.failIfExists == true && _validateKeyAlias(keyAlias) == null) {
+        failure = await _legacyAliasError(keyAlias!, aliasError) ??
+            (
+              code: BiometricError.keyAlreadyExists,
+              message: 'A key with this alias already exists',
+            );
+      }
+      return KeyCreationResult(code: failure.code, error: failure.message);
     }
     final promptError = _validatePrompts(
       promptMessage: promptMessage,
@@ -282,9 +312,9 @@ class BiometricSignature {
   /// [BiometricError.invalidInput] without showing a prompt; Android also
   /// rejects a whitespace-only one.
   /// [keyAlias] specifies which key to sign with. Defaults to the default alias.
-  /// It must follow the [createKeys] alias rules or name an existing key
-  /// with a legacy alias (see [listKeyAliases]). Otherwise the result is
-  /// [BiometricError.invalidInput].
+  /// An empty name, one with a NUL character or one over 128 UTF-8 bytes
+  /// returns [BiometricError.invalidInput], unless it is the legacy alias of
+  /// an existing key (see [listKeyAliases]).
   /// [config] contains platform-specific options. See [CreateSignatureConfig].
   /// [signatureFormat] specifies the output format for the signature.
   /// [keyFormat] specifies the output format for the public key.
@@ -342,9 +372,9 @@ class BiometricSignature {
   /// [payload] is the raw byte data to sign. An empty payload returns
   /// [BiometricError.invalidInput] without showing a prompt.
   /// [keyAlias] specifies which key to sign with. Defaults to the default alias.
-  /// It must follow the [createKeys] alias rules or name an existing key
-  /// with a legacy alias (see [listKeyAliases]). Otherwise the result is
-  /// [BiometricError.invalidInput].
+  /// An empty name, one with a NUL character or one over 128 UTF-8 bytes
+  /// returns [BiometricError.invalidInput], unless it is the legacy alias of
+  /// an existing key (see [listKeyAliases]).
   /// [config] contains platform-specific options. See [CreateSignatureConfig].
   /// [signatureFormat] specifies the output format for the signature.
   /// [keyFormat] specifies the output format for the public key.
@@ -410,9 +440,9 @@ class BiometricSignature {
   /// standard alphabet: spaces, tabs and line breaks are ignored, and any other
   /// character outside it makes the payload invalid.
   /// [keyAlias] specifies which key to decrypt with. Defaults to the default alias.
-  /// It must follow the [createKeys] alias rules or name an existing key
-  /// with a legacy alias (see [listKeyAliases]). Otherwise the result is
-  /// [BiometricError.invalidInput].
+  /// An empty name, one with a NUL character or one over 128 UTF-8 bytes
+  /// returns [BiometricError.invalidInput], unless it is the legacy alias of
+  /// an existing key (see [listKeyAliases]).
   /// [payloadFormat] specifies the format of the encrypted data.
   /// [config] contains platform-specific options. See [DecryptConfig].
   /// [promptMessage] is the message shown during biometric authentication.
@@ -483,15 +513,16 @@ class BiometricSignature {
   /// [payload] is the encrypted data. An empty payload returns
   /// [BiometricError.invalidInput] without showing a prompt.
   /// [keyAlias] specifies which key to decrypt with. Defaults to the default alias.
-  /// It must follow the [createKeys] alias rules or name an existing key
-  /// with a legacy alias (see [listKeyAliases]). Otherwise the result is
-  /// [BiometricError.invalidInput].
+  /// An empty name, one with a NUL character or one over 128 UTF-8 bytes
+  /// returns [BiometricError.invalidInput], unless it is the legacy alias of
+  /// an existing key (see [listKeyAliases]).
   /// [config] contains platform-specific options. See [DecryptConfig].
   /// [promptMessage] is the message shown during biometric authentication.
   ///
   /// The returned bytes are a copy the caller owns. Overwriting them after use
-  /// (`fillRange(0, length, 0)`) removes that copy, but not the ones the
-  /// platform channel made on the way: treat it as hygiene, not a guarantee.
+  /// with [zeroizeBytes] removes that copy, but not the ones made on the way.
+  /// The platform's own reply is read-only and stays in memory until the
+  /// runtime frees it: treat this as hygiene, not a guarantee.
   Future<DecryptResult> decryptBytes({
     required Uint8List payload,
     String? keyAlias,
@@ -532,21 +563,29 @@ class BiometricSignature {
         return DecryptResult(code: failure.code, error: failure.message);
       }
     }
-    return BiometricSignaturePlatform.instance.decryptBytes(
+    final result = await BiometricSignaturePlatform.instance.decryptBytes(
       payload,
       keyAlias,
       config,
       promptMessage,
     );
+    // The engine delivers replies as unmodifiable lists, which can't be
+    // overwritten. Hand out a copy that can.
+    final reply = result.decryptedBytes;
+    if (reply != null) {
+      result.decryptedBytes = Uint8List.fromList(reply);
+    }
+    return result;
   }
 
-  /// Calls [decryptBytes], passes the result to [action], and best-effort
-  /// zeroizes [DecryptResult.decryptedBytes] in a `finally` block once
-  /// [action] finishes or throws.
+  /// Calls [decryptBytes], passes the result to [action], and overwrites
+  /// [DecryptResult.decryptedBytes] with zeros once [action] finishes or
+  /// throws.
   ///
   /// Do not retain references to [DecryptResult.decryptedBytes] after [action]
-  /// completes; copy only what you need (and zeroize that copy too). This is
-  /// memory hygiene, not a guarantee against platform-channel or runtime copies.
+  /// completes; copy only what you need (and zeroize that copy too). This
+  /// clears the copy [action] receives. It can't clear the platform's own
+  /// reply or other runtime copies: treat it as hygiene, not a guarantee.
   Future<T> withDecryptedBytes<T>({
     required Uint8List payload,
     String? keyAlias,
@@ -613,9 +652,9 @@ class BiometricSignature {
   /// Deletes biometric key material for a specific alias.
   ///
   /// [keyAlias] specifies which key to delete. When null, deletes the
-  /// default alias only. Other aliases are not affected. It must follow the
-  /// [createKeys] alias rules or name an existing key with a legacy alias
-  /// (see [listKeyAliases]). Otherwise this throws [ArgumentError].
+  /// default alias only. Other aliases are not affected. An empty name, one
+  /// with a NUL character or one over 128 UTF-8 bytes throws [ArgumentError],
+  /// unless it is the legacy alias of an existing key (see [listKeyAliases]).
   ///
   /// Returns `true` if keys were deleted or no keys existed for a valid alias.
   Future<bool> deleteKeys({String? keyAlias}) async {
@@ -651,10 +690,10 @@ class BiometricSignature {
   /// of, e.g. on iOS/macOS, where keychain keys survive an uninstall that
   /// clears the app's preferences.
   ///
-  /// Keys created by older versions with aliases that no longer pass
-  /// [createKeys] validation can still be used, inspected and deleted when
-  /// the key store confirms they exist. Empty aliases also require an
-  /// explicit empty string in this list.
+  /// Keys that older versions created under names [createKeys] now refuses
+  /// can still be used, inspected and deleted. For an empty name or one over
+  /// 128 UTF-8 bytes, the key store must confirm that the key exists. Empty
+  /// aliases also require an explicit empty string in this list.
   /// Use `null` for the default key, including on Windows where an empty
   /// string used to select it. NUL characters are always rejected.
   ///
@@ -694,9 +733,9 @@ class BiometricSignature {
   /// Gets detailed information about existing biometric keys.
   ///
   /// [keyAlias] specifies which key to query. Defaults to the default alias.
-  /// It must follow the [createKeys] alias rules or name an existing key
-  /// with a legacy alias (see [listKeyAliases]). Otherwise this throws
-  /// [ArgumentError].
+  /// An empty name, one with a NUL character or one over 128 UTF-8 bytes
+  /// throws [ArgumentError], unless it is the legacy alias of an existing key
+  /// (see [listKeyAliases]).
   /// [checkValidity] whether to verify key hasn't been invalidated.
   /// [keyFormat] output format for the public key.
   ///
@@ -735,9 +774,9 @@ class BiometricSignature {
   /// Checks whether a hardware-backed signing key currently exists.
   ///
   /// [keyAlias] specifies which key to check. Defaults to the default alias.
-  /// It must follow the [createKeys] alias rules or name an existing key
-  /// with a legacy alias (see [listKeyAliases]). Otherwise this throws
-  /// [ArgumentError].
+  /// An empty name, one with a NUL character or one over 128 UTF-8 bytes
+  /// throws [ArgumentError], unless it is the legacy alias of an existing key
+  /// (see [listKeyAliases]).
   /// This is a convenience wrapper around [getKeyInfo]. A temporary store
   /// error can throw a `PlatformException` with code `notAvailable`. Retry
   /// before treating the key as missing.

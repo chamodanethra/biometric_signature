@@ -11,6 +11,7 @@ import android.security.keystore.KeyProtection
 import android.security.keystore.UserNotAuthenticatedException
 import java.io.File
 import java.security.GeneralSecurityException
+import java.security.InvalidAlgorithmParameterException
 import java.security.InvalidKeyException
 import java.security.KeyPair
 import java.security.KeyFactory
@@ -74,6 +75,24 @@ internal fun isHardwareBackedSecurityLevel(level: KeySecurityLevel?): Boolean =
  * [BiometricError.NOT_SUPPORTED].
  */
 internal class KeyPolicyUnsupportedException(message: String) : UnsupportedOperationException(message)
+
+/**
+ * Why this device can't create a key with `unlockedDeviceRequired`, or `null`
+ * if it can. On Android 12 to 14 the Keystore neither creates nor uses such a
+ * key without a secure lock screen, whether or not the key also requires
+ * authentication. Android 15 fixed that.
+ */
+internal fun unlockedDeviceRequiredFailure(sdkInt: Int, isDeviceSecure: Boolean): KeyCreationResult? = when {
+    sdkInt < Build.VERSION_CODES.P -> KeyCreationResult(
+        code = BiometricError.NOT_SUPPORTED,
+        error = "unlockedDeviceRequired requires Android 9.0 (API 28) or newer"
+    )
+    sdkInt in Build.VERSION_CODES.S..Build.VERSION_CODES.UPSIDE_DOWN_CAKE && !isDeviceSecure -> KeyCreationResult(
+        code = BiometricError.PASSCODE_NOT_SET,
+        error = "unlockedDeviceRequired requires a PIN, pattern or password on Android 12 to 14"
+    )
+    else -> null
+}
 
 /**
  * How an imported AES key that seals a software decryption key is protected:
@@ -397,6 +416,27 @@ class KeyManager(private val appContext: Context, private val fileIO: FileIOHelp
         return generateKeyPairWithOptionalAttestation(
             spec.keystoreAlgorithm, alias, attestationChallenge, attestationMode, ::specFor
         )
+    }
+
+    /**
+     * Throws [InvalidAlgorithmParameterException] if the Keystore refuses every
+     * key that needs authentication this way: without a screen lock, or without
+     * enrolled biometrics if the key accepts nothing else.
+     *
+     * Initializing a generator is enough to find out, on every Android version,
+     * and creates nothing. So ask before deleting the key to be replaced: once
+     * that is gone, the same refusal leaves the alias without a key.
+     */
+    fun checkAuthenticationPolicy(useDeviceCredentials: Boolean, invalidateOnEnrollment: Boolean) {
+        // The policy decides, not the algorithm. P-256 works on every device.
+        val builder = KeyGenParameterSpec.Builder(Constants.biometricKeyAlias(null), KeyProperties.PURPOSE_SIGN)
+            .setAlgorithmParameterSpec(ECGenParameterSpec("secp256r1"))
+            .setDigests(KeyProperties.DIGEST_SHA256)
+            .setUserAuthenticationRequired(true)
+        configurePerOperationAuth(builder, useDeviceCredentials)
+        configureInvalidation(builder, invalidateOnEnrollment)
+        KeyPairGenerator.getInstance(KeyProperties.KEY_ALGORITHM_EC, Constants.KEYSTORE_PROVIDER)
+            .initialize(builder.build())
     }
 
     /**

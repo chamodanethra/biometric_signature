@@ -375,6 +375,12 @@ void main() {
       expect(asBytes.code, BiometricError.success, reason: asBytes.error);
       expect(asBytes.decryptedBytes, binary);
       expect(asBytes.decryptedData, isNull);
+      // The reply is read-only, like the engine's. The app gets a copy it can
+      // clear.
+      final reply = await fake.decryptBytes(binaryCt, 'v', null, null);
+      expect(() => reply.decryptedBytes![0] = 1, throwsUnsupportedError);
+      zeroizeBytes(asBytes.decryptedBytes!);
+      expect(asBytes.decryptedBytes, everyElement(0));
       final asText = await api.decrypt(
           payload: base64.encode(binaryCt),
           payloadFormat: PayloadFormat.base64,
@@ -1444,6 +1450,126 @@ void main() {
       );
       expect(created.code, BiometricError.success);
       expect(fake.keyFor('unlocked')?.unlockedDeviceRequired, isTrue);
+    });
+
+    test('unlockedDeviceRequired needs a screen lock on Android 12 to 14',
+        () async {
+      install(DevicePlatform.android).deviceLockSet = false;
+      final config = CreateKeysConfig(
+        requireAuthentication: false,
+        unlockedDeviceRequired: true,
+      );
+      final old = await api.createKeys(config: config);
+      expect(old.code, BiometricError.success);
+
+      fake.androidUnlockedDeviceRequiredNeedsLock = true;
+      expect((await api.createKeys(config: config)).code,
+          BiometricError.passcodeNotSet);
+      expect((await api.getKeyInfo()).publicKey, old.publicKey);
+      expect(
+        (await api.createKeys(
+          config: CreateKeysConfig(
+            requireAuthentication: false,
+            unlockedDeviceRequired: true,
+            failIfExists: true,
+          ),
+        ))
+            .code,
+        BiometricError.keyAlreadyExists,
+      );
+      fake.deviceLockSet = true;
+      expect(
+          (await api.createKeys(config: config)).code, BiometricError.success);
+    });
+
+    test('Android refuses a key nobody could unlock and keeps the old one',
+        () async {
+      install(DevicePlatform.android);
+      final silent = CreateKeysConfig(requireAuthentication: false);
+      var old = await api.createKeys(config: silent);
+      final biometricOnly = [
+        null,
+        CreateKeysConfig(keyTypes: [KeyType.ecdsaP256]),
+        CreateKeysConfig(setInvalidatedByBiometricEnrollment: false),
+        CreateKeysConfig(enforceBiometric: true),
+        for (final algorithm in DecryptionAlgorithm.values)
+          CreateKeysConfig(
+            keyTypes: [KeyType.ecdsaP256],
+            decryptionAlgorithms: [algorithm],
+          ),
+      ];
+      final withPin = CreateKeysConfig(useDeviceCredentials: true);
+      Future<void> refuses(
+          CreateKeysConfig? config, BiometricError code) async {
+        expect((await api.createKeys(config: config)).code, code);
+        expect((await api.getKeyInfo()).publicKey, old.publicKey);
+        expect((await api.createSignature(payload: 'p')).code,
+            BiometricError.success);
+      }
+
+      BiometricAvailability unavailable(String reason) => BiometricAvailability(
+            canAuthenticate: false,
+            hasEnrolledBiometrics: false,
+            availableBiometrics: [],
+            reason: reason,
+          );
+
+      // No screen lock, so nothing is enrolled either.
+      fake.deviceLockSet = false;
+      fake.availability = unavailable('BIOMETRIC_ERROR_NONE_ENROLLED');
+      for (final config in [...biometricOnly, withPin]) {
+        await refuses(config, BiometricError.passcodeNotSet);
+      }
+      expect(
+          (await api.createKeys(config: silent)).code, BiometricError.success);
+
+      // A PIN, but no fingerprint or face, or no sensor at all.
+      fake.deviceLockSet = true;
+      for (final (reason, code) in [
+        ('BIOMETRIC_ERROR_NONE_ENROLLED', BiometricError.notEnrolled),
+        ('BIOMETRIC_ERROR_NO_HARDWARE', BiometricError.notAvailable),
+      ]) {
+        fake.availability = unavailable(reason);
+        old = await api.createKeys(config: withPin);
+        expect(old.code, BiometricError.success, reason: reason);
+        for (final config in biometricOnly) {
+          await refuses(config, code);
+        }
+      }
+
+      // The Keystore doesn't ask whether the sensor works right now.
+      fake.availability = unavailable('BIOMETRIC_ERROR_HW_UNAVAILABLE');
+      expect((await api.createKeys()).code, BiometricError.success);
+    });
+
+    test('an Apple key bound to the enrollment needs biometrics to be created',
+        () async {
+      for (final platform in [DevicePlatform.ios, DevicePlatform.macos]) {
+        install(platform);
+        final old = await api.createKeys(
+            config: CreateKeysConfig(requireAuthentication: false));
+        for (final (enrolled, code) in [
+          (false, BiometricError.notEnrolled),
+          // Enrolled, but denied for the app.
+          (true, BiometricError.notAvailable),
+        ]) {
+          fake.availability = BiometricAvailability(
+            canAuthenticate: false,
+            hasEnrolledBiometrics: enrolled,
+            availableBiometrics: [],
+          );
+          expect((await api.createKeys()).code, code, reason: platform.label);
+          expect((await api.getKeyInfo()).publicKey, old.publicKey);
+        }
+        // Neither of these depends on the enrolled biometrics.
+        for (final config in [
+          CreateKeysConfig(useDeviceCredentials: true),
+          CreateKeysConfig(setInvalidatedByBiometricEnrollment: false),
+        ]) {
+          expect((await api.createKeys(config: config)).code,
+              BiometricError.success);
+        }
+      }
     });
 
     test('allowLegacyRsaPkcs1: false rejects simulated legacy PKCS1 key',

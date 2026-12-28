@@ -141,6 +141,22 @@ class SecurityHardeningTest {
     }
 
     @Test
+    fun `unlockedDeviceRequired needs a lock screen on Android 12 to 14 only`() {
+        for (isDeviceSecure in listOf(true, false)) {
+            for (sdk in listOf(23, 27)) {
+                assertEquals(BiometricError.NOT_SUPPORTED, unlockedDeviceRequiredFailure(sdk, isDeviceSecure)?.code)
+            }
+            for (sdk in listOf(28, 30, 35, 37)) assertNull(unlockedDeviceRequiredFailure(sdk, isDeviceSecure))
+        }
+        for (sdk in 31..34) {
+            assertNull(unlockedDeviceRequiredFailure(sdk, isDeviceSecure = true))
+            val failure = unlockedDeviceRequiredFailure(sdk, isDeviceSecure = false)
+            assertEquals(BiometricError.PASSCODE_NOT_SET, failure?.code)
+            assertNull(failure?.publicKey)
+        }
+    }
+
+    @Test
     fun `isHardwareBackedSecurityLevel accepts only non-software known levels`() {
         assertTrue(isHardwareBackedSecurityLevel(KeySecurityLevel.STRONG_BOX))
         assertTrue(isHardwareBackedSecurityLevel(KeySecurityLevel.TRUSTED_ENVIRONMENT))

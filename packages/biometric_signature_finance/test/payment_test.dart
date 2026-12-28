@@ -231,32 +231,59 @@ void main() {
     expect(request.maskedPayeeAccount, '••9911');
   });
 
-  test('rejects Luhn-valid PAN sequences in display and account fields', () {
-    for (final field in [
-      'fromAccount',
-      'payeeAccount',
-      'payee',
-      'payeeId',
-      'txnId',
+  test('refuses card numbers in the payee name, and in other fields on request',
+      () {
+    const identifiers = {'fromAccount', 'payeeAccount', 'payeeId', 'txnId'};
+    for (final value in [
+      '4111111111111111',
+      '4111 1111 1111 1111',
+      '4111-1111-1111-1111',
+      'Card 4111-1111-1111-1111 ref',
     ]) {
-      for (final value in [
-        '4111111111111111',
-        '4111 1111 1111 1111',
-        '4111-1111-1111-1111',
-        'Card 4111-1111-1111-1111 ref',
-      ]) {
+      expect(
+        () => PaymentRequest.decode(issue({'payee': value})),
+        throwsFormatException,
+        reason: value,
+      );
+      for (final field in identifiers) {
         expect(
-          () => PaymentRequest.decode(issue({field: value})),
+          () => PaymentRequest.decode(
+            issue({field: value}),
+            cardNumberFields: {'payee', ...identifiers},
+          ),
           throwsFormatException,
           reason: '$field = $value',
         );
       }
+    }
+    // A name that isn't a text field is a mistake in the app, not a payment
+    // to refuse.
+    for (final field in ['amountCents', 'cardNumber']) {
+      expect(
+        () => PaymentRequest.decode(issue(), cardNumberFields: {field}),
+        throwsArgumentError,
+      );
     }
     // Non-Luhn digits should not trigger false positives.
     expect(
       PaymentRequest.decode(issue({'txnId': '4111111111111112'})).txnId,
       '4111111111111112',
     );
+  });
+
+  test('accepts every numeric account number and ID by default', () {
+    // Ten of these hundred pass the Luhn check by chance.
+    for (var i = 0; i < 100; i++) {
+      final id = '20261229000000${i.toString().padLeft(2, '0')}';
+      final p = PaymentRequest.decode(issue({
+        'fromAccount': id,
+        'payeeAccount': id,
+        'payeeId': id,
+        'txnId': id,
+      }));
+      expect(p.txnId, id);
+      expect(p.maskedFromAccount, '••${id.substring(12)}');
+    }
   });
 
   test('strict decode checks empty, window, base64, hex, and error hygiene',

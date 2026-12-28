@@ -143,8 +143,9 @@ class KeysScreen extends StatelessWidget {
                     platforms: mobileAndMac,
                     value: c.unlockedDeviceRequired,
                     description: 'Only use the key while the device is '
-                        'unlocked. Requires Android 9 or later. On iOS and '
-                        'macOS this restricts silent keys.',
+                        'unlocked. Requires Android 9 or later, and a screen '
+                        'lock on Android 12 to 14. On iOS and macOS this '
+                        'restricts silent keys.',
                     onChanged: busy
                         ? null
                         : (v) => c.update(() => c.unlockedDeviceRequired = v),

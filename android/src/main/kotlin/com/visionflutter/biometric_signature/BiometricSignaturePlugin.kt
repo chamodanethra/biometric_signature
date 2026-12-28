@@ -169,16 +169,12 @@ class BiometricSignaturePlugin : FlutterPlugin, BiometricSignatureApi, ActivityA
 
                 val requireHardwareBacked = config?.requireHardwareBacked ?: false
                 val unlockedDeviceRequired = config?.unlockedDeviceRequired ?: false
-                if (unlockedDeviceRequired && Build.VERSION.SDK_INT < Build.VERSION_CODES.P) {
-                    callback(
-                        Result.success(
-                            KeyCreationResult(
-                                code = BiometricError.NOT_SUPPORTED,
-                                error = "unlockedDeviceRequired requires Android 9.0 (API 28) or newer"
-                            )
-                        )
-                    )
-                    return@launchKeyOperation
+                if (unlockedDeviceRequired) {
+                    val failure = unlockedDeviceRequiredFailure(Build.VERSION.SDK_INT, isDeviceSecure())
+                    if (failure != null) {
+                        callback(Result.success(failure))
+                        return@launchKeyOperation
+                    }
                 }
 
                 // Attestation is an explicit security opt-in: invalid requests
@@ -279,6 +275,11 @@ class BiometricSignaturePlugin : FlutterPlugin, BiometricSignatureApi, ActivityA
                 val promptDescription = config?.promptDescription
                 val button = NegativeButton(config?.cancelButtonText, config?.fallbackButtonText, useDeviceCredentials)
 
+                // Before any prompt, and before the existing key is deleted.
+                if (requireAuthentication) {
+                    checkAuthenticationPolicy(act, useDeviceCredentials, invalidateOnEnrollment)
+                }
+
                 // An RSA key decrypts by itself. An EC key can't, so decryption
                 // there means hybrid mode: a second, software ECIES key.
                 if (enableDecryption && !algorithmSpec.isRsa) {
@@ -342,6 +343,27 @@ class BiometricSignaturePlugin : FlutterPlugin, BiometricSignatureApi, ActivityA
                     )
                 )
             }
+        }
+    }
+
+    /**
+     * If the Keystore refuses every key that needs authentication this way,
+     * throws the reason. The Keystore decides, so a sensor that is only
+     * unavailable for now doesn't stop a key from being created.
+     */
+    private suspend fun checkAuthenticationPolicy(
+        activity: FlutterFragmentActivity,
+        useDeviceCredentials: Boolean,
+        invalidateOnEnrollment: Boolean
+    ) {
+        try {
+            withContext(Dispatchers.IO) {
+                keyManager.checkAuthenticationPolicy(useDeviceCredentials, invalidateOnEnrollment)
+            }
+        } catch (e: InvalidAlgorithmParameterException) {
+            if (!isDeviceSecure()) throw NoScreenLockException()
+            biometricPromptHelper.checkBiometricAvailability(activity, useDeviceCredentials)
+            throw e
         }
     }
 
@@ -1333,15 +1355,15 @@ class BiometricSignaturePlugin : FlutterPlugin, BiometricSignatureApi, ActivityA
         }
     }
 
-    override fun isDeviceLockSet(callback: (Result<Boolean>) -> Unit) {
-        val secure = try {
-            val keyguardManager =
-                appContext.getSystemService(android.content.Context.KEYGUARD_SERVICE) as? android.app.KeyguardManager
-            keyguardManager?.isDeviceSecure ?: false
-        } catch (_: Exception) {
-            false
-        }
-        callback(Result.success(secure))
+    override fun isDeviceLockSet(callback: (Result<Boolean>) -> Unit) = callback(Result.success(isDeviceSecure()))
+
+    /** Whether the device has a PIN, pattern or password. */
+    private fun isDeviceSecure(): Boolean = try {
+        val keyguardManager =
+            appContext.getSystemService(android.content.Context.KEYGUARD_SERVICE) as? android.app.KeyguardManager
+        keyguardManager?.isDeviceSecure ?: false
+    } catch (_: Exception) {
+        false
     }
 
     override fun supportedKeyTypes(typesToCheck: List<KeyType>?, callback: (Result<List<KeyType>>) -> Unit) {

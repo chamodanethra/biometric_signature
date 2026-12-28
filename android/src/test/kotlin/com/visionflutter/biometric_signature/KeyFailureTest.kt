@@ -4,6 +4,7 @@ import android.security.KeyStoreException
 import java.io.IOException
 import java.security.InvalidKeyException
 import java.security.ProviderException
+import java.security.SignatureException
 import java.security.UnrecoverableKeyException
 import javax.crypto.AEADBadTagException
 import javax.crypto.BadPaddingException
@@ -46,6 +47,18 @@ class KeyFailureTest {
         assertEquals(BiometricError.UNKNOWN, ErrorMapper.mapToBiometricError(busy))
         // An invalid caller-supplied key is not evidence of key loss.
         assertEquals(BiometricError.UNKNOWN, ErrorMapper.mapToBiometricError(InvalidKeyException()))
+    }
+
+    @Test
+    fun `a locked device is not evidence of a broken key`() {
+        // What Android 9 to 12L throws for a key with unlockedDeviceRequired
+        // while the device is locked. Android 13+ has a typed error for it.
+        val locked = InvalidKeyException("Keystore operation failed", Exception("Device locked"))
+        assertFalse(isPermanentKeyFailure(locked))
+        assertFalse(isPermanentKeyFailure(SignatureException(locked)))
+        assertEquals(BiometricError.AUTHENTICATION_FAILED, ErrorMapper.mapToBiometricError(locked))
+        // Any other code in the same wrapper still means the key was rejected.
+        assertTrue(isPermanentKeyFailure(InvalidKeyException("Keystore operation failed", Exception("Invalid key blob"))))
     }
 
     @Test

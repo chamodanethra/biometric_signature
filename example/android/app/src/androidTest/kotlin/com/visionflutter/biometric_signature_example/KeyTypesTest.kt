@@ -1,6 +1,8 @@
 package com.visionflutter.biometric_signature_example
 
 import android.app.Activity
+import android.app.KeyguardManager
+import android.os.Build
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Base64
@@ -140,6 +142,58 @@ class KeyTypesTest {
             assertEquals(result.error, BiometricError.SUCCESS, result.code)
             assertNotNull(result.securityLevel)
             assertNotEquals(KeySecurityLevel.SOFTWARE, result.securityLevel)
+        }
+    }
+
+    /** An emulator has no screen lock, which Android 12 to 14 need for these keys. */
+    @Test
+    fun unlockedDeviceRequiredReplacesTheExistingKeyOrLeavesItAlone() {
+        assumeTrue("unlockedDeviceRequired needs Android 9", Build.VERSION.SDK_INT >= Build.VERSION_CODES.P)
+        val config = CreateKeysConfig(keyTypes = listOf(KeyType.ECDSA_P256), requireAuthentication = false)
+        val existing = create(config)
+        assertEquals(existing.error, BiometricError.SUCCESS, existing.code)
+
+        val result = create(config.copy(unlockedDeviceRequired = true))
+        val keyguard = instrumentation.targetContext.getSystemService(KeyguardManager::class.java)
+        if (Build.VERSION.SDK_INT in Build.VERSION_CODES.S..Build.VERSION_CODES.UPSIDE_DOWN_CAKE &&
+            !keyguard.isDeviceSecure
+        ) {
+            assertEquals(result.error, BiometricError.PASSCODE_NOT_SET, result.code)
+            assertEquals(existing.publicKey, keyInfo().publicKey)
+        } else {
+            assertEquals(result.error, BiometricError.SUCCESS, result.code)
+            assertNotEquals(existing.publicKey, result.publicKey)
+            assertEquals(true, keyInfo(checkValidity = true).isValid)
+        }
+    }
+
+    /**
+     * The Keystore refuses every key that needs authentication while there is
+     * no screen lock, as on an emulator. It must be asked before the key to be
+     * replaced is deleted, or the alias ends up without one.
+     */
+    @Test
+    fun aKeyNobodyCouldUnlockIsRefusedAndLeavesTheExistingKeyAlone() {
+        val keyguard = instrumentation.targetContext.getSystemService(KeyguardManager::class.java)
+        assumeFalse("This device has a screen lock", keyguard.isDeviceSecure)
+        val p256 = CreateKeysConfig(keyTypes = listOf(KeyType.ECDSA_P256))
+        val existing = create(p256.copy(requireAuthentication = false))
+        assertEquals(existing.error, BiometricError.SUCCESS, existing.code)
+
+        val refusals = KeyType.values().filter(::isSupported).map { CreateKeysConfig(keyTypes = listOf(it)) } + listOf(
+            CreateKeysConfig(decryptionAlgorithms = listOf(DecryptionAlgorithm.CLASSICAL)),
+            p256.copy(decryptionAlgorithms = listOf(DecryptionAlgorithm.CLASSICAL)),
+            p256.copy(setInvalidatedByBiometricEnrollment = false),
+            p256.copy(useDeviceCredentials = true),
+            p256.copy(enforceBiometric = true),
+        )
+        for (config in refusals) {
+            val refused = create(config)
+            assertEquals("$config: ${refused.error}", BiometricError.PASSCODE_NOT_SET, refused.code)
+            assertNull(refused.publicKey)
+            val info = keyInfo(checkValidity = true)
+            assertEquals("$config", existing.publicKey, info.publicKey)
+            assertEquals(true, info.isValid)
         }
     }
 

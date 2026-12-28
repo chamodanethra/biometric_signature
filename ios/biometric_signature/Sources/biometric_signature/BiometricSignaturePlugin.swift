@@ -101,11 +101,20 @@ enum DomainState {
         return q
     }
 
-    static func saveCurrent(_ userAlias: String?, context: LAContext = LAContext()) -> Bool {
-        // Only enrollment-bound keys reach this call. Without a snapshot
-        // we cannot report a subsequent change in enrollment.
-        guard context.canEvaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, error: nil),
-              let state = context.evaluatedPolicyDomainState else { return false }
+    /// The enrolled biometrics right now, or why they can't be read, such as a
+    /// lockout. Only enrollment-bound keys need this: without a snapshot we
+    /// cannot report a subsequent change in enrollment.
+    static func current(context: LAContext = LAContext()) -> Result<Data, NSError> {
+        var error: NSError?
+        guard context.canEvaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, error: &error),
+              let state = context.evaluatedPolicyDomainState else {
+            return .failure(error ?? NSError(domain: LAErrorDomain, code: Int(kLAErrorBiometryNotAvailable)))
+        }
+        return .success(state)
+    }
+
+    static func save(_ state: Data?, for userAlias: String?) -> Bool {
+        guard let state = state else { return false }
 
         let base = query(userAlias, dataProtection: Constants.useDataProtectionOnMac)
         let attrs: [String: Any] = [
@@ -741,6 +750,22 @@ public class BiometricSignaturePlugin: NSObject, FlutterPlugin, BiometricSignatu
         // retiring the old alias. A rejected prompt or engine error must
         // leave the old key intact.
         let generateBlock = {
+            // An enrollment-bound key needs a snapshot of the enrolled
+            // biometrics. Take it before the old key goes: it can't be read
+            // during a lockout, or while Face ID is denied for the app.
+            var enrollment: Data?
+            if biometryCurrentSet {
+                switch DomainState.current() {
+                case .success(let state):
+                    enrollment = state
+                case .failure(let error):
+                    completion(.success(KeyCreationResult(
+                        error: "Could not read the biometric enrollment",
+                        code: self.mapLAError(error)
+                    )))
+                    return
+                }
+            }
             var seed = Data()
             defer { SecureMemory.zero(&seed) }
             let pair: (publicKey: Data, protection: XWingSeedStore.Protection)?
@@ -785,6 +810,7 @@ public class BiometricSignaturePlugin: NSObject, FlutterPlugin, BiometricSignatu
                 keyAlias: keyAlias,
                 useDeviceCredentials: useDeviceCredentials,
                 biometryCurrentSet: biometryCurrentSet,
+                enrollment: enrollment,
                 keyType: keyType,
                 keyFormat: keyFormat,
                 authenticationType: authType,
@@ -1884,6 +1910,7 @@ public class BiometricSignaturePlugin: NSObject, FlutterPlugin, BiometricSignatu
         keyAlias: String?,
         useDeviceCredentials: Bool,
         biometryCurrentSet: Bool,
+        enrollment: Data?,
         keyType: KeyType,
         keyFormat: KeyFormat,
         authenticationType: AuthenticationType? = nil,
@@ -1926,6 +1953,7 @@ public class BiometricSignaturePlugin: NSObject, FlutterPlugin, BiometricSignatu
                 secAccessible: secAccessible,
                 useDeviceCredentials: useDeviceCredentials,
                 biometryCurrentSet: biometryCurrentSet,
+                enrollment: enrollment,
                 keyFormat: keyFormat,
                 authenticationType: authenticationType,
                 requireAuthentication: requireAuthentication,
@@ -1965,7 +1993,7 @@ public class BiometricSignaturePlugin: NSObject, FlutterPlugin, BiometricSignatu
         }
 
         // Save metadata
-        guard (!biometryCurrentSet || DomainState.saveCurrent(keyAlias)),
+        guard (!biometryCurrentSet || DomainState.save(enrollment, for: keyAlias)),
               InvalidationSetting.save(biometryCurrentSet, userAlias: keyAlias),
               DeviceCredentialsSetting.save(keyAlias, allowsDeviceCredentials: useDeviceCredentials),
               RequireAuthenticationSetting.save(keyAlias, requiresAuthentication: requireAuthentication) else {
@@ -2088,6 +2116,7 @@ public class BiometricSignaturePlugin: NSObject, FlutterPlugin, BiometricSignatu
         secAccessible: CFString,
         useDeviceCredentials: Bool,
         biometryCurrentSet: Bool,
+        enrollment: Data?,
         keyFormat: KeyFormat,
         authenticationType: AuthenticationType?,
         requireAuthentication: Bool,
@@ -2111,7 +2140,7 @@ public class BiometricSignaturePlugin: NSObject, FlutterPlugin, BiometricSignatu
         }
 
         // Save metadata
-        guard (!biometryCurrentSet || DomainState.saveCurrent(keyAlias)),
+        guard (!biometryCurrentSet || DomainState.save(enrollment, for: keyAlias)),
               InvalidationSetting.save(biometryCurrentSet, userAlias: keyAlias),
               DeviceCredentialsSetting.save(keyAlias, allowsDeviceCredentials: useDeviceCredentials),
               RequireAuthenticationSetting.save(keyAlias, requiresAuthentication: requireAuthentication) else {

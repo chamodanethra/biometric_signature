@@ -19,6 +19,10 @@ internal fun isPermanentKeystoreError(code: Int, transient: Boolean): Boolean =
     !transient && (code == KeyStoreException.ERROR_KEY_CORRUPTED ||
         code == KeyStoreException.ERROR_KEY_DOES_NOT_EXIST)
 
+// How Android 9 to 12L words KeyMint's DEVICE_LOCKED. The exception that
+// carries the code itself is hidden from apps before API 33.
+private const val DEVICE_LOCKED_MESSAGE = "Device locked"
+
 private fun Throwable.causeChain(): List<Throwable> = generateSequence(this) { it.cause }.take(10).toList()
 
 // Android often wraps the useful error in a JCA exception. A typed provider
@@ -40,6 +44,9 @@ private fun keyFailureCode(error: Throwable, storedKey: Boolean): BiometricError
             else -> BiometricError.NOT_AVAILABLE
         }
     }
+    // A key created with unlockedDeviceRequired is intact and works again once
+    // the device is unlocked. API 33+ gives the same answer above.
+    if (causes.any { it.message == DEVICE_LOCKED_MESSAGE }) return BiometricError.AUTHENTICATION_FAILED
     // Don't infer damage from an I/O outage, a provider failure, a subclass
     // such as KeyNotYetValidException, or an invalid caller-supplied key.
     if (causes.any { it is java.security.KeyStoreException }) return BiometricError.NOT_AVAILABLE
@@ -70,6 +77,14 @@ class KeyNotFoundException(message: String) : IllegalStateException(message)
  */
 class PromptNotInteractiveException :
     SecurityException("The app is not in the foreground [src=lifecycle]")
+
+/**
+ * Thrown when a key that needs authentication can't be created because the
+ * device has no PIN, pattern or password. Mapped to
+ * [BiometricError.PASSCODE_NOT_SET].
+ */
+class NoScreenLockException :
+    SecurityException("The device has no screen lock [src=availability]")
 
 object ErrorMapper {
     fun safeErrorMessage(e: Throwable): String {
@@ -125,6 +140,7 @@ object ErrorMapper {
             e.causeChain().any { it is XWingAccessException } -> BiometricError.NOT_AVAILABLE
             e is XWingUnavailableException -> BiometricError.NOT_SUPPORTED
             e is PromptNotInteractiveException -> BiometricError.NOT_INTERACTIVE
+            e is NoScreenLockException -> BiometricError.PASSCODE_NOT_SET
             msg.contains("BIOMETRIC_ERROR_NONE_ENROLLED") -> BiometricError.NOT_ENROLLED
             msg.contains("BIOMETRIC_ERROR_NO_HARDWARE") -> BiometricError.NOT_AVAILABLE
             msg.contains("BIOMETRIC_ERROR_HW_UNAVAILABLE") -> BiometricError.NOT_AVAILABLE

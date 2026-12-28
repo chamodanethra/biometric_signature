@@ -224,7 +224,8 @@ class SoftwareBiometricPlatform extends BiometricSignaturePlatform {
   /// creation fail with `passcodeNotSet`.
   bool deviceLockSet;
 
-  /// Returned by `biometricAuthAvailable`.
+  /// Returned by `biometricAuthAvailable`. Without usable biometrics, creating
+  /// a key that needs them fails and keeps the existing one.
   BiometricAvailability availability;
 
   /// Returned as the attestation chain on Android when set (its leaf will
@@ -266,6 +267,11 @@ class SoftwareBiometricPlatform extends BiometricSignaturePlatform {
   /// Whether the simulated Android device supports `unlockedDeviceRequired`
   /// (API 28+). Set to `false` to mirror API 23–27 devices.
   bool androidSupportsUnlockedDeviceRequired = true;
+
+  /// Whether the simulated Android device can only create keys with
+  /// `unlockedDeviceRequired` while it has a screen lock ([deviceLockSet]).
+  /// Set to `true` to mirror Android 12 to 14.
+  bool androidUnlockedDeviceRequiredNeedsLock = false;
 
   /// Simulate unavailable key inventory and bulk deletion.
   bool storeUnavailable = false;
@@ -649,13 +655,36 @@ class SoftwareBiometricPlatform extends BiometricSignaturePlatform {
 
     final requireAuth = platform == DevicePlatform.windows ||
         (config?.requireAuthentication ?? true);
+    if (unlockedDeviceRequired &&
+        platform == DevicePlatform.android &&
+        androidUnlockedDeviceRequiredNeedsLock &&
+        !deviceLockSet) {
+      return error(BiometricError.passcodeNotSet,
+          'unlockedDeviceRequired requires a screen lock on Android 12 to 14');
+    }
     if (requireAuth && !deviceLockSet) {
       return platform == DevicePlatform.windows
           ? error(BiometricError.notAvailable,
               'Windows Hello is not configured on this device')
           : error(BiometricError.passcodeNotSet, 'No screen lock configured');
     }
-    if (config?.enforceBiometric == true &&
+    final biometricOnly = requireAuth && config?.useDeviceCredentials != true;
+    // Android's Keystore refuses a biometric-only key while nothing is
+    // enrolled. It doesn't mind a sensor that is only unavailable for now.
+    if (platform == DevicePlatform.android && biometricOnly) {
+      if (availability.needsEnrollment) {
+        return error(BiometricError.notEnrolled, 'No biometrics enrolled');
+      }
+      if (availability.reason == 'BIOMETRIC_ERROR_NO_HARDWARE') {
+        return error(BiometricError.notAvailable, 'Biometrics unavailable');
+      }
+    }
+    // iOS and macOS bind such a key to the enrolled biometrics, which they can
+    // only read while biometrics are available.
+    final bindsEnrollment = platform.isApple &&
+        biometricOnly &&
+        config?.setInvalidatedByBiometricEnrollment != false;
+    if ((config?.enforceBiometric == true || bindsEnrollment) &&
         platform != DevicePlatform.windows) {
       if (availability.needsEnrollment) {
         return error(BiometricError.notEnrolled, 'No biometrics enrolled');
@@ -975,7 +1004,8 @@ class SoftwareBiometricPlatform extends BiometricSignaturePlatform {
       }
       if (!asText) {
         return DecryptResult(
-          decryptedBytes: opened,
+          // Read-only, like every reply from the engine.
+          decryptedBytes: opened.asUnmodifiableView(),
           code: BiometricError.success,
           authenticationType: _authTypeFor(key),
         );
@@ -1053,7 +1083,7 @@ class SoftwareBiometricPlatform extends BiometricSignaturePlatform {
     }
     if (!asText) {
       return DecryptResult(
-        decryptedBytes: plain,
+        decryptedBytes: plain.asUnmodifiableView(),
         code: BiometricError.success,
         authenticationType: _authTypeFor(key),
       );

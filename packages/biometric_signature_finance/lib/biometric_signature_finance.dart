@@ -109,9 +109,21 @@ final class PaymentRequest {
     }
   }
 
+  /// Decodes and validates the bank's canonical bytes. Throws
+  /// [FormatException] for anything else.
+  ///
+  /// [maxWindow] limits the time between `iat` and `exp`.
+  ///
+  /// [cardNumberFields] names the text fields in which digits that look like a
+  /// card number are refused. By default that is only `payee`, the free text
+  /// shown in the prompt. The check is a Luhn checksum, which one in ten
+  /// account numbers and IDs of 13 to 19 digits passes by chance. Add
+  /// `fromAccount`, `payeeAccount`, `payeeId` or `txnId` only if the bank never
+  /// issues numbers of that length for them.
   factory PaymentRequest.decode(
     Uint8List input, {
     Duration maxWindow = const Duration(hours: 24),
+    Set<String> cardNumberFields = const {'payee'},
   }) {
     if (input.isEmpty) throw const FormatException('Empty payment');
     if (input.length > 4096) throw const FormatException('Oversized payment');
@@ -172,14 +184,13 @@ final class PaymentRequest {
       throw const FormatException(
           'Unsupported payment or invalid authorization policy');
     }
-    for (final field in const [
-      'fromAccount',
-      'payeeAccount',
-      'payee',
-      'payeeId',
-      'txnId'
-    ]) {
-      if (_containsLuhnPan(data[field] as String)) {
+    for (final field in cardNumberFields) {
+      final value = data[field];
+      if (value is! String) {
+        throw ArgumentError.value(
+            field, 'cardNumberFields', 'Not a text field of a payment');
+      }
+      if (_containsLuhnPan(value)) {
         throw FormatException('Invalid $field');
       }
     }

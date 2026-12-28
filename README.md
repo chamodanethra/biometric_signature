@@ -1075,7 +1075,7 @@ relax this):
 |------|-------|------------------------------|
 | `invalidInput` | The challenge is empty or longer than 128 bytes | Untouched |
 | `notSupported` | Android 6 (API 23) | Untouched |
-| `notSupported` | The device's keystore can't attest the key | Deleted, as with any key-creation failure |
+| `notSupported` | The device's keystore can't attest the key | Deleted, because only generating the new key shows this |
 | `notAvailable` | A transient keystore failure, e.g. attestation keys not provisioned yet. Retry later with a fresh challenge. Detected on Android 13+; older versions report `notSupported`. | Deleted |
 | `notSupported` | iOS, macOS or Windows | Untouched |
 
@@ -1214,7 +1214,7 @@ Generates a new key pair (RSA, ECDSA or ML-DSA; see [Key Types](#key-types)) for
 | `useDeviceCredentials` | Android/iOS/macOS | `false` | Allow PIN/passcode fallback |
 | `requireAuthentication` | Android/iOS/macOS | `true` | Require authentication at signing/decryption time. With `false`, the key signs and decrypts without a prompt, which on Android also works without a foreground activity |
 | `requireHardwareBacked` | All | `false` | Require hardware backing for the signing key and any Android wrapping key. Apple skips RSA. Windows returns `notSupported` because the plugin cannot verify TPM backing. See [Key security level and policy](#key-security-level-and-policy). |
-| `unlockedDeviceRequired` | Android/iOS/macOS | `false` | Require an unlocked device for key use. Android applies this to signing and wrapping keys from API 28 and returns `notSupported` on older versions. Apple restricts non-interactive keys to use while unlocked. |
+| `unlockedDeviceRequired` | Android/iOS/macOS | `false` | Require an unlocked device for key use. Android applies this to signing and wrapping keys from API 28 and returns `notSupported` on older versions. See the limits on Android 12 to 14 below. Apple restricts non-interactive keys to use while unlocked. |
 | `decryptionAlgorithms` | Android/iOS/macOS | none | What the key should decrypt with, in order of preference: `classical` (RSA-OAEP or P-256 ECIES) and `xWing` (a post-quantum [X-Wing](#post-quantum-decryption-x-wing) key beside the signing key). None asks for a key that signs. Returns `notSupported` when no listed key type can be created with a listed algorithm, which is every such request on Windows; see [Creating a key that decrypts](#creating-a-key-that-decrypts) |
 | `failIfExists` | All | `false` | Fail with `keyAlreadyExists` if key already exists |
 | `promptSubtitle` | Android | none | Subtitle for biometric prompt |
@@ -1232,9 +1232,28 @@ biometric-only keys. Plan for recovery and re-registration after invalidation.
   uses that policy. API 24+ allows opting out. Android ignores device credential fallback
   for these keys through API 29. On API 30+, a key accepting the device credential can
   survive enrollment changes.
+  A biometric-only key can only be created while a strong biometric is enrolled, and
+  every key that needs authentication requires a screen lock. Otherwise `createKeys`
+  returns the cause (`passcodeNotSet`, `notEnrolled` or `notAvailable`) and keeps the
+  existing key.
 - Apple uses `.biometryCurrentSet` when enabled and `.biometryAny` when disabled.
   Allowing the passcode selects `.userPresence` and permits changes to the enrolled set.
+  A `.biometryCurrentSet` key can only be created while biometrics are available. Otherwise
+  `createKeys` returns the cause (`lockedOut`, `notEnrolled`, `passcodeNotSet` or
+  `notAvailable`) and keeps the existing key.
 - Windows and keys created with `requireAuthentication: false` ignore the setting.
+
+**Unlocked devices on Android** — While the phone is locked, signing and decryption with an
+`unlockedDeviceRequired` key return `authenticationFailed`, and `getKeyInfo` with
+`checkValidity: true` throws `notAvailable`. The key is intact and works again after unlocking.
+[Android recommends the option from Android 15](https://developer.android.com/reference/android/security/keystore/KeyGenParameterSpec.Builder#setUnlockedDeviceRequired(boolean)),
+because of bugs in Android 12 to 14:
+
+- Without a PIN, pattern or password, these keys can't be created. `createKeys` returns
+  `passcodeNotSet` and keeps the existing key.
+- Removing the screen lock deletes these keys.
+- Unlocking the phone with a biometric that isn't strong, such as face unlock on many phones,
+  leaves these keys locked. In a work profile that shares the phone's lock, any biometric does.
 
 ```dart
 final result = await biometricSignature.createKeys(
@@ -1426,8 +1445,8 @@ if (result.code == BiometricError.success) {
 ### `withDecryptedBytes` and `zeroizeBytes`
 
 `withDecryptedBytes` passes the entire `DecryptResult` to a synchronous or
-asynchronous callback, including on decryption failure. It clears the original
-mutable plaintext buffer when the callback finishes or throws.
+asynchronous callback, including on decryption failure. When the callback
+finishes or throws, it overwrites `decryptedBytes` with zeros.
 
 ```dart
 await biometricSignature.withDecryptedBytes<void>(
@@ -1443,16 +1462,17 @@ await biometricSignature.withDecryptedBytes<void>(
 );
 ```
 
-Finish using the bytes inside the callback. Use `zeroizeBytes(buffer)` for
-mutable copies you own. Clearing is best effort. Read-only views, immutable
-strings and copies elsewhere in the runtime or platform channel can remain.
+Finish using the bytes inside the callback, and call `zeroizeBytes(buffer)` on any
+copy you make. This clears the copies your app holds. It can't clear the platform
+channel's own reply, which is read-only, or strings and other copies in the
+runtime. Treat clearing as hygiene, not a guarantee.
 
 ### `deleteKeys({ keyAlias })`
 
 Deletes biometric key material for a specific alias from the device's secure storage.
 
 - **Parameters**:
-  - `keyAlias`: Which key to delete. When `null`, deletes the default alias only. Other aliases are not affected. Invalid names throw `ArgumentError`, with an exception for [existing legacy aliases](#listkeyaliases).
+  - `keyAlias`: Which key to delete. When `null`, deletes the default alias only. Other aliases are not affected. An empty name, one with a NUL character or one over 128 UTF-8 bytes throws `ArgumentError`, with an exception for [existing legacy aliases](#listkeyaliases).
 
 - **Returns**: `Future<bool>`.
   - `true`: Keys were successfully deleted, or no keys existed (idempotent).
@@ -1493,7 +1513,7 @@ Use it to find keys your app's own records have lost track of. On iOS/macOS, key
 - A temporary store error can throw `PlatformException` with code `notAvailable`. Retry before assuming the list is empty.
 - Android keeps an X-Wing alias index in app-private, no-backup storage so you can find and delete incomplete pairs even when the signer is gone. Older remnants with only a digest and no index have no recoverable alias name. Use `deleteKeys(keyAlias: ...)` if you know it.
 
-**Existing legacy aliases.** Older keys whose names no longer pass creation checks remain usable for signing, decryption, lookup and targeted deletion when the store confirms the key exists. An empty name also requires a distinct empty entry in the inventory. On Windows use `null` for the default key, even if an older client passed an empty name. NUL characters are always rejected. To rotate a legacy key, create a fresh valid alias and migrate any encrypted data before deleting the old key.
+**Existing legacy aliases.** Keys whose names `createKeys` no longer accepts, such as names with dots, remain usable for signing, decryption, lookup and targeted deletion. `createKeys` with `failIfExists: true` still reports them as `keyAlreadyExists`. For an empty name or one over 128 UTF-8 bytes, the store must confirm the key exists, and an empty name also requires a distinct empty entry in the inventory. On Windows use `null` for the default key, even if an older client passed an empty name. NUL characters are always rejected. To rotate a legacy key, create a fresh valid alias and migrate any encrypted data before deleting the old key.
 
 **Windows.** Windows Hello can't enumerate keys. Packaged apps combine `ApplicationData.LocalSettings` with fallback markers in the per-executable `HKCU` registry index. Unpackaged apps use the registry alone. If neither store can record an alias, creation returns `notAvailable` before prompting. If an index cannot be read, listing reports `notAvailable` and bulk deletion returns `false`. Losing all markers (for example, on reinstall) leaves only the default key discoverable.
 
@@ -1589,7 +1609,7 @@ A temporary store error can throw `PlatformException` with code `notAvailable`. 
 If an Android build lacks the X-Wing provider, an intact pair still reports `decryptionAlgorithm: xWing` and its signing public key. The plugin withholds `decryptingPublicKey` until you restore the provider. Check `supportedDecryptionAlgorithms()` before encrypting new data.
 
 - **Parameters**:
-  - `keyAlias`: Which key to query. Defaults to the default alias. Invalid names throw `ArgumentError`, with an exception for [existing legacy aliases](#listkeyaliases).
+  - `keyAlias`: Which key to query. Defaults to the default alias. An empty name, one with a NUL character or one over 128 UTF-8 bytes throws `ArgumentError`, with an exception for [existing legacy aliases](#listkeyaliases).
   - `checkValidity`: Whether to verify the key hasn't been invalidated by biometric changes. Default is `false`. On Android, this probes the signing key and X-Wing key store (it does not probe the Hybrid EC wrapping master key separately).
   - `keyFormat`: Output format for public keys (`KeyFormat.base64`, `pem`, `hex`). Default is `base64`; passing `KeyFormat.raw` returns Base64 in `publicKey` (since `KeyInfo` has no `publicKeyBytes` field).
 - **Returns**: `Future<KeyInfo>`.
@@ -2323,9 +2343,22 @@ key itself, as in [Backend Verification](#backend-verification).
   and `DecryptConfig` fields. The new policy options are opt-in.
 - Check any alias generator against the [creation rules](#biometricsignature-api).
   For example, replace dots in **new** aliases. Keep using the original name
-  to access an existing key.
+  to access an existing key. Every call except `createKeys` accepts the same
+  names as before.
 - Keep each prompt field, including button labels, to 512 UTF-16 code units.
-  Remove line breaks, control characters and bidirectional formatting controls.
+  Remove line breaks, control characters and bidirectional overrides, embeddings
+  and isolates. The direction marks U+200E, U+200F and U+061C are allowed:
+  localized Arabic, Hebrew and Persian amounts contain them.
+- On iOS and macOS, a biometric-only key with `setInvalidatedByBiometricEnrollment`
+  (the default) can only be created while biometrics are available. During a
+  lockout, or with Face ID denied for the app, `createKeys` returns `lockedOut`
+  or `notAvailable` and keeps the existing key. 14.2 created a key whose later
+  invalidation it couldn't report.
+- On Android, `createKeys` returns `passcodeNotSet` without a screen lock, and
+  `notEnrolled` or `notAvailable` without a biometric that a biometric-only key
+  needs. It keeps the existing key. Earlier versions deleted that key and
+  returned `unknown`. With `enforceBiometric`, and for a P-256 key that decrypts
+  with `classical`, they returned `notEnrolled` for a missing screen lock.
 - Signing and decryption accept up to 16 MiB per payload. Strings count as UTF-8
   bytes before decoding Base64 or hex. Send hex as pairs of ASCII digits
   from `0–9`, `A–F` and `a–f`. Use at most 65,535 bytes for `DecryptConfig.info`.

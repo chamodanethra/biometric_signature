@@ -1,6 +1,7 @@
 package com.visionflutter.biometric_signature_example
 
 import android.app.Activity
+import android.app.KeyguardManager
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.security.keystore.KeyProtection
@@ -46,6 +47,7 @@ import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import org.junit.Assume.assumeFalse
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -218,6 +220,22 @@ class XWingLifecycleTest {
         }
     }
 
+    /** Without a screen lock the Keystore refuses the pair that would replace this one. */
+    @Test
+    fun aRefusedReplacementPreservesTheOldPair() {
+        val keyguard = instrumentation.targetContext.getSystemService(KeyguardManager::class.java)
+        assumeFalse("This device has a screen lock", keyguard.isDeviceSecure)
+        val created = createPair()
+        val payload = seal(created.decryptingPublicKey!!)
+        val refused = create(requireAuthentication = true)
+        assertEquals(refused.error, BiometricError.PASSCODE_NOT_SET, refused.code)
+        val unchanged = info()
+        assertEquals(true, unchanged.isValid)
+        assertEquals(created.publicKey, unchanged.publicKey)
+        assertEquals(created.decryptingPublicKey, unchanged.decryptingPublicKey)
+        assertArrayEquals(message, decrypt(payload).decryptedBytes)
+    }
+
     @Test
     fun aFailedDeletionReportsFalseAndCanBeRetried() {
         createPair()
@@ -376,10 +394,14 @@ class XWingLifecycleTest {
 
     private fun sha256(bytes: ByteArray) = MessageDigest.getInstance("SHA-256").digest(bytes)
 
-    private fun create(xWing: Boolean = true, failIfExists: Boolean = false): KeyCreationResult = await {
+    private fun create(
+        xWing: Boolean = true,
+        failIfExists: Boolean = false,
+        requireAuthentication: Boolean = false,
+    ): KeyCreationResult = await {
         val config = CreateKeysConfig(
             keyTypes = listOf(KeyType.ECDSA_P256),
-            requireAuthentication = false,
+            requireAuthentication = requireAuthentication,
             failIfExists = failIfExists,
             decryptionAlgorithms = if (xWing) listOf(DecryptionAlgorithm.X_WING) else emptyList()
         )
