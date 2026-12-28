@@ -731,6 +731,33 @@ class CreateKeysConfig {
   /// button returns [BiometricError.userFallback].
   /// Ignored when [useDeviceCredentials] is true or the label is blank.
   String? fallbackButtonText;
+
+  // === PCI DSS / High-assurance policy controls ===
+
+  /// [All platforms] When `true`, fail closed with [BiometricError.notSupported]
+  /// if hardware-backed key storage cannot be ensured.
+  ///
+  /// Defaults to `null` (treated as `false`) for backward compatibility.
+  /// - **Android**: rejects [KeySecurityLevel.software] signing keys and
+  ///   non-hardware-backed wrap keys.
+  /// - **iOS/macOS**: skips software-wrapped [KeyType.rsa2048] and
+  ///   [KeyType.rsa3072] keys and requires Secure Enclave backing.
+  /// - **Windows**: always fails closed because Windows Hello does not expose
+  ///   whether a key is TPM-backed.
+  bool? requireHardwareBacked;
+
+  /// [Android/iOS/macOS] When `true`, require the device to be unlocked to use
+  /// the key.
+  ///
+  /// Defaults to `null` (treated as `false`) for backward compatibility.
+  /// - **Android**: sets `setUnlockedDeviceRequired(true)` on signing and wrap
+  ///   keys on API 28+, and fails closed with [BiometricError.notSupported] on
+  ///   API < 28.
+  /// - **iOS/macOS**: uses `kSecAttrAccessibleWhenUnlockedThisDeviceOnly` for
+  ///   non-interactive keys instead of
+  ///   `kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly`.
+  /// - **Windows**: inherently requires an interactive unlocked session.
+  bool? unlockedDeviceRequired;
 }
 
 /// Configuration for signature creation (all platforms).
@@ -810,6 +837,14 @@ class DecryptConfig {
   /// Apple requires a known biometric-only key and ignores this label during
   /// legacy RSA migration or X-Wing decryption.
   String? fallbackButtonText;
+
+  /// [Android/iOS/macOS] Controls whether legacy RSAES-PKCS1-v1_5 decryption
+  /// fallback is permitted for keys created before OAEP-only enforcement.
+  ///
+  /// Defaults to `null` (preserves legacy pre-v11.1.0 compatibility). When set
+  /// to `false`, RSAES-PKCS1-v1_5 decryption fallback is strictly disabled even
+  /// for legacy keys, reducing exposure to padding-oracle attacks.
+  bool? allowLegacyRsaPkcs1;
 }
 
 /// Output format for public keys.

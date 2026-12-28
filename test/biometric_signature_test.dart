@@ -1115,6 +1115,20 @@ void main() {
           roundTrip(CreateKeysConfig(fallbackButtonText: 'Other'))
               .fallbackButtonText,
           'Other');
+      final hardKeys = roundTrip(CreateKeysConfig(
+        requireHardwareBacked: true,
+        unlockedDeviceRequired: true,
+      ));
+      expect(hardKeys.requireHardwareBacked, isTrue);
+      expect(hardKeys.unlockedDeviceRequired, isTrue);
+      expect(
+        roundTrip(CreateKeysConfig()).requireHardwareBacked,
+        isNull,
+      );
+      expect(
+        roundTrip(CreateKeysConfig()).unlockedDeviceRequired,
+        isNull,
+      );
       expect(
           roundTrip(CreateSignatureConfig(fallbackButtonText: 'Other'))
               .fallbackButtonText,
@@ -1123,6 +1137,12 @@ void main() {
           roundTrip(DecryptConfig(fallbackButtonText: 'Other'))
               .fallbackButtonText,
           'Other');
+      expect(
+        roundTrip(DecryptConfig(allowLegacyRsaPkcs1: false))
+            .allowLegacyRsaPkcs1,
+        isFalse,
+      );
+      expect(roundTrip(DecryptConfig()).allowLegacyRsaPkcs1, isNull);
       final prompt = roundTrip(SimplePromptConfig(
         cancelButtonText: 'Close',
         fallbackButtonText: 'Other',
@@ -1868,5 +1888,305 @@ void main() {
       expect(fakePlatform.keyInfoRequests, hasLength(4));
       expect(fakePlatform.inventoryRequests, 0);
     });
+
+    test('rejects whitespace, control, bidi, path, and dot aliases on create',
+        () async {
+      final invalidAliases = [
+        '   ',
+        '\t\n',
+        'bad\nname',
+        'bad\x01name',
+        'bad\x7fname',
+        'bad\u0085name',
+        'bad\u061cname',
+        'bad\u200ename',
+        'bad\u202ename',
+        'bad\u2066name',
+        'a/b',
+        r'a\b',
+        '.',
+        '..',
+        'legacy.key',
+      ];
+      for (final alias in invalidAliases) {
+        final created = await biometricSignature.createKeys(keyAlias: alias);
+        expect(created.code, BiometricError.invalidInput, reason: alias);
+      }
+
+      // Confirmed legacy alias with dot still works for use and deletion.
+      fakePlatform.addCreatedAlias('legacy.key');
+      final signed = await biometricSignature.createSignature(
+        keyAlias: 'legacy.key',
+        payload: 'ok',
+      );
+      expect(signed.code, BiometricError.success);
+      expect(
+          await biometricSignature.deleteKeys(keyAlias: 'legacy.key'), isTrue);
+    });
   });
+
+  group('input bounds and prompt validation', () {
+    late BiometricSignature biometricSignature;
+    late MockBiometricSignaturePlatform fakePlatform;
+
+    setUp(() {
+      biometricSignature = BiometricSignature();
+      fakePlatform = MockBiometricSignaturePlatform();
+      BiometricSignaturePlatform.instance = fakePlatform;
+    });
+
+    test('validates keyTypes and attestationChallenge in createKeys', () async {
+      expect(
+        (await biometricSignature.createKeys(
+          config: CreateKeysConfig(keyTypes: []),
+        ))
+            .code,
+        BiometricError.invalidInput,
+      );
+      expect(
+        (await biometricSignature.createKeys(
+          config: CreateKeysConfig(attestationChallenge: Uint8List(0)),
+        ))
+            .code,
+        BiometricError.invalidInput,
+      );
+      expect(
+        (await biometricSignature.createKeys(
+          config: CreateKeysConfig(attestationChallenge: Uint8List(129)),
+        ))
+            .code,
+        BiometricError.invalidInput,
+      );
+      // Disabled mode ignores the challenge length check.
+      expect(
+        (await biometricSignature.createKeys(
+          config: CreateKeysConfig(
+            attestationChallenge: Uint8List(0),
+            attestationMode: AttestationMode.disabled,
+          ),
+        ))
+            .code,
+        BiometricError.success,
+      );
+    });
+
+    test('validates empty and oversized payloads plus HPKE info', () async {
+      final oversizedBytes = Uint8List(16 * 1024 * 1024 + 1);
+      final oversizedString = 'a' * (16 * 1024 * 1024 + 1);
+
+      expect(
+        (await biometricSignature.createSignature(payload: '')).code,
+        BiometricError.invalidInput,
+      );
+      expect(
+        (await biometricSignature.createSignature(payload: oversizedString))
+            .code,
+        BiometricError.invalidInput,
+      );
+      expect(
+        (await biometricSignature.createSignatureFromBytes(
+          payload: Uint8List(0),
+        ))
+            .code,
+        BiometricError.invalidInput,
+      );
+      expect(
+        (await biometricSignature.createSignatureFromBytes(
+          payload: oversizedBytes,
+        ))
+            .code,
+        BiometricError.invalidInput,
+      );
+      expect(
+        (await biometricSignature.decrypt(
+          payload: '   ',
+          payloadFormat: PayloadFormat.base64,
+        ))
+            .code,
+        BiometricError.invalidInput,
+      );
+      expect(
+        (await biometricSignature.decrypt(
+          payload: oversizedString,
+          payloadFormat: PayloadFormat.base64,
+        ))
+            .code,
+        BiometricError.invalidInput,
+      );
+      expect(
+        (await biometricSignature.decryptBytes(payload: Uint8List(0))).code,
+        BiometricError.invalidInput,
+      );
+      expect(
+        (await biometricSignature.decryptBytes(payload: oversizedBytes)).code,
+        BiometricError.invalidInput,
+      );
+      expect(
+        (await biometricSignature.decrypt(
+          payload: 'AA==',
+          payloadFormat: PayloadFormat.base64,
+          config: DecryptConfig(info: Uint8List(65536)),
+        ))
+            .code,
+        BiometricError.invalidInput,
+      );
+      expect(
+        (await biometricSignature.decryptBytes(
+          payload: Uint8List.fromList([1]),
+          config: DecryptConfig(info: Uint8List(65536)),
+        ))
+            .code,
+        BiometricError.invalidInput,
+      );
+    });
+
+    test('rejects unsafe or overly long prompt strings', () async {
+      final badPrompts = [
+        'line1\nline2',
+        'bad\x00prompt',
+        'bad\x7fprompt',
+        'bad\u202eprompt',
+        'a' * 513,
+      ];
+      for (final prompt in badPrompts) {
+        expect(
+          (await biometricSignature.createKeys(promptMessage: prompt)).code,
+          BiometricError.invalidInput,
+        );
+        expect(
+          (await biometricSignature.createKeys(
+            config: CreateKeysConfig(promptDescription: prompt),
+          ))
+              .code,
+          BiometricError.invalidInput,
+        );
+        expect(
+          (await biometricSignature.createSignature(
+            payload: 'ok',
+            config: CreateSignatureConfig(fallbackButtonText: prompt),
+          ))
+              .code,
+          BiometricError.invalidInput,
+        );
+        expect(
+          (await biometricSignature.createSignatureFromBytes(
+            payload: Uint8List.fromList([1]),
+            config: CreateSignatureConfig(cancelButtonText: prompt),
+          ))
+              .code,
+          BiometricError.invalidInput,
+        );
+        expect(
+          (await biometricSignature.decrypt(
+            payload: 'AA==',
+            payloadFormat: PayloadFormat.base64,
+            config: DecryptConfig(promptSubtitle: prompt),
+          ))
+              .code,
+          BiometricError.invalidInput,
+        );
+        expect(
+          (await biometricSignature.decryptBytes(
+            payload: Uint8List.fromList([1]),
+            promptMessage: prompt,
+          ))
+              .code,
+          BiometricError.invalidInput,
+        );
+        expect(
+          (await biometricSignature.simplePrompt(
+            promptMessage: 'Verify',
+            config: SimplePromptConfig(description: prompt),
+          ))
+              .code,
+          BiometricError.invalidInput,
+        );
+      }
+    });
+  });
+
+  group('zeroizeBytes and withDecryptedBytes', () {
+    late BiometricSignature biometricSignature;
+    late MockBiometricSignaturePlatform fakePlatform;
+
+    setUp(() {
+      biometricSignature = BiometricSignature();
+      fakePlatform = MockBiometricSignaturePlatform();
+      BiometricSignaturePlatform.instance = fakePlatform;
+    });
+
+    test('zeroizeBytes clears mutable buffers and ignores unmodifiable views',
+        () {
+      final buf = Uint8List.fromList([1, 2, 3, 4]);
+      zeroizeBytes(buf);
+      expect(buf, [0, 0, 0, 0]);
+
+      zeroizeBytes(Uint8List(0));
+      final ro = Uint8List.fromList([9, 8]).asUnmodifiableView();
+      zeroizeBytes(ro);
+      expect(ro, [9, 8]);
+    });
+
+    test('withDecryptedBytes zeroizes plaintext on success and error',
+        () async {
+      Uint8List? seen;
+      final out = await biometricSignature.withDecryptedBytes(
+        payload: Uint8List.fromList([1, 2, 3]),
+        action: (result) {
+          seen = result.decryptedBytes;
+          expect(seen, [3, 2, 1]);
+          return seen!.length;
+        },
+      );
+      expect(out, 3);
+      expect(seen, [0, 0, 0]);
+
+      Uint8List? seenOnError;
+      await expectLater(
+        biometricSignature.withDecryptedBytes<void>(
+          payload: Uint8List.fromList([4, 5]),
+          action: (result) {
+            seenOnError = result.decryptedBytes;
+            throw StateError('boom');
+          },
+        ),
+        throwsStateError,
+      );
+      expect(seenOnError, [0, 0]);
+    });
+
+    test('sanitizes unexpected PlatformException during legacy alias lookup',
+        () async {
+      final throwing = _ThrowingMetadataPlatform();
+      BiometricSignaturePlatform.instance = throwing;
+
+      await expectLater(
+        biometricSignature.createSignature(
+          keyAlias: 'legacy.key',
+          payload: 'data',
+        ),
+        throwsA(
+          isA<PlatformException>()
+              .having((e) => e.code, 'code', 'internalError')
+              .having((e) => e.message, 'message', 'Key metadata lookup failed')
+              .having((e) => e.details, 'details', isNull),
+        ),
+      );
+    });
+  });
+}
+
+class _ThrowingMetadataPlatform extends MockBiometricSignaturePlatform {
+  @override
+  Future<KeyInfo> getKeyInfo(
+    String? keyAlias,
+    bool checkValidity,
+    KeyFormat keyFormat,
+  ) async {
+    throw PlatformException(
+      code: 'internalError',
+      message: 'secret native detail',
+      details: {'path': '/secret'},
+    );
+  }
 }

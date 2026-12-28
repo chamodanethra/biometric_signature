@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:typed_data';
 
@@ -29,11 +30,43 @@ export 'biometric_signature_platform_interface.dart'
         SimplePromptConfig,
         SimplePromptResult;
 
+/// Best-effort in-place zeroization of a mutable byte buffer.
+///
+/// Overwriting a [Uint8List] clears the caller's copy in memory, but cannot
+/// remove copies created earlier by the platform channel, OS, or runtime GC.
+/// Unmodifiable views cannot be overwritten in-place and are silently skipped
+/// so calling this helper inside a `finally` block never masks a result or
+/// exception.
+void zeroizeBytes(Uint8List bytes) {
+  if (bytes.isEmpty) {
+    return;
+  }
+  try {
+    bytes.fillRange(0, bytes.length, 0);
+  } on UnsupportedError {
+    // Unmodifiable views cannot be cleared in-place.
+  }
+}
+
 /// High-level API for interacting with the Biometric Signature plugin.
 class BiometricSignature {
   static const int _maxKeyAliasUtf8Bytes = 128;
+  static const int _maxPayloadBytes = 16 * 1024 * 1024;
+  static const int _maxHpkeInfoBytes = 65535;
+  static const int _maxPromptCodeUnits = 512;
+  static const int _maxAttestationChallengeBytes = 128;
 
-  /// Validates [keyAlias] before passing it across the platform channel.
+  static final RegExp _unsafeAliasChars = RegExp(
+    r'[\x00-\x1f\x7f-\x9f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]',
+    unicode: true,
+  );
+  static final RegExp _unsafePromptChars = RegExp(
+    r'[\x00-\x1f\x7f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]',
+    unicode: true,
+  );
+
+  /// Validates [keyAlias] before creating a new key across the platform
+  /// channel.
   ///
   /// Returns `null` when valid, or an error message describing the violation.
   static String? _validateKeyAlias(String? keyAlias) {
@@ -48,6 +81,78 @@ class BiometricSignature {
     }
     if (utf8.encode(keyAlias).length > _maxKeyAliasUtf8Bytes) {
       return 'keyAlias must be at most 128 UTF-8 bytes';
+    }
+    if (keyAlias.trim().isEmpty) {
+      return 'keyAlias must not be whitespace-only';
+    }
+    if (_unsafeAliasChars.hasMatch(keyAlias)) {
+      return 'keyAlias must not contain control or bidirectional override characters';
+    }
+    if (keyAlias.contains('/') ||
+        keyAlias.contains('\\') ||
+        keyAlias.contains('.')) {
+      return 'keyAlias must not contain path separators or dots';
+    }
+    return null;
+  }
+
+  /// Validates an optional user-facing prompt string.
+  static String? _validatePrompt(String? value, String fieldName) {
+    if (value == null) {
+      return null;
+    }
+    if (value.length > _maxPromptCodeUnits) {
+      return '$fieldName must be at most $_maxPromptCodeUnits UTF-16 code units';
+    }
+    if (_unsafePromptChars.hasMatch(value)) {
+      return '$fieldName must not contain control or bidirectional override characters';
+    }
+    return null;
+  }
+
+  static String? _validatePrompts({
+    String? promptMessage,
+    String? subtitle,
+    String? description,
+    String? cancelButtonText,
+    String? fallbackButtonText,
+  }) {
+    return _validatePrompt(promptMessage, 'promptMessage') ??
+        _validatePrompt(subtitle, 'promptSubtitle') ??
+        _validatePrompt(description, 'promptDescription') ??
+        _validatePrompt(cancelButtonText, 'cancelButtonText') ??
+        _validatePrompt(fallbackButtonText, 'fallbackButtonText');
+  }
+
+  static bool _exceedsMaxUtf8Bytes(String value, int maxBytes) {
+    if (value.length > maxBytes) {
+      return true;
+    }
+    if (value.length <= maxBytes ~/ 3) {
+      return false;
+    }
+    return utf8.encode(value).length > maxBytes;
+  }
+
+  static String? _validateStringPayload(
+    String payload, {
+    required bool rejectWhitespaceOnly,
+  }) {
+    if (rejectWhitespaceOnly ? payload.trim().isEmpty : payload.isEmpty) {
+      return 'Payload must not be empty';
+    }
+    if (_exceedsMaxUtf8Bytes(payload, _maxPayloadBytes)) {
+      return 'Payload must be at most $_maxPayloadBytes UTF-8 bytes';
+    }
+    return null;
+  }
+
+  static String? _validateBytePayload(Uint8List payload) {
+    if (payload.isEmpty) {
+      return 'Payload must not be empty';
+    }
+    if (payload.length > _maxPayloadBytes) {
+      return 'Payload must be at most $_maxPayloadBytes bytes';
     }
     return null;
   }
@@ -79,7 +184,12 @@ class BiometricSignature {
     try {
       if (await _legacyKeyInfo(alias) != null) return null;
     } on PlatformException catch (error) {
-      if (error.code != 'notAvailable') rethrow;
+      if (error.code != 'notAvailable') {
+        throw PlatformException(
+          code: error.code,
+          message: 'Key metadata lookup failed',
+        );
+      }
       return (
         code: BiometricError.notAvailable,
         message: 'Key metadata unavailable'
@@ -101,11 +211,16 @@ class BiometricSignature {
   /// [keyAlias] is an optional name for this key pair. Different aliases
   /// create independent key pairs, allowing apps to manage multiple keys
   /// (e.g., one for auth, one for payment signing). When null, the default
-  /// alias is used. When non-null, it must be non-empty, contain no NUL
-  /// characters, and be at most 128 UTF-8 bytes; otherwise
+  /// alias is used. When non-null, it must be non-empty, not whitespace-only,
+  /// contain no NUL/control/bidirectional override characters, contain no `/`,
+  /// `\`, or `.`, and be at most 128 UTF-8 bytes; otherwise
   /// [BiometricError.invalidInput] is returned without prompting.
   /// [config] contains platform-specific options. See [CreateKeysConfig] for
-  /// available options and which platforms they apply to.
+  /// available options and which platforms they apply to. When
+  /// [CreateKeysConfig.attestationChallenge] is used (and
+  /// [CreateKeysConfig.attestationMode] is not [AttestationMode.disabled]),
+  /// it must be 1–128 bytes; at least 16 cryptographically random bytes are
+  /// recommended.
   /// [keyFormat] specifies the output format for the public key.
   /// [promptMessage] is the message shown during biometric authentication.
   ///
@@ -121,6 +236,38 @@ class BiometricSignature {
       return KeyCreationResult(
         code: BiometricError.invalidInput,
         error: aliasError,
+      );
+    }
+    final promptError = _validatePrompts(
+      promptMessage: promptMessage,
+      subtitle: config?.promptSubtitle,
+      description: config?.promptDescription,
+      cancelButtonText: config?.cancelButtonText,
+      fallbackButtonText: config?.fallbackButtonText,
+    );
+    if (promptError != null) {
+      return KeyCreationResult(
+        code: BiometricError.invalidInput,
+        error: promptError,
+      );
+    }
+    if (config?.keyTypes != null && config!.keyTypes!.isEmpty) {
+      return KeyCreationResult(
+        code: BiometricError.invalidInput,
+        error: 'keyTypes must name at least one key type',
+      );
+    }
+    final attestationMode =
+        config?.attestationMode ?? AttestationMode.enforceOnChallenge;
+    final challenge = config?.attestationChallenge;
+    if (attestationMode != AttestationMode.disabled &&
+        challenge != null &&
+        (challenge.isEmpty ||
+            challenge.length > _maxAttestationChallengeBytes)) {
+      return KeyCreationResult(
+        code: BiometricError.invalidInput,
+        error:
+            'attestationChallenge must be 1-$_maxAttestationChallengeBytes bytes',
       );
     }
     return BiometricSignaturePlatform.instance.createKeys(
@@ -154,6 +301,27 @@ class BiometricSignature {
     KeyFormat keyFormat = KeyFormat.base64,
     String? promptMessage,
   }) async {
+    final promptError = _validatePrompts(
+      promptMessage: promptMessage,
+      subtitle: config?.promptSubtitle,
+      description: config?.promptDescription,
+      cancelButtonText: config?.cancelButtonText,
+      fallbackButtonText: config?.fallbackButtonText,
+    );
+    if (promptError != null) {
+      return SignatureResult(
+        code: BiometricError.invalidInput,
+        error: promptError,
+      );
+    }
+    final payloadError =
+        _validateStringPayload(payload, rejectWhitespaceOnly: false);
+    if (payloadError != null) {
+      return SignatureResult(
+        code: BiometricError.invalidInput,
+        error: payloadError,
+      );
+    }
     final aliasError = _validateKeyAlias(keyAlias);
     if (aliasError != null) {
       final failure = await _legacyAliasError(keyAlias!, aliasError);
@@ -193,6 +361,26 @@ class BiometricSignature {
     KeyFormat keyFormat = KeyFormat.base64,
     String? promptMessage,
   }) async {
+    final promptError = _validatePrompts(
+      promptMessage: promptMessage,
+      subtitle: config?.promptSubtitle,
+      description: config?.promptDescription,
+      cancelButtonText: config?.cancelButtonText,
+      fallbackButtonText: config?.fallbackButtonText,
+    );
+    if (promptError != null) {
+      return SignatureResult(
+        code: BiometricError.invalidInput,
+        error: promptError,
+      );
+    }
+    final payloadError = _validateBytePayload(payload);
+    if (payloadError != null) {
+      return SignatureResult(
+        code: BiometricError.invalidInput,
+        error: payloadError,
+      );
+    }
     final aliasError = _validateKeyAlias(keyAlias);
     if (aliasError != null) {
       final failure = await _legacyAliasError(keyAlias!, aliasError);
@@ -211,6 +399,10 @@ class BiometricSignature {
   }
 
   /// Decrypts data using biometric authentication.
+  ///
+  /// For sensitive secrets (such as data encryption keys, tokens, or payment
+  /// data), prefer [decryptBytes] or [withDecryptedBytes]: Dart `String`
+  /// instances are immutable and cannot be zeroized from heap memory.
   ///
   /// Note: Not supported on Windows.
   ///
@@ -235,6 +427,34 @@ class BiometricSignature {
     DecryptConfig? config,
     String? promptMessage,
   }) async {
+    final promptError = _validatePrompts(
+      promptMessage: promptMessage,
+      subtitle: config?.promptSubtitle,
+      description: config?.promptDescription,
+      cancelButtonText: config?.cancelButtonText,
+      fallbackButtonText: config?.fallbackButtonText,
+    );
+    if (promptError != null) {
+      return DecryptResult(
+        code: BiometricError.invalidInput,
+        error: promptError,
+      );
+    }
+    final payloadError =
+        _validateStringPayload(payload, rejectWhitespaceOnly: true);
+    if (payloadError != null) {
+      return DecryptResult(
+        code: BiometricError.invalidInput,
+        error: payloadError,
+      );
+    }
+    final info = config?.info;
+    if (info != null && info.length > _maxHpkeInfoBytes) {
+      return DecryptResult(
+        code: BiometricError.invalidInput,
+        error: 'info must be at most $_maxHpkeInfoBytes bytes',
+      );
+    }
     final aliasError = _validateKeyAlias(keyAlias);
     if (aliasError != null) {
       final failure = await _legacyAliasError(keyAlias!, aliasError);
@@ -280,6 +500,33 @@ class BiometricSignature {
     DecryptConfig? config,
     String? promptMessage,
   }) async {
+    final promptError = _validatePrompts(
+      promptMessage: promptMessage,
+      subtitle: config?.promptSubtitle,
+      description: config?.promptDescription,
+      cancelButtonText: config?.cancelButtonText,
+      fallbackButtonText: config?.fallbackButtonText,
+    );
+    if (promptError != null) {
+      return DecryptResult(
+        code: BiometricError.invalidInput,
+        error: promptError,
+      );
+    }
+    final payloadError = _validateBytePayload(payload);
+    if (payloadError != null) {
+      return DecryptResult(
+        code: BiometricError.invalidInput,
+        error: payloadError,
+      );
+    }
+    final info = config?.info;
+    if (info != null && info.length > _maxHpkeInfoBytes) {
+      return DecryptResult(
+        code: BiometricError.invalidInput,
+        error: 'info must be at most $_maxHpkeInfoBytes bytes',
+      );
+    }
     final aliasError = _validateKeyAlias(keyAlias);
     if (aliasError != null) {
       final failure = await _legacyAliasError(keyAlias!, aliasError);
@@ -293,6 +540,36 @@ class BiometricSignature {
       config,
       promptMessage,
     );
+  }
+
+  /// Calls [decryptBytes], passes the result to [action], and best-effort
+  /// zeroizes [DecryptResult.decryptedBytes] in a `finally` block once
+  /// [action] finishes or throws.
+  ///
+  /// Do not retain references to [DecryptResult.decryptedBytes] after [action]
+  /// completes; copy only what you need (and zeroize that copy too). This is
+  /// memory hygiene, not a guarantee against platform-channel or runtime copies.
+  Future<T> withDecryptedBytes<T>({
+    required Uint8List payload,
+    String? keyAlias,
+    DecryptConfig? config,
+    String? promptMessage,
+    required FutureOr<T> Function(DecryptResult result) action,
+  }) async {
+    final result = await decryptBytes(
+      payload: payload,
+      keyAlias: keyAlias,
+      config: config,
+      promptMessage: promptMessage,
+    );
+    try {
+      return await action(result);
+    } finally {
+      final bytes = result.decryptedBytes;
+      if (bytes != null) {
+        zeroizeBytes(bytes);
+      }
+    }
   }
 
   /// The decryption algorithms [createKeys] can create a key for on this
@@ -495,6 +772,20 @@ class BiometricSignature {
     required String promptMessage,
     SimplePromptConfig? config,
   }) async {
+    final promptError = _validatePrompts(
+      promptMessage: promptMessage,
+      subtitle: config?.subtitle,
+      description: config?.description,
+      cancelButtonText: config?.cancelButtonText,
+      fallbackButtonText: config?.fallbackButtonText,
+    );
+    if (promptError != null) {
+      return SimplePromptResult(
+        success: false,
+        code: BiometricError.invalidInput,
+        error: promptError,
+      );
+    }
     return BiometricSignaturePlatform.instance.simplePrompt(
       promptMessage,
       config,

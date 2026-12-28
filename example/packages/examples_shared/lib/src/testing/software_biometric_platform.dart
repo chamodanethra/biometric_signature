@@ -81,6 +81,7 @@ class FakeKey {
     required this.useDeviceCredentials,
     required this.invalidatedByEnrollment,
     required this.decryptsClassically,
+    this.unlockedDeviceRequired = false,
     this.ecKey,
     this.rsaKey,
     this.mlDsaKey,
@@ -110,6 +111,13 @@ class FakeKey {
 
   /// `setInvalidatedByBiometricEnrollment` at creation.
   final bool invalidatedByEnrollment;
+
+  /// `unlockedDeviceRequired` at creation.
+  final bool unlockedDeviceRequired;
+
+  /// Simulates a pre-v11.1.0 key that only supports legacy RSAES-PKCS1-v1_5
+  /// decryption (for testing `DecryptConfig.allowLegacyRsaPkcs1`).
+  bool legacyRsaPkcs1Only = false;
 
   /// Whether the signing key decrypts RSA-OAEP or ECIES payloads, itself or
   /// through [decryptingKey]: when asked to at creation on Android, always
@@ -163,6 +171,10 @@ class FakeKey {
 
 /// A software implementation of [BiometricSignaturePlatform] with real
 /// cryptography, for tests and demos without a device.
+///
+/// **Demo/test only — not PCI-compliant:** stores software private keys and
+/// call logs unredacted in memory with no secure hardware or authentication
+/// enforcement. Never install or ship this fake in production apps.
 ///
 /// It mirrors each platform's observable behaviour (algorithms, hybrid
 /// mode, formats, error codes) but has no secure hardware and never
@@ -250,6 +262,10 @@ class SoftwareBiometricPlatform extends BiometricSignaturePlatform {
   /// decryption keys. Set it to `false` to mirror an app built without the
   /// plugin's native library, or a device where its self-test fails.
   bool xWingSupported;
+
+  /// Whether the simulated Android device supports `unlockedDeviceRequired`
+  /// (API 28+). Set to `false` to mirror API 23–27 devices.
+  bool androidSupportsUnlockedDeviceRequired = true;
 
   /// Simulate unavailable key inventory and bulk deletion.
   bool storeUnavailable = false;
@@ -511,6 +527,35 @@ class SoftwareBiometricPlatform extends BiometricSignaturePlatform {
     if (platform == DevicePlatform.other) {
       return error(BiometricError.notSupported, 'Unsupported platform');
     }
+    final aliasError = _validateCreateKeyAlias(keyAlias);
+    if (aliasError != null) {
+      return error(BiometricError.invalidInput, aliasError);
+    }
+    final requireHardwareBacked = config?.requireHardwareBacked ?? false;
+    final unlockedDeviceRequired = config?.unlockedDeviceRequired ?? false;
+    if (unlockedDeviceRequired &&
+        platform == DevicePlatform.android &&
+        !androidSupportsUnlockedDeviceRequired) {
+      return error(
+        BiometricError.notSupported,
+        'unlockedDeviceRequired requires Android 9 (API 28) or newer',
+      );
+    }
+    if (requireHardwareBacked) {
+      if (platform == DevicePlatform.windows) {
+        return error(
+          BiometricError.notSupported,
+          'Windows Hello does not expose hardware-backing guarantees',
+        );
+      }
+      if (platform == DevicePlatform.android &&
+          androidSecurityLevel == KeySecurityLevel.software) {
+        return error(
+          BiometricError.notSupported,
+          'Hardware-backed key storage is not available on this device',
+        );
+      }
+    }
     final attestationMode =
         config?.attestationMode ?? AttestationMode.enforceOnChallenge;
     bool allowsFallback({required bool transient}) => switch (attestationMode) {
@@ -565,6 +610,11 @@ class SoftwareBiometricPlatform extends BiometricSignaturePlatform {
     selection:
     for (final candidate in keyTypes) {
       if (!supportsKeyType(candidate)) continue;
+      if (requireHardwareBacked &&
+          platform.isApple &&
+          (candidate == KeyType.rsa2048 || candidate == KeyType.rsa3072)) {
+        continue;
+      }
       if (decryptionAlgorithms.isEmpty) {
         selectedType = candidate;
         break;
@@ -691,6 +741,7 @@ class SoftwareBiometricPlatform extends BiometricSignaturePlatform {
       useDeviceCredentials: config?.useDeviceCredentials ?? false,
       invalidatedByEnrollment:
           config?.setInvalidatedByBiometricEnrollment ?? true,
+      unlockedDeviceRequired: unlockedDeviceRequired,
       decryptsClassically:
           !xWing && (enableDecryption || platform.isApple) && _canDecrypt(type),
       ecKey: ecKey,
@@ -824,8 +875,10 @@ class SoftwareBiometricPlatform extends BiometricSignaturePlatform {
       'config': config,
       'promptMessage': promptMessage,
     }));
-    return _decrypt(keyAlias, asText: true, info: config?.info,
-        decodePayload: () {
+    return _decrypt(keyAlias,
+        asText: true,
+        info: config?.info,
+        allowLegacyRsaPkcs1: config?.allowLegacyRsaPkcs1, decodePayload: () {
       if (payload.trim().isEmpty) return (null, 'Payload is required');
       // Like the plugin, decode before touching the key, so malformed input,
       // or input that decodes to nothing, is invalidInput before any prompt.
@@ -856,6 +909,7 @@ class SoftwareBiometricPlatform extends BiometricSignaturePlatform {
       keyAlias,
       asText: false,
       info: config?.info,
+      allowLegacyRsaPkcs1: config?.allowLegacyRsaPkcs1,
       decodePayload: () => payload.isEmpty
           ? (null, 'Payload is required')
           : (Uint8List.fromList(payload), null),
@@ -869,6 +923,7 @@ class SoftwareBiometricPlatform extends BiometricSignaturePlatform {
     String? keyAlias, {
     required bool asText,
     required Uint8List? info,
+    required bool? allowLegacyRsaPkcs1,
     required (Uint8List?, String?) Function() decodePayload,
   }) async {
     await _delay();
@@ -959,6 +1014,12 @@ class SoftwareBiometricPlatform extends BiometricSignaturePlatform {
         : !key.isRsa;
     if (usesEcies && (data.length < 65 + 16 || data[0] != 0x04)) {
       return error(BiometricError.invalidInput, 'Invalid payload');
+    }
+    if (key.isRsa && key.legacyRsaPkcs1Only && allowLegacyRsaPkcs1 == false) {
+      return error(
+        BiometricError.notSupported,
+        'Legacy RSAES-PKCS1-v1_5 decryption is disabled',
+      );
     }
 
     Uint8List plain;
@@ -1115,6 +1176,35 @@ class SoftwareBiometricPlatform extends BiometricSignaturePlatform {
 }
 
 final RegExp _base64Payload = RegExp(r'^[A-Za-z0-9+/]*={0,2}$');
+final RegExp _unsafeAliasChars = RegExp(
+  r'[\x00-\x1f\x7f-\x9f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]',
+  unicode: true,
+);
+
+String? _validateCreateKeyAlias(String? keyAlias) {
+  if (keyAlias == null) return null;
+  if (keyAlias.isEmpty) {
+    return 'keyAlias must not be empty; pass null for the default alias';
+  }
+  if (keyAlias.codeUnits.contains(0)) {
+    return 'keyAlias must not contain NUL characters';
+  }
+  if (utf8.encode(keyAlias).length > 128) {
+    return 'keyAlias must be at most 128 UTF-8 bytes';
+  }
+  if (keyAlias.trim().isEmpty) {
+    return 'keyAlias must not be whitespace-only';
+  }
+  if (_unsafeAliasChars.hasMatch(keyAlias)) {
+    return 'keyAlias must not contain control or bidirectional override characters';
+  }
+  if (keyAlias.contains('/') ||
+      keyAlias.contains('\\') ||
+      keyAlias.contains('.')) {
+    return 'keyAlias must not contain path separators or dots';
+  }
+  return null;
+}
 
 /// Decodes a base64 payload the way the plugin does: whitespace, such as the
 /// line breaks of wrapped base64, is ignored, and any other character outside

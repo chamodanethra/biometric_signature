@@ -947,7 +947,9 @@ void main() {
       await api.createKeys();
       expect(await sign(''), BiometricError.invalidInput);
       expect(await sign('  '), BiometricError.success);
-      expect(await decrypt(''), BiometricError.notAvailable);
+      // Dart-side input validation rejects empty decrypt payloads on all platforms.
+      expect(await decrypt(''), BiometricError.invalidInput);
+      expect(await decrypt('AAAA'), BiometricError.notAvailable);
     });
 
     test('publicKeyBytes differ per platform; publicKey is always SPKI',
@@ -1340,5 +1342,109 @@ void main() {
     await api.biometricAuthAvailable(biometricStrength: BiometricStrength.weak);
     expect(fake.lastBiometricStrength, BiometricStrength.weak);
     expect(fake.calls.last.method, 'biometricAuthAvailable');
+  });
+
+  group('PCI DSS policy controls and alias validation', () {
+    test('createKeys rejects unsafe aliases', () async {
+      install(DevicePlatform.android);
+      for (final alias in [
+        '   ',
+        'a/b',
+        r'a\b',
+        '.',
+        '..',
+        'a.b',
+        'a\u202eb'
+      ]) {
+        final r = await api.createKeys(keyAlias: alias);
+        expect(r.code, BiometricError.invalidInput, reason: alias);
+      }
+    });
+
+    test('requireHardwareBacked enforces backing per platform', () async {
+      install(DevicePlatform.windows);
+      expect(
+        (await api.createKeys(
+          config: CreateKeysConfig(
+            keyTypes: [KeyType.rsa2048],
+            requireHardwareBacked: true,
+          ),
+        ))
+            .code,
+        BiometricError.notSupported,
+      );
+
+      install(DevicePlatform.android);
+      fake.androidSecurityLevel = KeySecurityLevel.software;
+      expect(
+        (await api.createKeys(
+          config: CreateKeysConfig(
+            keyTypes: [KeyType.ecdsaP256],
+            requireHardwareBacked: true,
+          ),
+        ))
+            .code,
+        BiometricError.notSupported,
+      );
+
+      install(DevicePlatform.ios);
+      expect(
+        (await api.createKeys(
+          config: CreateKeysConfig(
+            keyTypes: [KeyType.rsa2048],
+            requireHardwareBacked: true,
+          ),
+        ))
+            .code,
+        BiometricError.notSupported,
+      );
+      final ec = await api.createKeys(
+        config: CreateKeysConfig(
+          keyTypes: [KeyType.rsa2048, KeyType.ecdsaP256],
+          requireHardwareBacked: true,
+        ),
+      );
+      expect(ec.code, BiometricError.success);
+      expect(ec.keyType, KeyType.ecdsaP256);
+    });
+
+    test('unlockedDeviceRequired is recorded and enforced on old Android',
+        () async {
+      install(DevicePlatform.android);
+      fake.androidSupportsUnlockedDeviceRequired = false;
+      expect(
+        (await api.createKeys(
+          config: CreateKeysConfig(unlockedDeviceRequired: true),
+        ))
+            .code,
+        BiometricError.notSupported,
+      );
+      fake.androidSupportsUnlockedDeviceRequired = true;
+      final created = await api.createKeys(
+        keyAlias: 'unlocked',
+        config: CreateKeysConfig(unlockedDeviceRequired: true),
+      );
+      expect(created.code, BiometricError.success);
+      expect(fake.keyFor('unlocked')?.unlockedDeviceRequired, isTrue);
+    });
+
+    test('allowLegacyRsaPkcs1: false rejects simulated legacy PKCS1 key',
+        () async {
+      install(DevicePlatform.android);
+      await api.createKeys(
+        keyAlias: 'legacy_rsa',
+        config: CreateKeysConfig(
+          keyTypes: [KeyType.rsa2048],
+          decryptionAlgorithms: [DecryptionAlgorithm.classical],
+        ),
+      );
+      fake.keyFor('legacy_rsa')!.legacyRsaPkcs1Only = true;
+      final denied = await api.decryptBytes(
+        payload: Uint8List.fromList([1, 2, 3]),
+        keyAlias: 'legacy_rsa',
+        config: DecryptConfig(allowLegacyRsaPkcs1: false),
+      );
+      expect(denied.code, BiometricError.notSupported);
+    });
   });
 }

@@ -858,7 +858,9 @@ class CreateKeysConfig {
     const bool* require_authentication,
     const std::vector<uint8_t>* attestation_challenge,
     const AttestationMode* attestation_mode,
-    const std::string* fallback_button_text);
+    const std::string* fallback_button_text,
+    const bool* require_hardware_backed,
+    const bool* unlocked_device_required);
 
   // The key types `createKeys` may create, in order of preference.
   // Defaults to `[KeyType.rsa2048]`.
@@ -1059,6 +1061,35 @@ class CreateKeysConfig {
   void set_fallback_button_text(const std::string_view* value_arg);
   void set_fallback_button_text(std::string_view value_arg);
 
+  // [All platforms] When `true`, fail closed with [BiometricError.notSupported]
+  // if hardware-backed key storage cannot be ensured.
+  //
+  // Defaults to `null` (treated as `false`) for backward compatibility.
+  // - **Android**: rejects [KeySecurityLevel.software] signing keys and
+  //   non-hardware-backed wrap keys.
+  // - **iOS/macOS**: skips software-wrapped [KeyType.rsa2048] and
+  //   [KeyType.rsa3072] keys and requires Secure Enclave backing.
+  // - **Windows**: always fails closed because Windows Hello does not expose
+  //   whether a key is TPM-backed.
+  const bool* require_hardware_backed() const;
+  void set_require_hardware_backed(const bool* value_arg);
+  void set_require_hardware_backed(bool value_arg);
+
+  // [Android/iOS/macOS] When `true`, require the device to be unlocked to use
+  // the key.
+  //
+  // Defaults to `null` (treated as `false`) for backward compatibility.
+  // - **Android**: sets `setUnlockedDeviceRequired(true)` on signing and wrap
+  //   keys on API 28+, and fails closed with [BiometricError.notSupported] on
+  //   API < 28.
+  // - **iOS/macOS**: uses `kSecAttrAccessibleWhenUnlockedThisDeviceOnly` for
+  //   non-interactive keys instead of
+  //   `kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly`.
+  // - **Windows**: inherently requires an interactive unlocked session.
+  const bool* unlocked_device_required() const;
+  void set_unlocked_device_required(const bool* value_arg);
+  void set_unlocked_device_required(bool value_arg);
+
  private:
   static CreateKeysConfig FromEncodableList(const flutter::EncodableList& list);
   flutter::EncodableList ToEncodableList() const;
@@ -1077,6 +1108,8 @@ class CreateKeysConfig {
   std::optional<std::vector<uint8_t>> attestation_challenge_;
   std::optional<AttestationMode> attestation_mode_;
   std::optional<std::string> fallback_button_text_;
+  std::optional<bool> require_hardware_backed_;
+  std::optional<bool> unlocked_device_required_;
 };
 
 
@@ -1164,7 +1197,8 @@ class DecryptConfig {
     const std::string* cancel_button_text,
     const bool* allow_device_credentials,
     const std::vector<uint8_t>* info,
-    const std::string* fallback_button_text);
+    const std::string* fallback_button_text,
+    const bool* allow_legacy_rsa_pkcs1);
 
   // [Android] Subtitle text for the biometric prompt.
   const std::string* prompt_subtitle() const;
@@ -1215,6 +1249,16 @@ class DecryptConfig {
   void set_fallback_button_text(const std::string_view* value_arg);
   void set_fallback_button_text(std::string_view value_arg);
 
+  // [Android/iOS/macOS] Controls whether legacy RSAES-PKCS1-v1_5 decryption
+  // fallback is permitted for keys created before OAEP-only enforcement.
+  //
+  // Defaults to `null` (preserves legacy pre-v11.1.0 compatibility). When set
+  // to `false`, RSAES-PKCS1-v1_5 decryption fallback is strictly disabled even
+  // for legacy keys, reducing exposure to padding-oracle attacks.
+  const bool* allow_legacy_rsa_pkcs1() const;
+  void set_allow_legacy_rsa_pkcs1(const bool* value_arg);
+  void set_allow_legacy_rsa_pkcs1(bool value_arg);
+
  private:
   static DecryptConfig FromEncodableList(const flutter::EncodableList& list);
   flutter::EncodableList ToEncodableList() const;
@@ -1226,6 +1270,7 @@ class DecryptConfig {
   std::optional<bool> allow_device_credentials_;
   std::optional<std::vector<uint8_t>> info_;
   std::optional<std::string> fallback_button_text_;
+  std::optional<bool> allow_legacy_rsa_pkcs1_;
 };
 
 

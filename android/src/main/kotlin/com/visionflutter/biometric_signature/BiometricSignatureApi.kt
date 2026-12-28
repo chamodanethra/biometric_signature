@@ -1126,7 +1126,34 @@ data class CreateKeysConfig (
    * button returns [BiometricError.userFallback].
    * Ignored when [useDeviceCredentials] is true or the label is blank.
    */
-  val fallbackButtonText: String? = null
+  val fallbackButtonText: String? = null,
+  /**
+   * [All platforms] When `true`, fail closed with [BiometricError.notSupported]
+   * if hardware-backed key storage cannot be ensured.
+   *
+   * Defaults to `null` (treated as `false`) for backward compatibility.
+   * - **Android**: rejects [KeySecurityLevel.software] signing keys and
+   *   non-hardware-backed wrap keys.
+   * - **iOS/macOS**: skips software-wrapped [KeyType.rsa2048] and
+   *   [KeyType.rsa3072] keys and requires Secure Enclave backing.
+   * - **Windows**: always fails closed because Windows Hello does not expose
+   *   whether a key is TPM-backed.
+   */
+  val requireHardwareBacked: Boolean? = null,
+  /**
+   * [Android/iOS/macOS] When `true`, require the device to be unlocked to use
+   * the key.
+   *
+   * Defaults to `null` (treated as `false`) for backward compatibility.
+   * - **Android**: sets `setUnlockedDeviceRequired(true)` on signing and wrap
+   *   keys on API 28+, and fails closed with [BiometricError.notSupported] on
+   *   API < 28.
+   * - **iOS/macOS**: uses `kSecAttrAccessibleWhenUnlockedThisDeviceOnly` for
+   *   non-interactive keys instead of
+   *   `kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly`.
+   * - **Windows**: inherently requires an interactive unlocked session.
+   */
+  val unlockedDeviceRequired: Boolean? = null
 )
  {
   companion object {
@@ -1144,7 +1171,9 @@ data class CreateKeysConfig (
       val attestationChallenge = pigeonVar_list[10] as ByteArray?
       val attestationMode = pigeonVar_list[11] as AttestationMode?
       val fallbackButtonText = pigeonVar_list[12] as String?
-      return CreateKeysConfig(keyTypes, enforceBiometric, setInvalidatedByBiometricEnrollment, useDeviceCredentials, decryptionAlgorithms, promptSubtitle, promptDescription, cancelButtonText, failIfExists, requireAuthentication, attestationChallenge, attestationMode, fallbackButtonText)
+      val requireHardwareBacked = pigeonVar_list[13] as Boolean?
+      val unlockedDeviceRequired = pigeonVar_list[14] as Boolean?
+      return CreateKeysConfig(keyTypes, enforceBiometric, setInvalidatedByBiometricEnrollment, useDeviceCredentials, decryptionAlgorithms, promptSubtitle, promptDescription, cancelButtonText, failIfExists, requireAuthentication, attestationChallenge, attestationMode, fallbackButtonText, requireHardwareBacked, unlockedDeviceRequired)
     }
   }
   fun toList(): List<Any?> {
@@ -1162,6 +1191,8 @@ data class CreateKeysConfig (
       attestationChallenge,
       attestationMode,
       fallbackButtonText,
+      requireHardwareBacked,
+      unlockedDeviceRequired,
     )
   }
   override fun equals(other: Any?): Boolean {
@@ -1290,7 +1321,16 @@ data class DecryptConfig (
    * Apple requires a known biometric-only key and ignores this label during
    * legacy RSA migration or X-Wing decryption.
    */
-  val fallbackButtonText: String? = null
+  val fallbackButtonText: String? = null,
+  /**
+   * [Android/iOS/macOS] Controls whether legacy RSAES-PKCS1-v1_5 decryption
+   * fallback is permitted for keys created before OAEP-only enforcement.
+   *
+   * Defaults to `null` (preserves legacy pre-v11.1.0 compatibility). When set
+   * to `false`, RSAES-PKCS1-v1_5 decryption fallback is strictly disabled even
+   * for legacy keys, reducing exposure to padding-oracle attacks.
+   */
+  val allowLegacyRsaPkcs1: Boolean? = null
 )
  {
   companion object {
@@ -1301,7 +1341,8 @@ data class DecryptConfig (
       val allowDeviceCredentials = pigeonVar_list[3] as Boolean?
       val info = pigeonVar_list[4] as ByteArray?
       val fallbackButtonText = pigeonVar_list[5] as String?
-      return DecryptConfig(promptSubtitle, promptDescription, cancelButtonText, allowDeviceCredentials, info, fallbackButtonText)
+      val allowLegacyRsaPkcs1 = pigeonVar_list[6] as Boolean?
+      return DecryptConfig(promptSubtitle, promptDescription, cancelButtonText, allowDeviceCredentials, info, fallbackButtonText, allowLegacyRsaPkcs1)
     }
   }
   fun toList(): List<Any?> {
@@ -1312,6 +1353,7 @@ data class DecryptConfig (
       allowDeviceCredentials,
       info,
       fallbackButtonText,
+      allowLegacyRsaPkcs1,
     )
   }
   override fun equals(other: Any?): Boolean {

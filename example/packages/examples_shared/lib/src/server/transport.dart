@@ -90,6 +90,10 @@ class WireEntry {
 }
 
 /// The list of round trips, newest last. Notifies listeners on changes.
+///
+/// **Demo only — not PCI-redacted:** entries store full unredacted request and
+/// response JSON in memory (including payloads, keys, or signatures). Do not
+/// use in production or pass PAN/SAD/sensitive secrets through it.
 class WireLog with Observable {
   /// Creates a log keeping at most [maxEntries].
   WireLog({this.maxEntries = 200});

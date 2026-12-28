@@ -925,6 +925,8 @@ class CreateKeysConfig {
     this.attestationChallenge,
     this.attestationMode,
     this.fallbackButtonText,
+    this.requireHardwareBacked,
+    this.unlockedDeviceRequired,
   });
 
   /// The key types `createKeys` may create, in order of preference.
@@ -1100,6 +1102,31 @@ class CreateKeysConfig {
   /// Ignored when [useDeviceCredentials] is true or the label is blank.
   String? fallbackButtonText;
 
+  /// [All platforms] When `true`, fail closed with [BiometricError.notSupported]
+  /// if hardware-backed key storage cannot be ensured.
+  ///
+  /// Defaults to `null` (treated as `false`) for backward compatibility.
+  /// - **Android**: rejects [KeySecurityLevel.software] signing keys and
+  ///   non-hardware-backed wrap keys.
+  /// - **iOS/macOS**: skips software-wrapped [KeyType.rsa2048] and
+  ///   [KeyType.rsa3072] keys and requires Secure Enclave backing.
+  /// - **Windows**: always fails closed because Windows Hello does not expose
+  ///   whether a key is TPM-backed.
+  bool? requireHardwareBacked;
+
+  /// [Android/iOS/macOS] When `true`, require the device to be unlocked to use
+  /// the key.
+  ///
+  /// Defaults to `null` (treated as `false`) for backward compatibility.
+  /// - **Android**: sets `setUnlockedDeviceRequired(true)` on signing and wrap
+  ///   keys on API 28+, and fails closed with [BiometricError.notSupported] on
+  ///   API < 28.
+  /// - **iOS/macOS**: uses `kSecAttrAccessibleWhenUnlockedThisDeviceOnly` for
+  ///   non-interactive keys instead of
+  ///   `kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly`.
+  /// - **Windows**: inherently requires an interactive unlocked session.
+  bool? unlockedDeviceRequired;
+
   List<Object?> _toList() {
     return <Object?>[
       keyTypes,
@@ -1115,6 +1142,8 @@ class CreateKeysConfig {
       attestationChallenge,
       attestationMode,
       fallbackButtonText,
+      requireHardwareBacked,
+      unlockedDeviceRequired,
     ];
   }
 
@@ -1139,6 +1168,8 @@ class CreateKeysConfig {
       attestationChallenge: result[10] as Uint8List?,
       attestationMode: result[11] as AttestationMode?,
       fallbackButtonText: result[12] as String?,
+      requireHardwareBacked: result[13] as bool?,
+      unlockedDeviceRequired: result[14] as bool?,
     );
   }
 
@@ -1250,6 +1281,7 @@ class DecryptConfig {
     this.allowDeviceCredentials,
     this.info,
     this.fallbackButtonText,
+    this.allowLegacyRsaPkcs1,
   });
 
   /// [Android] Subtitle text for the biometric prompt.
@@ -1289,6 +1321,14 @@ class DecryptConfig {
   /// legacy RSA migration or X-Wing decryption.
   String? fallbackButtonText;
 
+  /// [Android/iOS/macOS] Controls whether legacy RSAES-PKCS1-v1_5 decryption
+  /// fallback is permitted for keys created before OAEP-only enforcement.
+  ///
+  /// Defaults to `null` (preserves legacy pre-v11.1.0 compatibility). When set
+  /// to `false`, RSAES-PKCS1-v1_5 decryption fallback is strictly disabled even
+  /// for legacy keys, reducing exposure to padding-oracle attacks.
+  bool? allowLegacyRsaPkcs1;
+
   List<Object?> _toList() {
     return <Object?>[
       promptSubtitle,
@@ -1297,6 +1337,7 @@ class DecryptConfig {
       allowDeviceCredentials,
       info,
       fallbackButtonText,
+      allowLegacyRsaPkcs1,
     ];
   }
 
@@ -1313,6 +1354,7 @@ class DecryptConfig {
       allowDeviceCredentials: result[3] as bool?,
       info: result[4] as Uint8List?,
       fallbackButtonText: result[5] as String?,
+      allowLegacyRsaPkcs1: result[6] as bool?,
     );
   }
 

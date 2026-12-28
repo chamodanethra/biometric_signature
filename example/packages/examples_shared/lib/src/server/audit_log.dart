@@ -63,6 +63,10 @@ class AuditEntry {
 }
 
 /// An append-only audit log, optionally persisted to a [KeyValueStore].
+///
+/// **Demo only — not PCI-redacted:** entries persist verbatim `detail` strings
+/// without redaction or tamper-evidence. Do not use as a PCI DSS Req 10 audit
+/// log or record PAN/SAD/keys/plaintexts in production.
 class AuditLog with Observable {
   /// Creates a log. With [store], call [load] once at startup.
   AuditLog({
