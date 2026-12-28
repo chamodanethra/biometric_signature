@@ -182,6 +182,25 @@ Any of these can have an **X-Wing decryption key** beside it (created with `Decr
 
     Verification **must not** be performed on the client.
 
+### PCI DSS v4.0.1 & Security Compliance
+
+`biometric_signature` is a client-side cryptographic Flutter plugin, **not** a
+certified Cardholder Data Environment (CDE) or validated payment application.
+PCI DSS v4.0.1 certifies the full merchant or service-provider environment
+(host app, backend APIs, KMS/HSM, networks, and processes).
+
+To support QSA reviews and PCI SSF secure-development alignment, this
+repository provides:
+
+- **[`docs/PCI_DSS_COMPLIANCE.md`](docs/PCI_DSS_COMPLIANCE.md)** — PCI DSS
+  v4.0.1 requirement mapping (Req 3, 4, 6, 8, 10, 12), full cryptographic
+  inventory, shared responsibility matrix, third-party/vendored software
+  inventory, Req 12.3.4 known limitations & TRA guidance, and a hardened
+  integration checklist.
+- **[`SECURITY.md`](SECURITY.md)** — private vulnerability disclosure policy,
+  supported versions, target SLAs, X-Wing preview scope, and supply-chain
+  verification instructions (`tool/check_security_supply_chain.sh --sbom`).
+
 
 
 ## Backend Verification
