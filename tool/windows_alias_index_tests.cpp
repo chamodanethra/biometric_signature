@@ -149,6 +149,16 @@ void EmbeddedNulAndEmptyMarkersAreRejected() {
   const std::wstring nul_marker(L"abc\0def", 7);
   const std::wstring empty_marker;
 
+  AliasMarkers collected;
+  const auto read_setting = [&](const std::wstring& key) {
+    CollectSettingsAlias(key.c_str(), key.size(), collected);
+  };
+  read_setting(L"other-app-setting");
+  read_setting(kAliasMarkerPrefix + L"__default__");
+  ExpectFailure([&] { read_setting(kAliasMarkerPrefix + nul_marker); });
+  ExpectFailure([&] { read_setting(kAliasMarkerPrefix); });
+  assert(collected == AliasMarkers{L"__default__"});
+
   registry.markers.insert(L"abc");
   registry.markers.insert(L"keep");
   settings.markers.insert(L"abc");
@@ -167,9 +177,8 @@ void EmbeddedNulAndEmptyMarkersAreRejected() {
 
 void DefaultAndTempMutationSentinelsDoNotCollideAndLockConcurrently() {
   const auto default_key = AliasMutationKeyFor(std::nullopt);
-  const auto dunder_key =
-      AliasMutationKeyFor(AliasMarkerFor(nullptr) ? std::nullopt
-                                                  : std::optional<std::wstring>(L"__default__"));
+  const std::string dunder_default = "__default__";
+  const auto dunder_key = AliasMutationKeyFor(AliasMarkerFor(&dunder_default));
   const std::string literal_default = "default:";
   const auto literal_key = AliasMutationKeyFor(AliasMarkerFor(&literal_default));
   assert(default_key != dunder_key);
@@ -202,10 +211,8 @@ void DefaultAndTempMutationSentinelsDoNotCollideAndLockConcurrently() {
   std::thread t1(worker);
   std::thread t2(worker);
   go.store(true, std::memory_order_release);
-  while (acquired.load(std::memory_order_relaxed) == 0) {
-    std::this_thread::yield();
-  }
-  while (rejected.load(std::memory_order_relaxed) == 0) {
+  // Release both workers even if the lock regresses and both acquire it.
+  while (acquired.load() + rejected.load() < 2) {
     std::this_thread::yield();
   }
   release.store(true, std::memory_order_release);

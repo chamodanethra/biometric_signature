@@ -277,7 +277,8 @@ enum AppleKeyPolicy {
         if alias.utf8.count > 128 {
             return "keyAlias must be at most 128 UTF-8 bytes"
         }
-        if alias.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+        // Match Dart's String.trim, including a byte-order mark.
+        if alias.unicodeScalars.allSatisfy({ $0.properties.isWhitespace || $0.value == 0xFEFF }) {
             return "keyAlias must not be whitespace-only"
         }
         for scalar in alias.unicodeScalars {
@@ -289,9 +290,9 @@ enum AppleKeyPolicy {
             if isControl || isBidi {
                 return "keyAlias must not contain control or bidirectional override characters"
             }
-        }
-        if alias.contains("/") || alias.contains("\\") || alias.contains(".") {
-            return "keyAlias must not contain path separators or dots"
+            if scalar == "/" || scalar == "\\" || scalar == "." {
+                return "keyAlias must not contain path separators or dots"
+            }
         }
         return nil
     }

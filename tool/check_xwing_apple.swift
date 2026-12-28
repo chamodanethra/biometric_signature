@@ -117,6 +117,11 @@ struct CheckXWingApple {
             throw CheckFailure("SecureMemory.zero([UInt8]) failed")
         }
         #if BSIG_XWING_PORTABLE
+        var output = [UInt8](repeating: 0xA5, count: Int(BSIG_XWING_SHARED_SECRET_BYTES))
+        guard bsig_xwing_decapsulate(nil, nil, nil, &output) == BSIG_XWING_ERR_INTERNAL,
+              output.allSatisfy({ $0 == 0 }) else {
+            throw CheckFailure("Invalid input must clear the X-Wing output buffer")
+        }
         var hpke = HPKEKeys(
             sharedSecret: Data(repeating: 0x11, count: 32),
             info: Data("hygiene".utf8)

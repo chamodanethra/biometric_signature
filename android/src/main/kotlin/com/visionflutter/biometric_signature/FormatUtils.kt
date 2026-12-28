@@ -56,9 +56,17 @@ object FormatUtils {
     }
 
     fun hexToBytes(hex: String): ByteArray {
-        val cleanHex = if (hex.length % 2 != 0) "0$hex" else hex
-        return cleanHex.chunked(2)
-            .map { it.toInt(16).toByte() }
-            .toByteArray()
+        require(hex.length % 2 == 0) { "Invalid hex payload" }
+        // Avoid allocating a list of millions of two-character strings.
+        return ByteArray(hex.length / 2) { i ->
+            ((hexDigit(hex[2 * i]) shl 4) or hexDigit(hex[2 * i + 1])).toByte()
+        }
+    }
+
+    private fun hexDigit(char: Char): Int = when (char) {
+        in '0'..'9' -> char - '0'
+        in 'A'..'F' -> char - 'A' + 10
+        in 'a'..'f' -> char - 'a' + 10
+        else -> throw IllegalArgumentException("Invalid hex payload")
     }
 }

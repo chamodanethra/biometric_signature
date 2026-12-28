@@ -60,11 +60,11 @@ object Constants {
      */
     fun validateNewKeyAlias(userAlias: String?): String? {
         if (userAlias == null) return null
-        if (userAlias.isEmpty()) return "Invalid key alias"
+        if (userAlias.isEmpty() || userAlias.length > MAX_KEY_ALIAS_UTF8_BYTES) return "Invalid key alias"
         if (userAlias.toByteArray(Charsets.UTF_8).size > MAX_KEY_ALIAS_UTF8_BYTES) {
             return "Invalid key alias"
         }
-        if (userAlias.trim().isEmpty()) return "Invalid key alias"
+        if (userAlias.all { it.isWhitespace() || it == '\uFEFF' }) return "Invalid key alias"
         if (UNSAFE_ALIAS_CHARS.containsMatchIn(userAlias)) return "Invalid key alias"
         if ('/' in userAlias || '\\' in userAlias || '.' in userAlias) return "Invalid key alias"
         return null

@@ -1,11 +1,15 @@
 package com.visionflutter.biometric_signature
 
 import java.io.File
+import java.nio.file.Files
+import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
+import org.junit.Assume.assumeTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
@@ -26,6 +30,7 @@ class SecurityHardeningTest {
         val invalidAliases = listOf(
             "",
             "   ",
+            " \uFEFF ",
             "\t\n",
             "a".repeat(Constants.MAX_KEY_ALIAS_UTF8_BYTES + 1),
             "é".repeat(65), // 130 UTF-8 bytes
@@ -62,6 +67,65 @@ class SecurityHardeningTest {
         assertFalse(safeKeyFilename("biometric_ec_wrapped_a\rb.bin"))
         assertFalse(safeKeyFilename("biometric_ec_wrapped_a\u007Fb.bin"))
         assertFalse(safeKeyFilename("biometric_ec_wrapped_a\u0085b.bin"))
+    }
+
+    @Test
+    fun `legacy aliases can still read EC and X-Wing records without accepting paths`() {
+        assumeTrue("Requires Android-style filenames", File.separatorChar == '/')
+        val legacy = scratch.newFolder("legacy")
+        val current = scratch.newFolder("current")
+        for (alias in listOf("a\\b", "a\nb", "a\u007fb")) {
+            val name = Constants.ecWrappedFilename(alias)
+            File(legacy, name).writeText("legacy")
+            assertFalse(safeKeyFilename(name))
+            assertEquals("legacy", findEcFile(name, current, legacy)?.readText())
+            File(current, name).writeText("current")
+            assertEquals("current", findEcFile(name, current, legacy)?.readText())
+
+            val record = File(current, legacyXWingRecordFilename(alias)!!)
+            assertEquals(setOf(alias), xWingAliasesFrom(emptySet(), listOf(record)))
+        }
+        for (name in listOf(".", "..", "../other", "a/b", "a\u0000b", "a".repeat(252))) {
+            assertFalse(safeStoredKeyFilename(name))
+            assertNull(findEcFile(name, current, legacy))
+        }
+    }
+
+    @Test
+    fun `bulk cleanup only wipes managed EC records and temporary files`() {
+        val dir = scratch.newFolder("keys")
+        for (alias in listOf(null, "example", "a.b")) {
+            for (name in listOf(Constants.ecWrappedFilename(alias), Constants.ecPubFilename(alias))) {
+                File(dir, name).writeText("key")
+                File(dir, "$name.tmp").writeText("staged")
+            }
+        }
+        val unrelated = File(dir, "biometric_ec_public.bin").apply { writeText("keep") }
+        val other = File(dir, "biometric_ec_wrapped_notes.txt").apply { writeText("notes") }
+        deleteAllEcFiles(dir)
+        assertEquals(setOf(unrelated, other), dir.listFiles()!!.toSet())
+        assertEquals("keep", unrelated.readText())
+        assertEquals("notes", other.readText())
+    }
+
+    @Test
+    fun `lookup and cleanup never follow symlinks to other app files`() {
+        assumeTrue("Requires POSIX symlinks", File.separatorChar == '/')
+        val dir = scratch.newFolder("keys")
+        val unrelated = File(dir, "other").apply { writeText("keep") }
+        val link = File(dir, Constants.ecPubFilename("link"))
+        Files.createSymbolicLink(link.toPath(), unrelated.toPath())
+        assertThrows(IllegalArgumentException::class.java) { findEcFile(link.name, dir, dir) }
+        deleteAllEcFiles(dir)
+        assertEquals("keep", unrelated.readText())
+    }
+
+    @Test
+    fun `hex ciphertext requires complete byte pairs of ASCII digits`() {
+        assertArrayEquals(byteArrayOf(0, 26, -1), FormatUtils.hexToBytes("001afF"))
+        for (invalid in listOf("1", "abc", "+1", "-0", "gg", "０１", "0 ")) {
+            assertThrows(IllegalArgumentException::class.java) { FormatUtils.hexToBytes(invalid) }
+        }
     }
 
     @Test

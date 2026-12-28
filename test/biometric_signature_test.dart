@@ -2045,6 +2045,9 @@ void main() {
         'line1\nline2',
         'bad\x00prompt',
         'bad\x7fprompt',
+        'bad\u0085prompt',
+        'bad\u2028prompt',
+        'bad\u2029prompt',
         'bad\u202eprompt',
         'a' * 513,
       ];
@@ -2153,6 +2156,23 @@ void main() {
         throwsStateError,
       );
       expect(seenOnError, [0, 0]);
+    });
+
+    test('clears the original buffer after an async callback replaces it',
+        () async {
+      late Uint8List original;
+      final replacement = Uint8List.fromList([42]);
+      await biometricSignature.withDecryptedBytes<void>(
+        payload: Uint8List.fromList([1, 2]),
+        action: (result) async {
+          original = result.decryptedBytes!;
+          result.decryptedBytes = replacement;
+          await Future<void>.delayed(Duration.zero);
+          expect(original, [2, 1]);
+        },
+      );
+      expect(original, [0, 0]);
+      expect(replacement, [42]);
     });
 
     test('sanitizes unexpected PlatformException during legacy alias lookup',

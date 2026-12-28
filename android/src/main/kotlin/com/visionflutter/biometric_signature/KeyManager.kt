@@ -533,9 +533,9 @@ class KeyManager(private val appContext: Context, private val fileIO: FileIOHelp
      *
      * Keystore failures surface as ProviderException (StrongBoxUnavailableException
      * included) wrapping an android.security.KeyStoreException, and become a
-     * [KeyAttestationException]. Its message carries the whole cause chain
-     * because the useful text — e.g. the remote key provisioning status — sits on
-     * inner causes. Anything else (e.g. an invalid parameter) is returned
+     * [KeyAttestationException]. Keep the cause chain internal and report
+     * only the failure category and, if available, the Keystore error code.
+     * Anything else (e.g. an invalid parameter) is returned
      * unchanged, so the generic error mapping classifies it exactly as it would
      * without a challenge.
      */
@@ -627,7 +627,7 @@ class KeyManager(private val appContext: Context, private val fileIO: FileIOHelp
      * Returns the effective [KeySecurityLevel] of a keystore-stored secret key,
      * or `null` if its metadata cannot be read.
      */
-    internal fun secretKeySecurityLevel(secretKey: javax.crypto.SecretKey): KeySecurityLevel? {
+    internal fun secretKeySecurityLevel(secretKey: SecretKey): KeySecurityLevel? {
         val info = try {
             SecretKeyFactory.getInstance(secretKey.algorithm, Constants.KEYSTORE_PROVIDER)
                 .getKeySpec(secretKey, android.security.keystore.KeyInfo::class.java)
@@ -647,7 +647,7 @@ class KeyManager(private val appContext: Context, private val fileIO: FileIOHelp
 
     internal fun masterKeySecurityLevel(keyAlias: String?): KeySecurityLevel? {
         val keyStore = KeyStore.getInstance(Constants.KEYSTORE_PROVIDER).apply { load(null) }
-        val secretKey = keyStore.getKey(Constants.masterKeyAlias(keyAlias), null) as? javax.crypto.SecretKey
+        val secretKey = keyStore.getKey(Constants.masterKeyAlias(keyAlias), null) as? SecretKey
             ?: return null
         return secretKeySecurityLevel(secretKey)
     }

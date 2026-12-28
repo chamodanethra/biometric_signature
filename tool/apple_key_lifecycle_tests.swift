@@ -263,6 +263,7 @@ struct AppleKeyLifecycleTests {
         let invalid: [String] = [
             "",
             "   ",
+            " \u{FEFF}",
             "\t\n",
             "a\u{0000}b",
             "line\nbreak",
@@ -275,6 +276,8 @@ struct AppleKeyLifecycleTests {
             "alm\u{061C}txt",
             "lrm\u{200E}txt",
             "a/b",
+            "a/\u{0301}b",
+            "key.\u{0301}v1",
             "a\\b",
             "..",
             "key.v1",

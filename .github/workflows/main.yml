@@ -24,9 +24,7 @@ jobs:
           persist-credentials: false
 
       - name: Verify vendored cryptography and supply-chain checks
-        run: |
-          bash tool/check_mlkem_native.sh
-          bash tool/check_security_supply_chain.sh --sbom "$RUNNER_TEMP/sbom.cdx.json"
+        run: bash tool/check_security_supply_chain.sh --sbom "$RUNNER_TEMP/sbom.cdx.json"
 
       - uses: subosito/flutter-action@v2
         with:

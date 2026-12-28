@@ -74,7 +74,7 @@ private enum Constants {
 }
 
 // MARK: - Domain State (biometry change detection)
-private enum DomainState {
+enum DomainState {
 #if os(macOS)
     static var service: String { "\(Constants.appPrefix).domain_state" }
     private static let legacyUnscopedService = "com.visionflutter.biometric_signature.domain_state"
@@ -101,14 +101,11 @@ private enum DomainState {
         return q
     }
 
-    @discardableResult
-    static func saveCurrent(_ userAlias: String?) -> Bool {
-        let ctx = LAContext()
-        var err: NSError?
-        guard ctx.canEvaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, error: &err) else {
-            return true
-        }
-        guard let state = ctx.evaluatedPolicyDomainState else { return false }
+    static func saveCurrent(_ userAlias: String?, context: LAContext = LAContext()) -> Bool {
+        // Only enrollment-bound keys reach this call. Without a snapshot
+        // we cannot report a subsequent change in enrollment.
+        guard context.canEvaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, error: nil),
+              let state = context.evaluatedPolicyDomainState else { return false }
 
         let base = query(userAlias, dataProtection: Constants.useDataProtectionOnMac)
         let attrs: [String: Any] = [
@@ -1641,6 +1638,15 @@ public class BiometricSignaturePlugin: NSObject, FlutterPlugin, BiometricSignatu
         let decryptionAlgorithm: DecryptionAlgorithm?
     }
 
+    static func isHardwareBacked(_ type: KeyType) -> Bool {
+        switch type {
+        case .ecdsaP256, .mlDsa65, .mlDsa87:
+            return true
+        case .rsa2048, .rsa3072, .ecdsaP384:
+            return false
+        }
+    }
+
     /// Picks what `createKeys` creates from its two preference lists.
     ///
     /// The key type decides first: the result is the first of `keyTypes` the
@@ -1653,15 +1659,6 @@ public class BiometricSignaturePlugin: NSObject, FlutterPlugin, BiometricSignatu
     /// The checks are only made when the answer matters: the first ML-DSA
     /// check generates a throwaway Secure Enclave key, and the first X-Wing
     /// check runs its self-tests.
-    static func isHardwareBacked(_ type: KeyType) -> Bool {
-        switch type {
-        case .ecdsaP256, .mlDsa65, .mlDsa87:
-            return true
-        case .rsa2048, .rsa3072, .ecdsaP384:
-            return false
-        }
-    }
-
     static func selectKey(
         keyTypes: [KeyType],
         decryptionAlgorithms: [DecryptionAlgorithm],
@@ -2903,7 +2900,7 @@ public class BiometricSignaturePlugin: NSObject, FlutterPlugin, BiometricSignatu
         case .base64, .raw:
             return decodeBase64(payload)
         case .hex:
-            return parseHex(payload)
+            return Self.parseHex(payload)
         }
     }
 
@@ -2916,15 +2913,25 @@ public class BiometricSignaturePlugin: NSObject, FlutterPlugin, BiometricSignatu
         return Data(base64Encoded: compact)
     }
 
-    private func parseHex(_ hex: String) -> Data? {
-        guard !hex.isEmpty, hex.count % 2 == 0 else { return nil }
+    /// Decode in one pass over ASCII pairs. Integer parsing also accepts
+    /// signs, and indexing each pair from the start of a String is quadratic.
+    static func parseHex(_ hex: String) -> Data? {
+        func nibble(_ byte: UInt8) -> UInt8? {
+            switch byte {
+            case 0x30...0x39: return byte - 0x30
+            case 0x41...0x46: return byte - 0x41 + 10
+            case 0x61...0x66: return byte - 0x61 + 10
+            default: return nil
+            }
+        }
+        let count = hex.utf8.count
+        guard count > 0, count.isMultiple(of: 2), count / 2 <= maxPayloadBytes else { return nil }
         var data = Data()
-        data.reserveCapacity(hex.count / 2)
-        for i in stride(from: 0, to: hex.count, by: 2) {
-            let start = hex.index(hex.startIndex, offsetBy: i)
-            let end = hex.index(start, offsetBy: 2)
-            guard let byte = UInt8(hex[start..<end], radix: 16) else { return nil }
-            data.append(byte)
+        data.reserveCapacity(count / 2)
+        var bytes = hex.utf8.makeIterator()
+        while let first = bytes.next() {
+            guard let high = nibble(first), let second = bytes.next(), let low = nibble(second) else { return nil }
+            data.append((high << 4) | low)
         }
         return data
     }

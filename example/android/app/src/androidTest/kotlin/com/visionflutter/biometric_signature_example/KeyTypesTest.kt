@@ -42,6 +42,7 @@ import javax.crypto.spec.GCMParameterSpec
 import javax.crypto.spec.SecretKeySpec
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
@@ -122,6 +123,23 @@ class KeyTypesTest {
             KeyType.RSA2048, KeyType.ECDSA_P256, KeyType.RSA3072, KeyType.ECDSA_P384
         )) {
             assertTrue("$type should be supported", isSupported(type))
+        }
+    }
+
+    @Test
+    fun hardwareOnlyPolicyRejectsSoftwareKeysAndCleansUpTheAlias() {
+        val config = CreateKeysConfig(keyTypes = listOf(KeyType.ECDSA_P256), requireAuthentication = false)
+        val baseline = create(config)
+        assertEquals(baseline.error, BiometricError.SUCCESS, baseline.code)
+        val result = create(config.copy(requireHardwareBacked = true))
+        if (baseline.securityLevel == KeySecurityLevel.SOFTWARE || baseline.securityLevel == null) {
+            assertEquals(result.error, BiometricError.NOT_SUPPORTED, result.code)
+            assertNull(result.publicKey)
+            assertEquals(false, keyInfo().exists)
+        } else {
+            assertEquals(result.error, BiometricError.SUCCESS, result.code)
+            assertNotNull(result.securityLevel)
+            assertNotEquals(KeySecurityLevel.SOFTWARE, result.securityLevel)
         }
     }
 
@@ -252,6 +270,17 @@ class KeyTypesTest {
         )
         assertEquals(created.error, BiometricError.SUCCESS, created.code)
 
+        // Simulate an upgrade with only the legacy files present. Otherwise
+        // the plugin correctly prefers the newly generated no-backup pair.
+        val files = instrumentation.targetContext.filesDir
+        val noBackup = instrumentation.targetContext.noBackupFilesDir
+        val wrappedName = "biometric_ec_wrapped_$ALIAS.bin"
+        val publicName = "biometric_ec_pub_$ALIAS.der"
+        for (name in listOf(wrappedName, publicName)) {
+            assertFalse(File(files, name).exists())
+            assertTrue(File(noBackup, name).delete())
+        }
+
         val wrapKey = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore").run {
             init(
                 KeyGenParameterSpec.Builder(
@@ -270,9 +299,8 @@ class KeyTypesTest {
             init(Cipher.ENCRYPT_MODE, wrapKey)
             iv + doFinal(decryptionKey.private.encoded)
         }
-        val files = instrumentation.targetContext.filesDir
-        File(files, "biometric_ec_wrapped_$ALIAS.bin").writeBytes(sealed)
-        File(files, "biometric_ec_pub_$ALIAS.der").writeBytes(decryptionKey.public.encoded)
+        File(files, wrappedName).writeBytes(sealed)
+        File(files, publicName).writeBytes(decryptionKey.public.encoded)
 
         val decrypted = decrypt(eciesSeal("secret", decryptionKey.public))
         assertEquals(decrypted.error, BiometricError.SUCCESS, decrypted.code)

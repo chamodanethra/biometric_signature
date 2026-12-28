@@ -129,6 +129,7 @@ static void bsig_combine(uint8_t *shared_secret, const uint8_t *ss_m,
 
 int bsig_xwing_public_key(const uint8_t *seed, uint8_t *public_key) {
   if (seed == NULL || public_key == NULL) {
+    bsig_wipe(public_key, BSIG_XWING_PUBLIC_KEY_BYTES);
     return BSIG_XWING_ERR_INTERNAL;
   }
   uint8_t expanded[BSIG_EXPANDED_BYTES];
@@ -154,6 +155,7 @@ int bsig_xwing_decapsulate(const uint8_t *seed,
                            const uint8_t *expected_public_key,
                            const uint8_t *ciphertext, uint8_t *shared_secret) {
   if (seed == NULL || ciphertext == NULL || shared_secret == NULL) {
+    bsig_wipe(shared_secret, BSIG_XWING_SHARED_SECRET_BYTES);
     return BSIG_XWING_ERR_INTERNAL;
   }
   uint8_t expanded[BSIG_EXPANDED_BYTES];

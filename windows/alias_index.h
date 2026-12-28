@@ -10,6 +10,7 @@
 #include <set>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <utility>
 
 namespace biometric_signature {
@@ -182,6 +183,23 @@ inline std::string AliasFromMarker(const std::wstring& marker) {
 }
 
 using AliasMarkers = std::set<std::wstring>;
+
+inline const std::wstring kAliasMarkerPrefix = L"BiometricSignatureAlias::";
+
+// HSTRING keys are length-delimited. Never truncate a corrupt marker at a
+// NUL and treat its prefix as a different key during listing or bulk deletion.
+inline void CollectSettingsAlias(const wchar_t* data, size_t length,
+                                 AliasMarkers& markers) {
+  const std::wstring_view key(data, length);
+  if (key.compare(0, kAliasMarkerPrefix.size(), kAliasMarkerPrefix) != 0) {
+    return;
+  }
+  const auto marker = key.substr(kAliasMarkerPrefix.size());
+  if (marker.empty() || marker.find(L'\0') != std::wstring_view::npos) {
+    throw std::runtime_error("Invalid Windows Hello alias marker");
+  }
+  markers.emplace(marker);
+}
 
 // A delete must not discard a reservation while the creation prompt is open.
 // Only lock the in-process set itself. WinRT can complete on a different thread.

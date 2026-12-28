@@ -56,12 +56,8 @@ class BiometricSignature {
   static const int _maxPromptCodeUnits = 512;
   static const int _maxAttestationChallengeBytes = 128;
 
-  static final RegExp _unsafeAliasChars = RegExp(
+  static final RegExp _unsafeTextChars = RegExp(
     r'[\x00-\x1f\x7f-\x9f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]',
-    unicode: true,
-  );
-  static final RegExp _unsafePromptChars = RegExp(
-    r'[\x00-\x1f\x7f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]',
     unicode: true,
   );
 
@@ -79,13 +75,13 @@ class BiometricSignature {
     if (keyAlias.codeUnits.contains(0)) {
       return 'keyAlias must not contain NUL characters';
     }
-    if (utf8.encode(keyAlias).length > _maxKeyAliasUtf8Bytes) {
+    if (_exceedsMaxUtf8Bytes(keyAlias, _maxKeyAliasUtf8Bytes)) {
       return 'keyAlias must be at most 128 UTF-8 bytes';
     }
     if (keyAlias.trim().isEmpty) {
       return 'keyAlias must not be whitespace-only';
     }
-    if (_unsafeAliasChars.hasMatch(keyAlias)) {
+    if (_unsafeTextChars.hasMatch(keyAlias)) {
       return 'keyAlias must not contain control or bidirectional override characters';
     }
     if (keyAlias.contains('/') ||
@@ -104,8 +100,10 @@ class BiometricSignature {
     if (value.length > _maxPromptCodeUnits) {
       return '$fieldName must be at most $_maxPromptCodeUnits UTF-16 code units';
     }
-    if (_unsafePromptChars.hasMatch(value)) {
-      return '$fieldName must not contain control or bidirectional override characters';
+    if (_unsafeTextChars.hasMatch(value) ||
+        value.contains('\u2028') ||
+        value.contains('\u2029')) {
+      return '$fieldName must not contain control characters, line breaks or bidirectional overrides';
     }
     return null;
   }
@@ -251,7 +249,7 @@ class BiometricSignature {
         error: promptError,
       );
     }
-    if (config?.keyTypes != null && config!.keyTypes!.isEmpty) {
+    if (config?.keyTypes?.isEmpty == true) {
       return KeyCreationResult(
         code: BiometricError.invalidInput,
         error: 'keyTypes must name at least one key type',
@@ -562,10 +560,12 @@ class BiometricSignature {
       config: config,
       promptMessage: promptMessage,
     );
+    // DecryptResult is mutable. Keep the original buffer even if the
+    // callback clears or replaces the field before it completes.
+    final bytes = result.decryptedBytes;
     try {
       return await action(result);
     } finally {
-      final bytes = result.decryptedBytes;
       if (bytes != null) {
         zeroizeBytes(bytes);
       }
@@ -651,9 +651,10 @@ class BiometricSignature {
   /// of, e.g. on iOS/macOS, where keychain keys survive an uninstall that
   /// clears the app's preferences.
   ///
-  /// Keys created by older versions with aliases over 128 UTF-8 bytes can
-  /// still be used, inspected and deleted when the key store confirms they
-  /// exist. Empty aliases also require an explicit empty string in this list.
+  /// Keys created by older versions with aliases that no longer pass
+  /// [createKeys] validation can still be used, inspected and deleted when
+  /// the key store confirms they exist. Empty aliases also require an
+  /// explicit empty string in this list.
   /// Use `null` for the default key, including on Windows where an empty
   /// string used to select it. NUL characters are always rejected.
   ///

@@ -1065,10 +1065,13 @@ class CreateKeysConfig {
   // if hardware-backed key storage cannot be ensured.
   //
   // Defaults to `null` (treated as `false`) for backward compatibility.
-  // - **Android**: rejects [KeySecurityLevel.software] signing keys and
-  //   non-hardware-backed wrap keys.
+  // - **Android**: checks the signing key and any wrapping key after
+  //   generation. Unknown or software backing fails the request. Use a
+  //   fresh alias with [failIfExists] to avoid losing the previous key
+  //   if this check fails during replacement.
   // - **iOS/macOS**: skips software-wrapped [KeyType.rsa2048] and
-  //   [KeyType.rsa3072] keys and requires Secure Enclave backing.
+  //   [KeyType.rsa3072] keys and requires Secure Enclave backing. Include
+  //   [KeyType.ecdsaP256] or a supported ML-DSA type in [keyTypes].
   // - **Windows**: always fails closed because Windows Hello does not expose
   //   whether a key is TPM-backed.
   const bool* require_hardware_backed() const;

@@ -63,67 +63,53 @@ class BiometricSignaturePlugin : FlutterPlugin, BiometricSignatureApi, ActivityA
         biometricStrength: BiometricStrength?,
         callback: (Result<BiometricAvailability>) -> Unit
     ) {
-        try {
-            val hardware = biometricPromptHelper.detectBiometricHardware()
-            val act = activity
-            if (act == null) {
-                callback(
-                    Result.success(
-                        BiometricAvailability(
-                            canAuthenticate = false,
-                            hasEnrolledBiometrics = false,
-                            availableBiometrics = emptyList(),
-                            reason = "NO_ACTIVITY",
-                            biometricHardware = hardware
-                        )
-                    )
-                )
-                return
-            }
-
-            val authenticators = biometricPromptHelper.getAuthenticators(
-                allowDeviceCredentials = false,
-                biometricStrength = biometricStrength ?: BiometricStrength.STRONG
-            )
-            val manager = androidx.biometric.BiometricManager.from(act)
-            val canAuth = manager.canAuthenticate(authenticators)
-
-            val canAuthenticate = canAuth == androidx.biometric.BiometricManager.BIOMETRIC_SUCCESS
-            val hasEnrolledBiometrics = canAuth != androidx.biometric.BiometricManager.BIOMETRIC_ERROR_NONE_ENROLLED &&
-                    canAuth != androidx.biometric.BiometricManager.BIOMETRIC_ERROR_NO_HARDWARE &&
-                    canAuth != androidx.biometric.BiometricManager.BIOMETRIC_ERROR_HW_UNAVAILABLE
-
-            val biometricTypes = if (canAuthenticate) {
-                biometricPromptHelper.detectBiometricTypes(manager, authenticators, hardware)
-            } else {
-                emptyList()
-            }
-            val reason = if (!canAuthenticate) ErrorMapper.biometricErrorName(canAuth) else null
-
-            callback(
-                Result.success(
-                    BiometricAvailability(
-                        canAuthenticate = canAuthenticate,
-                        hasEnrolledBiometrics = hasEnrolledBiometrics,
-                        availableBiometrics = biometricTypes,
-                        reason = reason,
-                        biometricHardware = hardware
-                    )
-                )
-            )
+        val availability = try {
+            biometricAvailability(biometricStrength)
         } catch (_: Exception) {
-            callback(
-                Result.success(
-                    BiometricAvailability(
-                        canAuthenticate = false,
-                        hasEnrolledBiometrics = false,
-                        availableBiometrics = emptyList(),
-                        reason = "BIOMETRIC_STATUS_UNKNOWN",
-                        biometricHardware = emptyList()
-                    )
-                )
-            )
+            unavailable("BIOMETRIC_STATUS_UNKNOWN", emptyList())
         }
+        callback(Result.success(availability))
+    }
+
+    private fun unavailable(reason: String, hardware: List<BiometricType>) =
+        BiometricAvailability(
+            canAuthenticate = false,
+            hasEnrolledBiometrics = false,
+            availableBiometrics = emptyList(),
+            reason = reason,
+            biometricHardware = hardware
+        )
+
+    private fun biometricAvailability(biometricStrength: BiometricStrength?): BiometricAvailability {
+        val hardware = biometricPromptHelper.detectBiometricHardware()
+        val act = activity ?: return unavailable("NO_ACTIVITY", hardware)
+
+        val authenticators = biometricPromptHelper.getAuthenticators(
+            allowDeviceCredentials = false,
+            biometricStrength = biometricStrength ?: BiometricStrength.STRONG
+        )
+        val manager = androidx.biometric.BiometricManager.from(act)
+        val canAuth = manager.canAuthenticate(authenticators)
+
+        val canAuthenticate = canAuth == androidx.biometric.BiometricManager.BIOMETRIC_SUCCESS
+        val hasEnrolledBiometrics = canAuth != androidx.biometric.BiometricManager.BIOMETRIC_ERROR_NONE_ENROLLED &&
+                canAuth != androidx.biometric.BiometricManager.BIOMETRIC_ERROR_NO_HARDWARE &&
+                canAuth != androidx.biometric.BiometricManager.BIOMETRIC_ERROR_HW_UNAVAILABLE
+
+        val biometricTypes = if (canAuthenticate) {
+            biometricPromptHelper.detectBiometricTypes(manager, authenticators, hardware)
+        } else {
+            emptyList()
+        }
+        val reason = if (!canAuthenticate) ErrorMapper.biometricErrorName(canAuth) else null
+
+        return BiometricAvailability(
+            canAuthenticate = canAuthenticate,
+            hasEnrolledBiometrics = hasEnrolledBiometrics,
+            availableBiometrics = biometricTypes,
+            reason = reason,
+            biometricHardware = hardware
+        )
     }
 
     override fun createKeys(

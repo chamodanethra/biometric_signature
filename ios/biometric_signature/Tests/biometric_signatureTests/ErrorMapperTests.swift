@@ -6,6 +6,19 @@ import XCTest
 final class ErrorMapperTests: XCTestCase {
     typealias Buttons = BiometricSignaturePlugin.PromptButtons
 
+    func testUnavailableBiometricsCannotReportASavedSnapshot() {
+        let context = LAContext()
+        context.invalidate()
+        XCTAssertFalse(DomainState.saveCurrent("test", context: context))
+    }
+
+    func testHexPayloadRequiresPairsOfAsciiDigits() {
+        XCTAssertEqual(BiometricSignaturePlugin.parseHex("00aBFf19"), Data([0, 0xAB, 0xFF, 0x19]))
+        for malformed in ["", "A", "aBc", "+1", "-0", "0x", "１F", " 1", "01 2"] {
+            XCTAssertNil(BiometricSignaturePlugin.parseHex(malformed), malformed)
+        }
+    }
+
     func testFallbackTitleRespectsCredentialPolicy() {
         let withCredentials = LAContext()
         withCredentials.localizedFallbackTitle = ""

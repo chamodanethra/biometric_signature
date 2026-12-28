@@ -49,8 +49,6 @@ namespace {
 // which collided with a named alias of that name. Such a marker is now read
 // as the named alias "__default__", whose key won't exist if the marker was
 // written for the default key, so it is harmless.
-const std::wstring kAliasMarkerPrefix = L"BiometricSignatureAlias::";
-
 constexpr wchar_t kRegistryAliasesSubkeyPrefix[] =
     L"Software\\VisionFlutter\\BiometricSignature\\Apps\\";
 constexpr wchar_t kRegistryAliasesSubkeySuffix[] = L"\\Aliases";
@@ -480,13 +478,18 @@ struct RegistryAliasStore final : AliasStore {
       return;
     }
 
+    const auto query_index = [&](DWORD* count, DWORD* max_length,
+                                 FILETIME* last_write) {
+      winrt::check_win32(RegQueryInfoKeyW(
+          key.get(), nullptr, nullptr, nullptr, nullptr, nullptr, nullptr,
+          count, max_length, nullptr, nullptr, last_write));
+    };
     constexpr int kMaxAttempts = 5;
     for (int attempt = 0; attempt < kMaxAttempts; ++attempt) {
       DWORD value_count = 0;
       DWORD max_name_len = 0;
-      winrt::check_win32(RegQueryInfoKeyW(
-          key.get(), nullptr, nullptr, nullptr, nullptr, nullptr, nullptr,
-          &value_count, &max_name_len, nullptr, nullptr, nullptr));
+      FILETIME before{};
+      query_index(&value_count, &max_name_len, &before);
 
       if (max_name_len == (std::numeric_limits<DWORD>::max)()) {
         throw std::overflow_error("Registry value name length overflow");
@@ -497,16 +500,13 @@ struct RegistryAliasStore final : AliasStore {
       AliasMarkers batch;
       bool retry = false;
 
-      for (DWORD i = 0;; ++i) {
+      for (DWORD i = 0; i < value_count; ++i) {
         DWORD name_len = capacity;
         DWORD type = 0;
         const LONG status = RegEnumValueW(
             key.get(), i, name.data(), &name_len, nullptr, &type, nullptr,
             nullptr);
-        if (status == ERROR_NO_MORE_ITEMS) {
-          break;
-        }
-        if (status == ERROR_MORE_DATA) {
+        if (status == ERROR_NO_MORE_ITEMS || status == ERROR_MORE_DATA) {
           retry = true;
           break;
         }
@@ -516,7 +516,15 @@ struct RegistryAliasStore final : AliasStore {
         }
       }
 
-      if (!retry) {
+      if (retry) {
+        continue;
+      }
+      // Concurrent deletion can shift an unread marker into an earlier slot.
+      // Only publish the batch if the same index was read throughout.
+      DWORD final_count = 0;
+      FILETIME after{};
+      query_index(&final_count, nullptr, &after);
+      if (value_count == final_count && CompareFileTime(&before, &after) == 0) {
         markers.insert(batch.begin(), batch.end());
         return;
       }
@@ -544,11 +552,8 @@ struct SettingsAliasStore final : AliasStore {
 
   void ReadInto(AliasMarkers& markers) const override {
     for (auto const& entry : Values()) {
-      std::wstring key(entry.Key().c_str());
-      if (key.rfind(kAliasMarkerPrefix, 0) == 0 &&
-          key.size() > kAliasMarkerPrefix.size()) {
-        markers.insert(key.substr(kAliasMarkerPrefix.size()));
-      }
+      const auto key = entry.Key();
+      CollectSettingsAlias(key.c_str(), key.size(), markers);
     }
   }
 };
