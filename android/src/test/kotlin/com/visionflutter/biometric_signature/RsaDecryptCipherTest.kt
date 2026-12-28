@@ -292,6 +292,53 @@ class RsaDecryptCipherTest {
     }
 
     @Test
+    fun `allowLegacyPkcs1 false rejects legacy PKCS1-only key without attempting PKCS1`() {
+        val attempted = mutableListOf<String>()
+
+        val thrown = assertThrows(InvalidKeyException::class.java) {
+            openRsaDecryptCipher(
+                dummyKey,
+                encryptionPaddings = arrayOf(KeyProperties.ENCRYPTION_PADDING_RSA_PKCS1),
+                cipherFactory = { transformation ->
+                    attempted += transformation
+                    FakeCipher(transformation) { _, _, _ -> }
+                },
+                allowLegacyPkcs1 = false
+            )
+        }
+
+        assertEquals("RSA key does not authorize OAEP decryption", thrown.message)
+        assertEquals(emptyList<String>(), attempted)
+    }
+
+    @Test
+    fun `allowLegacyPkcs1 false never falls back to PKCS1 on dual-padding key`() {
+        val oaepFailure = InvalidKeyException("oaep rejected")
+        val attempted = mutableListOf<String>()
+
+        val thrown = assertThrows(InvalidKeyException::class.java) {
+            openRsaDecryptCipher(
+                dummyKey,
+                encryptionPaddings = arrayOf(
+                    KeyProperties.ENCRYPTION_PADDING_RSA_OAEP,
+                    KeyProperties.ENCRYPTION_PADDING_RSA_PKCS1
+                ),
+                cipherFactory = { transformation ->
+                    attempted += transformation
+                    FakeCipher(transformation) { _, _, _ -> throw oaepFailure }
+                },
+                allowLegacyPkcs1 = false
+            )
+        }
+
+        assertSame(oaepFailure, thrown)
+        assertEquals(
+            listOf(Constants.RSA_OAEP_TRANSFORMATION, Constants.RSA_OAEP_SHA256_TRANSFORMATION),
+            attempted
+        )
+    }
+
+    @Test
     fun `primary OAEP InvalidAlgorithmParameterException falls back to SHA256 OAEP without PKCS1`() {
         val attempted = mutableListOf<String>()
         var primarySpec: AlgorithmParameterSpec? = null

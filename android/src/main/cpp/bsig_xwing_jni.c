@@ -24,6 +24,9 @@ static jbyteArray bsig_jni_bytes(JNIEnv *env, const uint8_t *bytes,
   jbyteArray array = (*env)->NewByteArray(env, length);
   if (array != NULL) {
     (*env)->SetByteArrayRegion(env, array, 0, length, (const jbyte *)bytes);
+    if ((*env)->ExceptionCheck(env)) {
+      return NULL;
+    }
   }
   return array;
 }
@@ -52,6 +55,10 @@ Java_com_visionflutter_biometric_1signature_XWingNative_nativePublicKey(
   }
   (*env)->GetByteArrayRegion(env, seed, 0, BSIG_XWING_SEED_BYTES,
                              (jbyte *)seed_bytes);
+  if ((*env)->ExceptionCheck(env)) {
+    bsig_wipe(seed_bytes, sizeof(seed_bytes));
+    return NULL;
+  }
   if (bsig_xwing_public_key(seed_bytes, public_key) == BSIG_XWING_OK) {
     result = bsig_jni_bytes(env, public_key, BSIG_XWING_PUBLIC_KEY_BYTES);
   }
@@ -89,10 +96,22 @@ Java_com_visionflutter_biometric_1signature_XWingNative_nativeDecapsulate(
   }
   (*env)->GetByteArrayRegion(env, seed, 0, BSIG_XWING_SEED_BYTES,
                              (jbyte *)seed_bytes);
+  if ((*env)->ExceptionCheck(env)) {
+    bsig_wipe(seed_bytes, sizeof(seed_bytes));
+    return BSIG_XWING_ERR_INTERNAL;
+  }
   (*env)->GetByteArrayRegion(env, expected_public_key, 0,
                              BSIG_XWING_PUBLIC_KEY_BYTES, (jbyte *)public_key);
+  if ((*env)->ExceptionCheck(env)) {
+    bsig_wipe(seed_bytes, sizeof(seed_bytes));
+    return BSIG_XWING_ERR_INTERNAL;
+  }
   (*env)->GetByteArrayRegion(env, ciphertext, 0, BSIG_XWING_CIPHERTEXT_BYTES,
                              (jbyte *)ciphertext_bytes);
+  if ((*env)->ExceptionCheck(env)) {
+    bsig_wipe(seed_bytes, sizeof(seed_bytes));
+    return BSIG_XWING_ERR_INTERNAL;
+  }
 
   result = bsig_xwing_decapsulate(seed_bytes, public_key, ciphertext_bytes,
                                   secret);
@@ -100,6 +119,9 @@ Java_com_visionflutter_biometric_1signature_XWingNative_nativeDecapsulate(
   (*env)->SetByteArrayRegion(env, shared_secret, 0,
                              BSIG_XWING_SHARED_SECRET_BYTES,
                              (const jbyte *)secret);
+  if ((*env)->ExceptionCheck(env)) {
+    result = BSIG_XWING_ERR_INTERNAL;
+  }
 
   bsig_wipe(seed_bytes, sizeof(seed_bytes));
   bsig_wipe(secret, sizeof(secret));

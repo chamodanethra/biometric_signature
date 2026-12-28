@@ -84,7 +84,11 @@ object ErrorMapper {
             BiometricError.KEY_NOT_FOUND -> "Biometric key not found"
             BiometricError.KEY_INVALIDATED -> "Biometric key has been invalidated"
             BiometricError.SECURITY_UPDATE_REQUIRED -> "A security update is required"
-            BiometricError.NOT_SUPPORTED -> "Operation not supported on this device"
+            BiometricError.NOT_SUPPORTED -> if (e is KeyPolicyUnsupportedException) {
+                e.message ?: "Operation not supported on this device"
+            } else {
+                "Operation not supported on this device"
+            }
             BiometricError.INVALID_INPUT -> "Invalid input provided"
             BiometricError.PROMPT_ERROR -> "Biometric prompt error"
             BiometricError.KEY_ALREADY_EXISTS -> "Key already exists"
@@ -95,16 +99,12 @@ object ErrorMapper {
                 if (e.causeChain().any { it is BadPaddingException || it is IllegalBlockSizeException }) {
                     return "Decryption failed"
                 }
-                // Preserve the raw BiometricPrompt error code and the original
-                // (localized) message so UNKNOWN failures stay self-classifying in
-                // logs instead of collapsing to a constant.
+                // Preserve only the numeric error code for UNKNOWN failures so
+                // internal paths, aliases, provider details, and [src=...] tags
+                // are never leaked to callers.
                 val causeCode = e.cause?.message?.toIntOrNull()
-                val original = e.message?.takeIf { it.isNotBlank() }
-                val details = mutableListOf<String>()
-                if (causeCode != null) details.add("code=$causeCode")
-                if (original != null) details.add("msg=$original")
-                if (details.isEmpty()) "Biometric operation failed"
-                else "Biometric operation failed (${details.joinToString(" ")})"
+                if (causeCode != null) "Biometric operation failed (code=$causeCode)"
+                else "Biometric operation failed"
             }
         }
     }
@@ -120,6 +120,7 @@ object ErrorMapper {
             ?.takeIf { it == BiometricError.KEY_INVALIDATED || it == BiometricError.AUTHENTICATION_FAILED }
             ?.let { return it }
         return when {
+            e is KeyPolicyUnsupportedException -> BiometricError.NOT_SUPPORTED
             e is InvalidXWingKey -> BiometricError.KEY_INVALIDATED
             e.causeChain().any { it is XWingAccessException } -> BiometricError.NOT_AVAILABLE
             e is XWingUnavailableException -> BiometricError.NOT_SUPPORTED

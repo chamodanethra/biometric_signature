@@ -108,7 +108,9 @@ class CryptoOperations(
         val wrappedFilename = Constants.ecWrappedFilename(keyAlias)
         val wrapped = fileIO.readFileIfExists(wrappedFilename)
             ?: throw KeyNotFoundException("Encrypted EC key not found")
-        if (wrapped.size < Constants.GCM_IV_SIZE + 1) throw IllegalStateException("Malformed wrapped blob")
+        if (wrapped.size < Constants.GCM_IV_SIZE + 1 + Constants.GCM_TAG_BYTES) {
+            throw IllegalStateException("Malformed wrapped blob")
+        }
 
         val encryptedKey = wrapped.copyOfRange(Constants.GCM_IV_SIZE, wrapped.size)
 
@@ -138,9 +140,14 @@ class CryptoOperations(
                 sharedSecret.fill(0)
             }
 
-            val aesKeyBytes = derived.copyOfRange(0, Constants.AES_KEY_SIZE)
-            val gcmIv = derived.copyOfRange(Constants.AES_KEY_SIZE, Constants.AES_KEY_SIZE + Constants.GCM_IV_SIZE)
-            derived.fill(0)
+            val aesKeyBytes: ByteArray
+            val gcmIv: ByteArray
+            try {
+                aesKeyBytes = derived.copyOfRange(0, Constants.AES_KEY_SIZE)
+                gcmIv = derived.copyOfRange(Constants.AES_KEY_SIZE, Constants.AES_KEY_SIZE + Constants.GCM_IV_SIZE)
+            } finally {
+                derived.fill(0)
+            }
 
             try {
                 val aesKey = SecretKeySpec(aesKeyBytes, "AES")
@@ -189,9 +196,13 @@ class CryptoOperations(
                 )
             )
             val hash = digest.digest()
-            val toCopy = minOf(hash.size, length - offset)
-            System.arraycopy(hash, 0, result, offset, toCopy)
-            offset += toCopy
+            try {
+                val toCopy = minOf(hash.size, length - offset)
+                System.arraycopy(hash, 0, result, offset, toCopy)
+                offset += toCopy
+            } finally {
+                hash.fill(0)
+            }
             counter++
         }
         return result

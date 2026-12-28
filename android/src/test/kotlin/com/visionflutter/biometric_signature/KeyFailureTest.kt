@@ -81,11 +81,18 @@ class KeyFailureTest {
         assertEquals(BiometricError.UNKNOWN, ErrorMapper.mapToBiometricError(wrapped))
         assertEquals("Decryption failed", ErrorMapper.safeErrorMessage(wrapped))
 
-        val otherUnknown = IllegalStateException("unexpected state", RuntimeException("99"))
+        val otherUnknown = IllegalStateException(
+            "/data/user/0/com.example/files/biometric_ec_wrapped_secret.bin [src=prompt cred=false]",
+            RuntimeException("99")
+        )
         assertEquals(BiometricError.UNKNOWN, ErrorMapper.mapToBiometricError(otherUnknown))
         assertEquals(
-            "Biometric operation failed (code=99 msg=unexpected state)",
+            "Biometric operation failed (code=99)",
             ErrorMapper.safeErrorMessage(otherUnknown)
         )
+
+        val noCodeUnknown = IllegalStateException("Failed to atomically write biometric_ec_wrapped_alice.bin")
+        assertEquals(BiometricError.UNKNOWN, ErrorMapper.mapToBiometricError(noCodeUnknown))
+        assertEquals("Biometric operation failed", ErrorMapper.safeErrorMessage(noCodeUnknown))
     }
 }

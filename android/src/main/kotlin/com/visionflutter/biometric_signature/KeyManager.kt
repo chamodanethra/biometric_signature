@@ -24,6 +24,8 @@ import java.security.cert.X509Certificate
 import java.security.spec.ECGenParameterSpec
 import java.security.spec.RSAKeyGenParameterSpec
 import javax.crypto.Cipher
+import javax.crypto.SecretKey
+import javax.crypto.SecretKeyFactory
 import javax.crypto.spec.SecretKeySpec
 
 /**
@@ -63,6 +65,16 @@ fun AttestationMode.allowsFallback(failure: KeyAttestationException): Boolean = 
     AttestationMode.PREFERRED, AttestationMode.DISABLED -> true
 }
 
+internal fun isHardwareBackedSecurityLevel(level: KeySecurityLevel?): Boolean =
+    level != null && level != KeySecurityLevel.SOFTWARE
+
+/**
+ * Thrown when `requireHardwareBacked` or `unlockedDeviceRequired` is
+ * requested but the device cannot enforce it. Mapped to
+ * [BiometricError.NOT_SUPPORTED].
+ */
+internal class KeyPolicyUnsupportedException(message: String) : UnsupportedOperationException(message)
+
 /**
  * How an imported AES key that seals a software decryption key is protected:
  * decrypt-only, with the same authentication and enrollment rules as the
@@ -71,12 +83,16 @@ fun AttestationMode.allowsFallback(failure: KeyAttestationException): Boolean = 
 internal fun wrapKeyProtection(
     useDeviceCredentials: Boolean,
     invalidateOnEnrollment: Boolean,
-    requireAuthentication: Boolean
+    requireAuthentication: Boolean,
+    unlockedDeviceRequired: Boolean = false
 ): KeyProtection {
     val builder = KeyProtection.Builder(KeyProperties.PURPOSE_DECRYPT)
         .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
         .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
         .setUserAuthenticationRequired(requireAuthentication)
+    if (unlockedDeviceRequired && Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+        builder.setUnlockedDeviceRequired(true)
+    }
     if (!requireAuthentication) return builder.build()
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
         val authType = if (useDeviceCredentials) {
@@ -274,11 +290,13 @@ private fun rsaEncryptionPaddings(privateKey: PrivateKey): Array<String>? = try 
 internal fun openRsaDecryptCipher(
     privateKey: PrivateKey,
     encryptionPaddings: Array<String>? = rsaEncryptionPaddings(privateKey),
-    cipherFactory: (String) -> Cipher = { Cipher.getInstance(it) }
+    cipherFactory: (String) -> Cipher = { Cipher.getInstance(it) },
+    allowLegacyPkcs1: Boolean = true
 ): Cipher {
     val allowsOaep = encryptionPaddings == null ||
         encryptionPaddings.contains(KeyProperties.ENCRYPTION_PADDING_RSA_OAEP)
-    val allowsPkcs1 = encryptionPaddings?.contains(KeyProperties.ENCRYPTION_PADDING_RSA_PKCS1) == true
+    val allowsPkcs1 = allowLegacyPkcs1 &&
+        encryptionPaddings?.contains(KeyProperties.ENCRYPTION_PADDING_RSA_PKCS1) == true
 
     var oaepFailure: GeneralSecurityException? = null
     if (allowsOaep) {
@@ -334,7 +352,8 @@ class KeyManager(private val appContext: Context, private val fileIO: FileIOHelp
         enableDecryption: Boolean,
         requireAuthentication: Boolean,
         attestationChallenge: ByteArray? = null,
-        attestationMode: AttestationMode = AttestationMode.ENFORCE_ON_CHALLENGE
+        attestationMode: AttestationMode = AttestationMode.ENFORCE_ON_CHALLENGE,
+        unlockedDeviceRequired: Boolean = false
     ): GeneratedKey {
         val decrypts = enableDecryption && spec.isRsa
         val purposes = if (decrypts) {
@@ -363,6 +382,9 @@ class KeyManager(private val appContext: Context, private val fileIO: FileIOHelp
                 tryPinOaepMgf1Digest(builder)
             }
 
+            if (unlockedDeviceRequired && Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                builder.setUnlockedDeviceRequired(true)
+            }
             if (requireAuthentication) {
                 configurePerOperationAuth(builder, useDeviceCredentials)
                 configureInvalidation(builder, invalidateOnEnrollment)
@@ -520,17 +542,22 @@ class KeyManager(private val appContext: Context, private val fileIO: FileIOHelp
     private fun attestationFailure(e: Exception): Exception {
         if (e !is ProviderException) return e
         val causes = causeChain(e)
-        val detail = causes.mapNotNull { it.message?.takeIf(String::isNotBlank) }
-            .distinct()
-            .joinToString(" -> ")
         return if (isTransientKeystoreFailure(causes)) {
             KeyAttestationException(
-                "Key attestation is temporarily unavailable, retry later ($detail)",
+                "Key attestation is temporarily unavailable, retry later",
                 e,
                 isTransient = true
             )
         } else {
-            KeyAttestationException("Key attestation failed ($detail)", e)
+            val numericCode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                causes.filterIsInstance<android.security.KeyStoreException>().firstOrNull()?.numericErrorCode
+            } else null
+            val message = if (numericCode != null) {
+                "Key attestation failed (code=$numericCode)"
+            } else {
+                "Key attestation failed"
+            }
+            KeyAttestationException(message, e)
         }
     }
 
@@ -581,13 +608,48 @@ class KeyManager(private val appContext: Context, private val fileIO: FileIOHelp
         wrapKey: ByteArray,
         useDeviceCredentials: Boolean,
         invalidateOnEnrollment: Boolean,
-        requireAuthentication: Boolean
+        requireAuthentication: Boolean,
+        unlockedDeviceRequired: Boolean = false
     ) {
         KeyStore.getInstance(Constants.KEYSTORE_PROVIDER).apply { load(null) }.setEntry(
             Constants.masterKeyAlias(keyAlias),
             KeyStore.SecretKeyEntry(SecretKeySpec(wrapKey, KeyProperties.KEY_ALGORITHM_AES)),
-            wrapKeyProtection(useDeviceCredentials, invalidateOnEnrollment, requireAuthentication)
+            wrapKeyProtection(
+                useDeviceCredentials,
+                invalidateOnEnrollment,
+                requireAuthentication,
+                unlockedDeviceRequired
+            )
         )
+    }
+
+    /**
+     * Returns the effective [KeySecurityLevel] of a keystore-stored secret key,
+     * or `null` if its metadata cannot be read.
+     */
+    internal fun secretKeySecurityLevel(secretKey: javax.crypto.SecretKey): KeySecurityLevel? {
+        val info = try {
+            SecretKeyFactory.getInstance(secretKey.algorithm, Constants.KEYSTORE_PROVIDER)
+                .getKeySpec(secretKey, android.security.keystore.KeyInfo::class.java)
+                as android.security.keystore.KeyInfo
+        } catch (_: Exception) {
+            return null
+        }
+        @Suppress("DEPRECATION")
+        val insideSecureHardware = Build.VERSION.SDK_INT < Build.VERSION_CODES.S && info.isInsideSecureHardware
+        return keySecurityLevelFor(
+            Build.VERSION.SDK_INT,
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) info.securityLevel else null,
+            insideSecureHardware,
+            deviceHasStrongBox()
+        )
+    }
+
+    internal fun masterKeySecurityLevel(keyAlias: String?): KeySecurityLevel? {
+        val keyStore = KeyStore.getInstance(Constants.KEYSTORE_PROVIDER).apply { load(null) }
+        val secretKey = keyStore.getKey(Constants.masterKeyAlias(keyAlias), null) as? javax.crypto.SecretKey
+            ?: return null
+        return secretKeySecurityLevel(secretKey)
     }
 
     // An early v2 pair may never have been opened by this version. Retain
@@ -608,16 +670,7 @@ class KeyManager(private val appContext: Context, private val fileIO: FileIOHelp
         keyStore.deleteSigner(keyAlias)
         keyStore.deleteIfPresent(Constants.masterKeyAlias(keyAlias))
 
-        listOf(
-            Constants.ecWrappedFilename(keyAlias),
-            Constants.ecPubFilename(keyAlias)
-        ).filter(::safeKeyFilename).forEach { fileName ->
-            val file = File(appContext.filesDir, fileName)
-            if (file.exists()) {
-                runCatching { file.writeBytes(ByteArray(file.length().toInt())) }
-                file.deleteIfPresent()
-            }
-        }
+        fileIO.deleteEcFilesForAlias(keyAlias)
 
         // An X-Wing decryption key belongs to the alias as well.
         XWingKeyStore(fileIO).delete(keyAlias, stagingXWing)
@@ -638,16 +691,8 @@ class KeyManager(private val appContext: Context, private val fileIO: FileIOHelp
             }
         }
 
-        // Delete all plugin-managed files
-        val files = appContext.filesDir.listFiles() ?: throw java.io.IOException("Could not list EC key files")
-        files.forEach { file ->
-            if (file.name.startsWith("biometric_ec_wrapped") ||
-                file.name.startsWith("biometric_ec_pub")
-            ) {
-                runCatching { file.writeBytes(ByteArray(file.length().toInt())) }
-                file.deleteIfPresent()
-            }
-        }
+        // Delete all plugin-managed files from both noBackupFilesDir and legacy filesDir
+        fileIO.deleteAllEcFiles()
 
         XWingKeyStore(fileIO).deleteAll()
     }
@@ -742,7 +787,7 @@ class KeyManager(private val appContext: Context, private val fileIO: FileIOHelp
 
     internal fun modeForAlias(keyAlias: String?, algorithm: String): KeyMode? {
         val filename = Constants.ecWrappedFilename(keyAlias)
-        val wrappedExists = safeKeyFilename(filename) && File(appContext.filesDir, filename).exists()
+        val wrappedExists = fileIO.hasEcFile(filename)
         return keyModeFor(algorithm, wrappedExists)
     }
 
