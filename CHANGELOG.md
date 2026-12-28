@@ -1,3 +1,32 @@
+## [14.3.0] - 2026-12-29
+
+This minor release adds opt-in key protection policies and helpers for clearing decrypted bytes. It also tightens input checks and updates native key storage and error handling.
+
+### Upgrade notes
+
+* **Rebuild the app** so the Dart and native versions of `CreateKeysConfig` and `DecryptConfig` agree. The new policies are off by default and existing keys keep their original settings.
+* **Check new key names.** Alongside the existing 128-byte UTF-8 limit, `createKeys` rejects whitespace-only names, dots, slashes, backslashes, control characters and bidirectional formatting controls. Keep the original alias to use, inspect or retire a confirmed legacy key. NUL is always invalid.
+* **Check prompts and payloads.** Each prompt field, including button labels, allows up to 512 UTF-16 code units and rejects line breaks, controls and bidirectional formatting characters. Signing and decryption accept at most 16 MiB per payload, measured before decoding text. Hex ciphertext must contain pairs of ASCII hex digits without separators. Invalid input returns `invalidInput` without prompting.
+* Use error codes for recovery. Native errors now omit more internal details, including paths and aliases.
+
+### Added
+
+* `CreateKeysConfig.requireHardwareBacked` checks signing keys and Android wrapping keys. Apple skips software RSA, so include P-256 or a supported ML-DSA type. Windows returns `notSupported` because the plugin cannot confirm TPM backing. **Use a fresh alias with `failIfExists: true`** when rotating keys. Android can only check hardware backing after generating the key, when a previous key under the same alias may already be gone.
+* `CreateKeysConfig.unlockedDeviceRequired` requires an unlocked device on Android API 28+ and restricts non-interactive keys on iOS and macOS. Android API 23–27 returns `notSupported` when this option is enabled.
+* `DecryptConfig.allowLegacyRsaPkcs1: false` disables PKCS#1 v1.5 decryption for eligible legacy RSA keys. Existing fallback rules still apply when omitted.
+* `withDecryptedBytes` clears the original mutable plaintext buffer after the callback completes or throws. Use `zeroizeBytes` on your own mutable buffers. Clearing is best effort and cannot erase other copies.
+
+### Fixed
+
+* Android stores new wrapped EC keys and public keys outside app backups, still reads older files and limits bulk cleanup to plugin key files.
+* iOS and macOS roll back key creation if required enrollment metadata cannot be saved. Authentication errors during RSA decryption no longer trigger a legacy padding retry.
+* Windows checks the result of opening a Windows Hello credential before continuing a prompt and retries registry enumeration when the alias index changes during a read.
+
+### Examples and release checks
+
+* API Explorer includes the new policy options in its controls and copied calls. The unpublished finance companion validates payment windows and nonces, masks account references and can require hardware backing or enrollment binding.
+* Added a [security policy](https://github.com/chamodanethra/biometric_signature/blob/main/SECURITY.md), a [PCI DSS integration guide](https://github.com/chamodanethra/biometric_signature/blob/main/doc/PCI_DSS_COMPLIANCE.md) and offline checks that can generate a CycloneDX inventory. X-Wing remains in preview.
+
 ## [14.2.0] - 2026-12-25
 
 This minor release adds a custom fallback button to biometric prompts. It fixes a crash and failing bulk deletion on iOS and macOS, and a way to lose a P-256 key on Android. It also reports more precise error codes. Some of those codes changed for every app, so read the upgrade notes first.

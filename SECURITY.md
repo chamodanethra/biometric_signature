@@ -12,8 +12,8 @@ upgrading to the latest patch/minor version is the recommended remediation path.
 
 | Version | Supported |
 | ------- | --------- |
-| `14.2.x` | Yes |
-| `< 14.2.0` | No (upgrade to the latest `14.2.x` release) |
+| `14.3.x` | Yes |
+| `< 14.3.0` | No (upgrade to the latest `14.3.x` release) |
 
 > **X-Wing post-quantum preview:** `DecryptionAlgorithm.xWing` implements
 > `draft-connolly-cfrg-xwing-kem-11` (an IETF Internet-Draft, not yet a
