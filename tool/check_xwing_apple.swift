@@ -104,6 +104,32 @@ struct CheckXWingApple {
                 count += 1
             }
         }
+        // Verify SecureMemory zeroizes owned copies and HPKEKeys.baseNonce is exact-length.
+        let original = Data([0xDE, 0xAD, 0xBE, 0xEF, 0x01, 0x02, 0x03, 0x04])
+        var copied = SecureMemory.ownedCopy(of: original)
+        SecureMemory.zero(&copied)
+        guard copied == Data(count: original.count), original[0] == 0xDE else {
+            throw CheckFailure("SecureMemory zero/ownedCopy mismatch")
+        }
+        var bytes: [UInt8] = [1, 2, 3, 4]
+        SecureMemory.zero(&bytes)
+        guard bytes == [0, 0, 0, 0] else {
+            throw CheckFailure("SecureMemory.zero([UInt8]) failed")
+        }
+        #if BSIG_XWING_PORTABLE
+        var hpke = HPKEKeys(
+            sharedSecret: Data(repeating: 0x11, count: 32),
+            info: Data("hygiene".utf8)
+        )
+        guard hpke.baseNonce.startIndex == 0, hpke.baseNonce.count == 12 else {
+            throw CheckFailure("HPKEKeys.baseNonce must be an independent 0-based buffer")
+        }
+        hpke.wipe()
+        guard hpke.key == Data(count: 32), hpke.baseNonce == Data(count: 12) else {
+            throw CheckFailure("HPKEKeys.wipe failed")
+        }
+        #endif
+
         print("\(expected) passed \(count) X-Wing vectors plus wrong-info, modified-tag and mismatched-key checks")
     }
 }

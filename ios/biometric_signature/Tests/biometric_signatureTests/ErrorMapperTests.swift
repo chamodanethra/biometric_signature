@@ -108,4 +108,44 @@ final class ErrorMapperTests: XCTestCase {
         XCTAssertEqual(title(fallback: nil, allowDeviceCredentials: false), "")
         XCTAssertEqual(title(fallback: "Other", allowDeviceCredentials: false), "Other")
     }
+
+    func testRequireHardwareBackedSkipsSoftwareRsa() {
+        let allSupported: (KeyType) -> Bool = { $0 != .ecdsaP384 }
+        // Without requireHardwareBacked, first supported type wins (rsa2048).
+        XCTAssertEqual(
+            BiometricSignaturePlugin.selectKey(
+                keyTypes: [.rsa2048, .ecdsaP256],
+                decryptionAlgorithms: [],
+                requireHardwareBacked: false,
+                isKeyTypeSupported: allSupported
+            )?.keyType,
+            .rsa2048
+        )
+        // With requireHardwareBacked, software RSA types are skipped.
+        XCTAssertEqual(
+            BiometricSignaturePlugin.selectKey(
+                keyTypes: [.rsa2048, .rsa3072, .ecdsaP256],
+                decryptionAlgorithms: [.classical],
+                requireHardwareBacked: true,
+                isKeyTypeSupported: allSupported
+            )?.keyType,
+            .ecdsaP256
+        )
+        // Only software RSA requested -> nil (fails closed with notSupported).
+        XCTAssertNil(
+            BiometricSignaturePlugin.selectKey(
+                keyTypes: [.rsa2048, .rsa3072],
+                decryptionAlgorithms: [],
+                requireHardwareBacked: true,
+                isKeyTypeSupported: allSupported
+            )
+        )
+        XCTAssertTrue(
+            BiometricSignaturePlugin.unsupportedRequestMessage(
+                keyTypes: [.rsa2048],
+                decryptionAlgorithms: [],
+                requireHardwareBacked: true
+            ).contains("hardware-backed")
+        )
+    }
 }

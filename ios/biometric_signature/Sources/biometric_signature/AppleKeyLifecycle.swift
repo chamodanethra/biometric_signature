@@ -261,14 +261,52 @@ enum AppleKeyPolicy {
         return value == 1
     }
 
-    /// Only a positive absence of all newer markers allows PKCS#1 v1.5.
+    /// Validates `alias` before creating a new key. Matches the cross-platform
+    /// Dart/Android/Windows contract while keeping existing legacy aliases
+    /// usable for sign, decrypt, info, and delete operations.
+    ///
+    /// Returns `nil` when valid, or an error message describing the violation.
+    static func validateNewKeyAlias(_ alias: String?) -> String? {
+        guard let alias else { return nil }
+        if alias.isEmpty {
+            return "keyAlias must not be empty; pass nil for the default alias"
+        }
+        if alias.utf16.contains(0) {
+            return "keyAlias must not contain NUL characters"
+        }
+        if alias.utf8.count > 128 {
+            return "keyAlias must be at most 128 UTF-8 bytes"
+        }
+        if alias.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return "keyAlias must not be whitespace-only"
+        }
+        for scalar in alias.unicodeScalars {
+            let v = scalar.value
+            let isControl = v <= 0x1F || (v >= 0x7F && v <= 0x9F)
+            let isBidi = v == 0x061C || v == 0x200E || v == 0x200F
+                || (v >= 0x202A && v <= 0x202E)
+                || (v >= 0x2066 && v <= 0x2069)
+            if isControl || isBidi {
+                return "keyAlias must not contain control or bidirectional override characters"
+            }
+        }
+        if alias.contains("/") || alias.contains("\\") || alias.contains(".") {
+            return "keyAlias must not contain path separators or dots"
+        }
+        return nil
+    }
+
+    /// Only a positive absence of all newer markers allows PKCS#1 v1.5, and
+    /// callers can strictly forbid legacy fallback via `allowLegacyRsaPkcs1: false`.
     static func mayHoldPkcs1Ciphertext(
+        allowLegacyRsaPkcs1: Bool = true,
         hasPadding: () throws -> Bool,
         hasCredentials: () throws -> Bool,
         ambiguous: () throws -> Bool,
         requiresAuthentication: () throws -> Bool? = { nil },
         wrappedRequiresPasscode: () throws -> Bool = { true }
     ) -> Bool {
+        guard allowLegacyRsaPkcs1 else { return false }
         do {
             guard try requiresAuthentication() != false,
                   try wrappedRequiresPasscode() else {
@@ -309,6 +347,7 @@ enum XWingBindingStore {
         // Keep the intent visible even when a passcode change removes the
         // protected seed. The marker contains no secret material.
         add[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+        add[kSecAttrSynchronizable as String] = kCFBooleanFalse
         add[kSecValueData as String] = value
         let status = SecItemAdd(add as CFDictionary, nil)
         guard status == errSecSuccess else { throw AppleKeychain.Failure(status: status) }

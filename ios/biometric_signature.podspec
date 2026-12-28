@@ -35,6 +35,8 @@ Create cryptographic signatures using Secure Enclave, StrongBox, and Windows Hel
   if portable
     settings['SWIFT_ACTIVE_COMPILATION_CONDITIONS'] = '$(inherited) BSIG_XWING_PORTABLE'
     settings['HEADER_SEARCH_PATHS'] = %($(inherited) "${PODS_TARGET_SRCROOT}/#{core}/mlkem_native")
+    settings['OTHER_CFLAGS'] = '$(inherited) -fstack-protector-strong'
+    settings['OTHER_CFLAGS[config=Release]'] = '$(inherited) -fstack-protector-strong -D_FORTIFY_SOURCE=2'
   end
   s.pod_target_xcconfig = settings
   s.swift_version = '5.0'
@@ -43,5 +45,5 @@ Create cryptographic signatures using Secure Enclave, StrongBox, and Windows Hel
   # required reason APIs, update the PrivacyInfo.xcprivacy file to describe your
   # plugin's privacy impact, and then uncomment this line. For more information,
   # see https://developer.apple.com/documentation/bundleresources/privacy_manifest_files
-  s.resource_bundles = {'flutter_plugin_privacy' => ['biometric_signature/Sources/biometric_signature/PrivacyInfo.xcprivacy']}
+  s.resource_bundles = {'biometric_signature_privacy' => ['biometric_signature/Sources/biometric_signature/PrivacyInfo.xcprivacy']}
 end

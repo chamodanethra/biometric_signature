@@ -124,7 +124,9 @@ enum MLDSAKeyStore {
         return q
     }
 
-    private static var markerService: String { service + ".protected" }
+    static var markerServiceName: String { service + ".protected" }
+
+    private static var markerService: String { markerServiceName }
 
     private static func marker(_ keyAlias: String?) -> [String: Any] {
         AppleKeychain.password(service: markerService, account: account(keyAlias))
@@ -133,6 +135,8 @@ enum MLDSAKeyStore {
     private static func addProtectionMarker(_ keyAlias: String?, storage: Storage) -> Bool {
         var reservation = marker(keyAlias)
         reservation[kSecValueData as String] = Data([1])
+        reservation[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+        reservation[kSecAttrSynchronizable as String] = kCFBooleanFalse
         return storage.add(reservation)
     }
 
@@ -161,6 +165,7 @@ enum MLDSAKeyStore {
         var add = target
         add[kSecValueData as String] = data
         add[kSecAttrAccessible as String] = accessible
+        add[kSecAttrSynchronizable as String] = kCFBooleanFalse
         if storage.add(add) { return true }
         // Keep the reservation if a blob exists or its status is unknown.
         if useDP, (try? storage.contains(target)) == false {

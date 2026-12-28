@@ -1,6 +1,43 @@
 import CryptoKit
+import Darwin
 import Foundation
 import Security
+
+/// Best-effort in-memory zeroization backed by C11 `memset_s`, which is
+/// immune to dead-store elimination. Swift `Data` is copy-on-write and
+/// OS-returned immutable `CFData` buffers may still hold copies outside our
+/// control; callers should use `ownedCopy(of:)` before wiping bridged data.
+enum SecureMemory {
+    static func zero(_ bytes: inout [UInt8]) {
+        bytes.withUnsafeMutableBytes { buffer in
+            guard let base = buffer.baseAddress, buffer.count > 0 else { return }
+            _ = memset_s(base, buffer.count, 0, buffer.count)
+        }
+    }
+
+    static func zero(_ data: inout Data) {
+        guard !data.isEmpty else { return }
+        data.withUnsafeMutableBytes { buffer in
+            guard let base = buffer.baseAddress, buffer.count > 0 else { return }
+            _ = memset_s(base, buffer.count, 0, buffer.count)
+        }
+    }
+
+    /// Copies `source` into a uniquely-owned mutable `Data` buffer so `zero`
+    /// cannot be defeated by copy-on-write sharing with a bridged `CFData`.
+    static func ownedCopy(of source: Data) -> Data {
+        var copy = Data(count: source.count)
+        if !source.isEmpty {
+            copy.withUnsafeMutableBytes { dst in
+                source.withUnsafeBytes { src in
+                    guard let dstBase = dst.baseAddress, let srcBase = src.baseAddress else { return }
+                    memcpy(dstBase, srcBase, source.count)
+                }
+            }
+        }
+        return copy
+    }
+}
 
 // With Swift Package Manager the C code is a target of its own. With CocoaPods
 // it is part of this module, and its header comes through the umbrella header.
@@ -150,11 +187,16 @@ enum XWingEngine {
     /// Fresh random bytes from the system. Throws instead of ever returning
     /// anything less: a predictable seed is a public private key.
     private static func randomBytes(_ count: Int) throws -> Data {
+        guard count > 0 else {
+            throw XWingError.randomnessUnavailable(errSecParam)
+        }
         var bytes = Data(count: count)
-        let status = bytes.withUnsafeMutableBytes { buffer in
-            SecRandomCopyBytes(kSecRandomDefault, count, buffer.baseAddress!)
+        let status = bytes.withUnsafeMutableBytes { buffer -> OSStatus in
+            guard let base = buffer.baseAddress else { return errSecParam }
+            return SecRandomCopyBytes(kSecRandomDefault, count, base)
         }
         guard status == errSecSuccess else {
+            SecureMemory.zero(&bytes)
             throw XWingError.randomnessUnavailable(status)
         }
         return bytes
@@ -300,7 +342,7 @@ enum XWingEngine {
         let sealed = Data(payload.dropFirst(XWingFormat.encapsulatedKeyLength))
 
         var sharedSecret = Data(count: XWingFormat.sharedSecretLength)
-        defer { sharedSecret.resetBytes(in: 0..<sharedSecret.count) }
+        defer { SecureMemory.zero(&sharedSecret) }
         let status = sharedSecret.withUnsafeMutableBytes { output in
             seed.withUnsafeBytes { seedBytes in
                 expectedPublicKey.withUnsafeBytes { publicKeyBytes in
@@ -379,14 +421,14 @@ struct HPKEKeys {
             + labeledExtract(salt: Data(), label: "psk_id_hash", ikm: Data())
             + labeledExtract(salt: Data(), label: "info_hash", ikm: info)
         var secret = labeledExtract(salt: sharedSecret, label: "secret", ikm: Data())
-        defer { secret.resetBytes(in: 0..<secret.count) }
+        defer { SecureMemory.zero(&secret) }
         key = labeledExpand(prk: secret, label: "key", context: context, length: Self.keyLength)
         baseNonce = labeledExpand(prk: secret, label: "base_nonce", context: context, length: Self.nonceLength)
     }
 
     mutating func wipe() {
-        key.resetBytes(in: 0..<key.count)
-        baseNonce.resetBytes(in: 0..<baseNonce.count)
+        SecureMemory.zero(&key)
+        SecureMemory.zero(&baseNonce)
     }
 
     private static func uint16(_ value: UInt16) -> Data {
@@ -407,13 +449,19 @@ struct HPKEKeys {
     private static func hkdfExpand(prk: Data, info: Data, length: Int) -> Data {
         var output = Data()
         var block = Data()
+        defer {
+            SecureMemory.zero(&block)
+            SecureMemory.zero(&output)
+        }
         var counter: UInt8 = 1
         while output.count < length {
             block = hmac(key: prk, data: block + info + Data([counter]))
             output.append(block)
             counter += 1
         }
-        return output.prefix(length)
+        // Copy into an independent exact-length buffer so wiping `baseNonce`
+        // never leaves trailing HMAC bytes in a backing slice.
+        return Data(output.prefix(length))
     }
 
     /// The X-Wing entry of the HPKE post-quantum test vectors

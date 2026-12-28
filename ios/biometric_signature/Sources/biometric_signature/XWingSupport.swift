@@ -55,6 +55,7 @@ enum XWingSeedStore {
     static func save(_ seed: Data, keyAlias: String?, protection: Protection) -> OSStatus {
         var add = query(account: account(keyAlias))
         add[kSecValueData as String] = seed
+        add[kSecAttrSynchronizable as String] = kCFBooleanFalse
         // One or the other: an access control carries its own accessibility.
         switch protection {
         case .accessControl(let accessControl):
@@ -73,10 +74,11 @@ enum XWingSeedStore {
     ) throws -> Value {
         var read = query(account: account(keyAlias))
         read[kSecUseAuthenticationContext as String] = context
-        guard var seed = try AppleKeychain.data(read) else {
+        guard let rawSeed = try AppleKeychain.data(read) else {
             throw AppleKeychain.Failure(status: errSecItemNotFound)
         }
-        defer { seed.resetBytes(in: 0..<seed.count) }
+        var seed = SecureMemory.ownedCopy(of: rawSeed)
+        defer { SecureMemory.zero(&seed) }
         guard seed.count == XWingFormat.seedLength else { throw XWingError.keyMismatch }
         return try operation(seed)
     }
@@ -161,6 +163,7 @@ enum XWingKeyStore {
         add[kSecValueData as String] = rawPublicKey
         add[kSecAttrGeneric as String] = binding
         add[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+        add[kSecAttrSynchronizable as String] = kCFBooleanFalse
         let status = SecItemAdd(add as CFDictionary, nil)
         guard status == errSecSuccess else { throw AppleKeychain.Failure(status: status) }
     }
