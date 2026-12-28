@@ -13,7 +13,11 @@ We use github to host code, to track issues and feature requests, and to accept 
 
 ## Report bugs using Github's [issue tracker](https://github.com/chamodanethra/biometric_signature/issues)
 
-We use GitHub issues to track public bugs. Report a bug by [opening a new issue](); it's that easy!
+We use GitHub issues to track public bugs. Report a bug by [opening a new issue](https://github.com/chamodanethra/biometric_signature/issues/new); it's that easy!
+
+> **Security vulnerabilities:** Do **not** open a public GitHub issue for
+> security bugs. Follow the private disclosure instructions in
+> [SECURITY.md](SECURITY.md).
 
 ## Write bug reports with detail, background, and sample code
 
