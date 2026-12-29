@@ -140,42 +140,60 @@ void main() {
     expect(_expected.keys, KeyType.values);
   });
 
-  testWidgets('a legacy long alias still signs, decrypts and retires',
+  testWidgets('native creation enforces the alias rules without Dart checks',
       (_) async {
-    // Simulate an older Dart client by provisioning directly through Pigeon.
-    final alias = _alias.padRight(129, 'x');
     final platform = BiometricSignaturePlatform.instance;
-    final created = await platform.createKeys(
-      alias,
-      CreateKeysConfig(
-        keyTypes: [KeyType.rsa2048],
-        decryptionAlgorithms: [DecryptionAlgorithm.classical],
-        requireAuthentication: false,
-        failIfExists: true,
-      ),
-      KeyFormat.base64,
-      null,
-    );
+    final alias = _alias.padRight(128, 'x');
+    Future<KeyCreationResult> createDirectly(String name) =>
+        platform.createKeys(
+          name,
+          CreateKeysConfig(
+            keyTypes: [KeyType.rsa2048],
+            requireAuthentication: false,
+            failIfExists: true,
+          ),
+          KeyFormat.base64,
+          null,
+        );
+
+    final created = await createDirectly(alias);
     expect(created.code, BiometricError.success, reason: created.error);
     addTearDown(() => platform.deleteKeys(alias));
-    expect(await plugin.listKeyAliases(), contains(alias));
-    expect((await plugin.createKeys(keyAlias: alias)).code,
-        BiometricError.invalidInput);
+    for (final invalid in ['${alias}x', '$_alias.invalid']) {
+      final result = await createDirectly(invalid);
+      if (result.code == BiometricError.success) {
+        addTearDown(() => platform.deleteKeys(invalid));
+      }
+      expect(result.code, BiometricError.invalidInput, reason: result.error);
+    }
     expect((await plugin.getKeyInfo(keyAlias: alias)).publicKey,
         created.publicKey);
-    final signed =
-        await plugin.createSignature(keyAlias: alias, payload: 'challenge');
-    expect(signed.code, BiometricError.success, reason: signed.error);
-    expect(signed.publicKey, created.publicKey);
-    final opened = await plugin.decrypt(
-      keyAlias: alias,
-      payload: schemeOf(created).encryptToBase64('existing ciphertext'),
-      payloadFormat: PayloadFormat.base64,
-    );
-    expect(opened.decryptedData, 'existing ciphertext', reason: opened.error);
-    expect(await plugin.deleteKeys(keyAlias: alias), isTrue);
-    expect(await plugin.listKeyAliases(), isNot(contains(alias)));
   }, skip: isWindows);
+
+  testWidgets('Apple skips RSA when a hardware-backed key is required',
+      (_) async {
+    Future<KeyCreationResult> createHardwareKey(List<KeyType>? types) =>
+        plugin.createKeys(
+          keyAlias: _alias,
+          config: CreateKeysConfig(
+            keyTypes: types,
+            requireHardwareBacked: true,
+            unlockedDeviceRequired: true,
+            requireAuthentication: false,
+          ),
+        );
+    final created =
+        await createHardwareKey([KeyType.rsa2048, KeyType.ecdsaP256]);
+    expect(created.code, BiometricError.success, reason: created.error);
+    expect(created.keyType, KeyType.ecdsaP256);
+    expect(created.securityLevel, KeySecurityLevel.secureEnclave);
+
+    // The default RSA-only preference cannot satisfy the policy. Rejection
+    // must happen before the existing key under the alias is replaced.
+    expect((await createHardwareKey(null)).code, BiometricError.notSupported);
+    expect((await plugin.getKeyInfo(keyAlias: _alias)).publicKey,
+        created.publicKey);
+  }, skip: !isApple);
 
   for (final type in KeyType.values) {
     final description = _expected[type]!;

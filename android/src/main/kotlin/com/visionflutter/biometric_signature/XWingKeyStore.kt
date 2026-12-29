@@ -37,13 +37,19 @@ internal class XWingKeyStore(private val fileIO: FileIOHelper) {
         invalidateOnEnrollment: Boolean,
         requireAuthentication: Boolean,
         replace: () -> Unit,
-        generateSigner: () -> GeneratedKey
+        generateSigner: () -> GeneratedKey,
+        unlockedDeviceRequired: Boolean = false
     ): Pair<GeneratedKey, XWingRecord> {
         val random = SecureRandom()
         val wrapKey = ByteArray(WRAP_KEY_BYTES).also(random::nextBytes)
         try {
             val record = sealSeed(random, wrapKey)
-            val policy = wrapKeyProtection(useDeviceCredentials, invalidateOnEnrollment, requireAuthentication)
+            val policy = wrapKeyProtection(
+                useDeviceCredentials,
+                invalidateOnEnrollment,
+                requireAuthentication,
+                unlockedDeviceRequired
+            )
             lateinit var generated: GeneratedKey
             commitRecord(keyAlias, record) {
                 replace()

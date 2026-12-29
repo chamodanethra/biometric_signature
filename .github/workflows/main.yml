@@ -6,12 +6,25 @@ on:
   pull_request:
     branches: [ main ]
 
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   build:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
 
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Verify vendored cryptography and supply-chain checks
+        run: bash tool/check_security_supply_chain.sh --sbom "$RUNNER_TEMP/sbom.cdx.json"
 
       - uses: subosito/flutter-action@v2
         with:
@@ -20,9 +33,9 @@ jobs:
 
       - run: flutter pub get
 
-#      - run: dart format --set-exit-if-changed .
+      - run: dart format --output=none --set-exit-if-changed lib test
 
-#      - run: flutter analyze
+      - run: flutter analyze
 
       - run: flutter test
 
@@ -34,6 +47,7 @@ jobs:
   examples:
     name: examples (${{ matrix.package }})
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
@@ -50,6 +64,8 @@ jobs:
 
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
 
       - uses: subosito/flutter-action@v2
         with:
@@ -68,6 +84,7 @@ jobs:
   examples-min-flutter:
     name: examples on Flutter 3.24.5 (${{ matrix.package }})
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
@@ -84,6 +101,8 @@ jobs:
 
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
 
       - uses: subosito/flutter-action@v2
         with:

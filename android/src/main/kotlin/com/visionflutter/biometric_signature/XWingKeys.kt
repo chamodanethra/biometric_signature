@@ -85,7 +85,7 @@ internal fun isXWingKeyAlias(alias: String): Boolean =
 internal fun legacyXWingRecordFilename(userAlias: String?): String? {
     val name = if (userAlias == null) "$X_WING_RECORD_FILE_PREFIX.bin"
         else "${X_WING_RECORD_FILE_PREFIX}_$userAlias.bin"
-    return name.takeIf { safeKeyFilename(it) }
+    return name.takeIf { safeStoredKeyFilename(it) }
 }
 
 internal fun isXWingRecordFile(name: String): Boolean {
@@ -113,7 +113,7 @@ internal fun xWingAliasesFrom(keyNames: Set<String>, files: List<File>): Set<Str
         val name = file.name
         when {
             name == "$X_WING_RECORD_FILE_PREFIX.bin" -> aliases.add(null)
-            name.startsWith("${X_WING_RECORD_FILE_PREFIX}_") && name.endsWith(".bin") && safeKeyFilename(name) ->
+            name.startsWith("${X_WING_RECORD_FILE_PREFIX}_") && name.endsWith(".bin") && safeStoredKeyFilename(name) ->
                 aliases.add(name.removePrefix("${X_WING_RECORD_FILE_PREFIX}_").removeSuffix(".bin"))
             isXWingIndexFile(name) && file.isFile -> {
                 val signer = file.inputStream().use { stream ->

@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'package:biometric_signature/biometric_signature.dart';
 import 'package:examples_shared/crypto.dart';
 import 'package:examples_shared/ui.dart';
+import 'package:flutter/widgets.dart' show StringCharacters;
 
 import '../models/sealed_item.dart';
 import 'vault_key_manager.dart';
@@ -89,6 +90,28 @@ class RevealService {
     BiometricError.invalidInput,
   };
 
+  static final RegExp _overrides = RegExp(r'[\u202a-\u202e\u2066-\u2069]');
+  static final RegExp _controls = RegExp(r'[\x00-\x20\x7f-\x9f\u2028\u2029]+');
+  static const int _maxPromptTitleLength = 100;
+
+  /// [title] as it can appear in a prompt, or `null` if nothing is left.
+  ///
+  /// A title is whatever the user typed or pasted. The plugin refuses prompt
+  /// text with line breaks, control characters or bidirectional overrides, and
+  /// text of more than 512 UTF-16 code units: without this, such an item could
+  /// not be opened.
+  static String? titleForPrompt(String title) {
+    final text =
+        title.replaceAll(_overrides, '').replaceAll(_controls, ' ').trim();
+    if (text.length <= _maxPromptTitleLength) return text.isEmpty ? null : text;
+    final start = StringBuffer();
+    for (final character in text.characters) {
+      if (start.length + character.length > _maxPromptTitleLength) break;
+      start.write(character);
+    }
+    return start.isEmpty ? null : '$start…';
+  }
+
   /// Encodes the base64 [payload] as [format] expects.
   static String encodePayload(String payload, PayloadFormat format) =>
       switch (format) {
@@ -98,8 +121,9 @@ class RevealService {
 
   /// Decrypts [item] (prompting for biometrics).
   ///
-  /// [promptTitle] is shown in the prompt; pass `null` to keep the title
-  /// out of the system dialog. [allowDeviceCredentials] should match how
+  /// [promptTitle] is shown in the prompt, cleaned up and shortened by
+  /// [titleForPrompt]; pass `null` to keep the title out of the system
+  /// dialog. [allowDeviceCredentials] should match how
   /// the key was created (Android only; iOS uses the key's own policy).
   /// [format] is how the payload is passed to `decrypt()`; an HPKE item
   /// goes to `decryptBytes()` as bytes instead.
@@ -110,12 +134,13 @@ class RevealService {
     String? promptTitle,
   }) async {
     final hpke = item.format == SealFormat.hpke;
+    final title = promptTitle == null ? null : titleForPrompt(promptTitle);
     // iOS/macOS show only this message.
     final promptMessage =
-        promptTitle == null ? 'Reveal a vault item' : 'Reveal "$promptTitle"';
+        title == null ? 'Reveal a vault item' : 'Reveal "$title"';
     // Android-only prompt texts and PIN fallback.
     final config = DecryptConfig(
-      promptSubtitle: promptTitle ?? 'Secure Vault',
+      promptSubtitle: title ?? 'Secure Vault',
       promptDescription: switch (item.format) {
         SealFormat.envelope =>
           "Unwraps this item's data key with your vault key.",

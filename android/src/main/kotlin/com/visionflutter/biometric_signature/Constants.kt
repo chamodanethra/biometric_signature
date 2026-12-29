@@ -42,6 +42,34 @@ object Constants {
     const val MASTER_KEY_SIZE = 32
     const val GCM_IV_SIZE = 12
 
+    // Cross-platform bounds for newly created keys and operations.
+    const val MAX_KEY_ALIAS_UTF8_BYTES = 128
+    const val MAX_PAYLOAD_BYTES = 16 * 1024 * 1024
+
+    private val UNSAFE_ALIAS_CHARS = Regex(
+        """[\u0000-\u001F\u007F-\u009F\u061C\u200E\u200F\u202A-\u202E\u2066-\u2069]"""
+    )
+
+    /**
+     * Validates a user-supplied alias for newly created keys across all key
+     * types, matching the Dart client validation contract.
+     *
+     * Returns `null` when valid, or a sanitized error message otherwise.
+     * Existing keys created by earlier releases bypass this check on lookup,
+     * sign, decrypt, and delete.
+     */
+    fun validateNewKeyAlias(userAlias: String?): String? {
+        if (userAlias == null) return null
+        if (userAlias.isEmpty() || userAlias.length > MAX_KEY_ALIAS_UTF8_BYTES) return "Invalid key alias"
+        if (userAlias.toByteArray(Charsets.UTF_8).size > MAX_KEY_ALIAS_UTF8_BYTES) {
+            return "Invalid key alias"
+        }
+        if (userAlias.all { it.isWhitespace() || it == '\uFEFF' }) return "Invalid key alias"
+        if (UNSAFE_ALIAS_CHARS.containsMatchIn(userAlias)) return "Invalid key alias"
+        if ('/' in userAlias || '\\' in userAlias || '.' in userAlias) return "Invalid key alias"
+        return null
+    }
+
     // RSA decryption transformations, in the order decryptRsa tries them.
     // Transformation names that embed a digest ("OAEPWithSHA-256AndMGF1Padding") only pin the
     // main digest and leave MGF1 to the provider, so the primary path uses the bare

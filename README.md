@@ -5,14 +5,14 @@
 Standard biometric integrations typically return only a boolean indicating whether authentication succeeded.
 `biometric_signature` provides a complete biometric solution:
 
-1.  **Cryptographic Proof (Core Feature):** Generates a **verifiable cryptographic signature** using a private key stored in hardware (Secure Enclave / StrongBox). This allows your backend to mathematically verify the user's identity, preventing replay attacks and API hooks.
+1.  **Cryptographic proof** lets your backend verify a signature against a registered public key. Sign a fresh, single-use server challenge and bind it to the requested operation.
 2.  **Simple Authentication:** Supports standard biometric prompts (returning success/failure) for local UI gating or quick re-authentication, with full support for Android biometric strength levels and device credentials.
 
-Even if an attacker bypasses or hooks biometric APIs, your backend will still reject the request because **the attacker cannot forge a hardware-backed signature without the private key**.
+Key protection depends on the platform and algorithm. See [Key security level and policy](#key-security-level-and-policy) for what the device can report and [Hardware Key Attestation](#hardware-key-attestation) for what your server can verify about an Android key.
 
 ## Features
 
-- **Cryptographic Proof Of Identity:** Hardware-backed RSA (Android, Windows) or ECDSA (Android, iOS, macOS) signatures that your backend can independently verify.
+- **Signing keys** support RSA on all platforms and ECDSA on Android, iOS and macOS. Use `requireHardwareBacked` when your app must reject software or unknown backing.
 - **Post-Quantum And Stronger Keys:** ML-DSA-65 / ML-DSA-87 (FIPS 204) keys in the Secure Enclave (iOS 26+, macOS 26+) and the Android keystore (Android 17+), plus RSA-3072 and ECDSA P-384. List the key types you accept in order of preference and `createKeys` creates the first one the device supports; `supportedKeyTypes()` says which ones those are. See [Key Types](#key-types).
 - **Decryption Support:** 
   - **RSA**: RSA-OAEP with a SHA-256 main digest (Android native, iOS/macOS via wrapped software key). The MGF1 digest differs by platform — see [Encrypting a payload](#encrypting-a-payload).
@@ -181,6 +181,18 @@ Any of these can have an **X-Wing decryption key** beside it (created with `Decr
     The backend verifies signatures using the registered public key.
 
     Verification **must not** be performed on the client.
+
+### PCI DSS v4.0.1 and security guidance
+
+`biometric_signature` is a client-side Flutter plugin. Using it does not
+establish PCI compliance for an application or its operating environment.
+
+- **[`doc/PCI_DSS_COMPLIANCE.md`](doc/PCI_DSS_COMPLIANCE.md)** — PCI DSS
+  v4.0.1 requirement mapping, cryptographic and software inventories,
+  shared responsibilities, known limitations and an integration checklist.
+- **[`SECURITY.md`](SECURITY.md)** — private vulnerability disclosure policy,
+  supported versions, target SLAs, X-Wing preview scope, and supply-chain
+  verification instructions (`bash tool/check_security_supply_chain.sh --sbom sbom.cdx.json`).
 
 
 
@@ -431,7 +443,7 @@ To get started with Biometric Signature, follow these steps:
 
 ```yaml
 dependencies:
-  biometric_signature: ^14.2.0
+  biometric_signature: ^14.3.0
 ```
 
 |             | Android | iOS   | macOS  | Windows |
@@ -442,7 +454,8 @@ Minimum Flutter SDK: `3.24.5` (Dart `3.5.0`).
 
 ML-DSA keys need Android 17, iOS 26 or macOS 26 (see [Key Types](#key-types)). The minimum versions above are unchanged: on older systems those key types are simply reported as unsupported. For X-Wing, see [Enabling X-Wing](#enabling-x-wing).
 
-Upgrading from 13.x? See [Migrating from v13 to v14](#migrating-from-v13-to-v14).
+Before updating an existing app, read [Upgrading to 14.3](#upgrading-to-143).
+For 13.x, see [Migrating from v13 to v14](#migrating-from-v13-to-v14).
 
 #### Required Android build configuration
 
@@ -785,6 +798,8 @@ wraps a larger payload) with every key that can decrypt.
 > v11.1.0 (or migrated from v2.x), never runs on `requireAuthentication: false` keys, and
 > auto-pins to OAEP-only after the first successful OAEP decryption. If the plugin cannot
 > confirm or save the OAEP restriction, it returns `notAvailable` and withholds the plaintext.
+> Pass `DecryptConfig(allowLegacyRsaPkcs1: false)` to disable this fallback for
+> an individual call. This option does not affect RSA signatures.
 
 ### Post-Quantum Decryption (X-Wing)
 
@@ -1060,7 +1075,7 @@ relax this):
 |------|-------|------------------------------|
 | `invalidInput` | The challenge is empty or longer than 128 bytes | Untouched |
 | `notSupported` | Android 6 (API 23) | Untouched |
-| `notSupported` | The device's keystore can't attest the key | Deleted, as with any key-creation failure |
+| `notSupported` | The device's keystore can't attest the key | Deleted, because only generating the new key shows this |
 | `notAvailable` | A transient keystore failure, e.g. attestation keys not provisioned yet. Retry later with a fresh challenge. Detected on Android 13+; older versions report `notSupported`. | Deleted |
 | `notSupported` | iOS, macOS or Windows | Untouched |
 
@@ -1069,7 +1084,7 @@ relax this):
   `attestationErrorCode` has the same value as `code`. If it failed for another reason,
   `attestationErrorCode` is `null`.
 - A failed attempt never leaves an unattested key behind. To keep an existing key if creation
-  fails, pass `failIfExists: true` (checked first) or use a fresh `keyAlias`.
+  fails, pass `failIfExists: true` or use a fresh `keyAlias`.
 - During attested key creation (`attestationChallenge != null`), if StrongBox key generation fails,
   the plugin retries once in the TEE. The chain's `attestationSecurityLevel` tells your server
   which one produced the key.
@@ -1163,16 +1178,17 @@ examples perform checks 1 and 3–6 in Dart, in their mock server, to show what 
 They skip the revocation check (2). That code is for illustration; on a real server, use Google's
 library.
 
-## Class: BiometricSignaturePlugin
+## BiometricSignature API
 
-This class provides methods to manage and utilize biometric authentication for secure server interactions. It supports both Android and iOS platforms.
+The `BiometricSignature` class supports Android, iOS, macOS and Windows.
+The tables below list platform-specific options.
 
 ### `createKeys({ keyAlias, config, keyFormat, promptMessage })`
 
 Generates a new key pair (RSA, ECDSA or ML-DSA; see [Key Types](#key-types)) for biometric authentication. The private key is securely stored on the device.
 
 - **Parameters**:
-  - `keyAlias`: Optional name for this key pair. Different aliases create independent key pairs. When `null`, the default alias is used. When non-null, it must be non-empty, contain no NUL characters, and be at most 128 UTF-8 bytes (otherwise `BiometricError.invalidInput` is returned).
+  - `keyAlias` selects an independent key pair. Pass `null` for the default. A new name must contain a non-whitespace character and fit in 128 UTF-8 bytes. Dots, slashes, backslashes, control characters and bidirectional formatting controls return `BiometricError.invalidInput`. See [existing legacy aliases](#listkeyaliases).
   - `config`: `CreateKeysConfig` with platform options (see below)
   - `keyFormat`: Output format (`KeyFormat.base64`, `pem`, `hex`)
   - `promptMessage`: Custom authentication prompt message
@@ -1197,6 +1213,8 @@ Generates a new key pair (RSA, ECDSA or ML-DSA; see [Key Types](#key-types)) for
 | `setInvalidatedByBiometricEnrollment` | Android/iOS/macOS | `true` | Invalidate key on biometric changes |
 | `useDeviceCredentials` | Android/iOS/macOS | `false` | Allow PIN/passcode fallback |
 | `requireAuthentication` | Android/iOS/macOS | `true` | Require authentication at signing/decryption time. With `false`, the key signs and decrypts without a prompt, which on Android also works without a foreground activity |
+| `requireHardwareBacked` | All | `false` | Require hardware backing for the signing key and any Android wrapping key. Apple skips RSA. Windows returns `notSupported` because the plugin cannot verify TPM backing. See [Key security level and policy](#key-security-level-and-policy). |
+| `unlockedDeviceRequired` | Android/iOS/macOS | `false` | Require an unlocked device for key use. Android applies this to signing and wrapping keys from API 28 and returns `notSupported` on older versions. See the limits on Android 12 to 14 below. Apple restricts non-interactive keys to use while unlocked. |
 | `decryptionAlgorithms` | Android/iOS/macOS | none | What the key should decrypt with, in order of preference: `classical` (RSA-OAEP or P-256 ECIES) and `xWing` (a post-quantum [X-Wing](#post-quantum-decryption-x-wing) key beside the signing key). None asks for a key that signs. Returns `notSupported` when no listed key type can be created with a listed algorithm, which is every such request on Windows; see [Creating a key that decrypts](#creating-a-key-that-decrypts) |
 | `failIfExists` | All | `false` | Fail with `keyAlreadyExists` if key already exists |
 | `promptSubtitle` | Android | none | Subtitle for biometric prompt |
@@ -1214,9 +1232,28 @@ biometric-only keys. Plan for recovery and re-registration after invalidation.
   uses that policy. API 24+ allows opting out. Android ignores device credential fallback
   for these keys through API 29. On API 30+, a key accepting the device credential can
   survive enrollment changes.
+  A biometric-only key can only be created while a strong biometric is enrolled, and
+  every key that needs authentication requires a screen lock. Otherwise `createKeys`
+  returns the cause (`passcodeNotSet`, `notEnrolled` or `notAvailable`) and keeps the
+  existing key.
 - Apple uses `.biometryCurrentSet` when enabled and `.biometryAny` when disabled.
   Allowing the passcode selects `.userPresence` and permits changes to the enrolled set.
+  A `.biometryCurrentSet` key can only be created while biometrics are available. Otherwise
+  `createKeys` returns the cause (`lockedOut`, `notEnrolled`, `passcodeNotSet` or
+  `notAvailable`) and keeps the existing key.
 - Windows and keys created with `requireAuthentication: false` ignore the setting.
+
+**Unlocked devices on Android** — While the phone is locked, signing and decryption with an
+`unlockedDeviceRequired` key return `authenticationFailed`, and `getKeyInfo` with
+`checkValidity: true` throws `notAvailable`. The key is intact and works again after unlocking.
+[Android recommends the option from Android 15](https://developer.android.com/reference/android/security/keystore/KeyGenParameterSpec.Builder#setUnlockedDeviceRequired(boolean)),
+because of bugs in Android 12 to 14:
+
+- Without a PIN, pattern or password, these keys can't be created. `createKeys` returns
+  `passcodeNotSet` and keeps the existing key.
+- Removing the screen lock deletes these keys.
+- Unlocking the phone with a biometric that isn't strong, such as face unlock on many phones,
+  leaves these keys locked. In a work profile that shares the phone's lock, any biometric does.
 
 ```dart
 final result = await biometricSignature.createKeys(
@@ -1333,7 +1370,7 @@ Decrypts the given payload using the private key and biometrics.
 
 - **Parameters**:
   - `payload`: The encrypted data. See [Encrypting a payload](#encrypting-a-payload) for the exact scheme the backend must use. A payload that is empty, whitespace-only or can't be decoded as `payloadFormat` returns `invalidInput` without a prompt. Base64 uses the standard alphabet: spaces, tabs and line breaks are ignored, and any other character outside it makes the payload invalid.
-  - `payloadFormat`: Format of encrypted data (`PayloadFormat.base64`, `hex`)
+  - `payloadFormat` accepts `PayloadFormat.base64` or `PayloadFormat.hex`. Hex requires pairs of ASCII hex digits without separators.
   - `keyAlias`: Which key to decrypt with. Defaults to the default alias.
   - `config`: `DecryptConfig` with platform options
   - `promptMessage`: Custom authentication prompt
@@ -1347,6 +1384,7 @@ Decrypts the given payload using the private key and biometrics.
 | `promptDescription` | Android | Description for biometric prompt |
 | `cancelButtonText` | Android/iOS/macOS | Cancel button text (`"Cancel"` on Android, the system default on iOS/macOS when unset) |
 | `info` | Android/iOS/macOS | HPKE `info` (up to 65535 bytes) the payload was sealed with, for X-Wing keys. A non-empty value with a classical key returns `invalidInput` |
+| `allowLegacyRsaPkcs1` | Android/iOS/macOS | Set to `false` to require OAEP for RSA decryption. The default preserves compatibility with eligible legacy keys. Setting it to `true` cannot enable a padding mode the key disallows. |
 | `fallbackButtonText` | Android/iOS/macOS | Optional [fallback button label](#prompt-errors). Ignored when `allowDeviceCredentials` is true. |
 
 > **Note**: Decryption is not supported on Windows. On iOS, if a legacy
@@ -1404,12 +1442,37 @@ if (result.code == BiometricError.success) {
 }
 ```
 
+### `withDecryptedBytes` and `zeroizeBytes`
+
+`withDecryptedBytes` passes the entire `DecryptResult` to a synchronous or
+asynchronous callback, including on decryption failure. When the callback
+finishes or throws, it overwrites `decryptedBytes` with zeros.
+
+```dart
+await biometricSignature.withDecryptedBytes<void>(
+  payload: sealedBytes,
+  keyAlias: 'vault',
+  action: (result) async {
+    final bytes = result.decryptedBytes;
+    if (result.code != BiometricError.success || bytes == null) {
+      throw StateError('Decryption failed (${result.code})');
+    }
+    await useSecret(bytes);
+  },
+);
+```
+
+Finish using the bytes inside the callback, and call `zeroizeBytes(buffer)` on any
+copy you make. This clears the copies your app holds. It can't clear the platform
+channel's own reply, which is read-only, or strings and other copies in the
+runtime. Treat clearing as hygiene, not a guarantee.
+
 ### `deleteKeys({ keyAlias })`
 
 Deletes biometric key material for a specific alias from the device's secure storage.
 
 - **Parameters**:
-  - `keyAlias`: Which key to delete. When `null`, deletes the default alias only. Other aliases are not affected. Invalid names throw `ArgumentError`, with an exception for [existing legacy aliases](#listkeyaliases).
+  - `keyAlias`: Which key to delete. When `null`, deletes the default alias only. Other aliases are not affected. An empty name, one with a NUL character or one over 128 UTF-8 bytes throws `ArgumentError`, with an exception for [existing legacy aliases](#listkeyaliases).
 
 - **Returns**: `Future<bool>`.
   - `true`: Keys were successfully deleted, or no keys existed (idempotent).
@@ -1450,7 +1513,7 @@ Use it to find keys your app's own records have lost track of. On iOS/macOS, key
 - A temporary store error can throw `PlatformException` with code `notAvailable`. Retry before assuming the list is empty.
 - Android keeps an X-Wing alias index in app-private, no-backup storage so you can find and delete incomplete pairs even when the signer is gone. Older remnants with only a digest and no index have no recoverable alias name. Use `deleteKeys(keyAlias: ...)` if you know it.
 
-**Existing legacy aliases.** Older keys with names longer than 128 UTF-8 bytes remain usable for signing, decryption, lookup and targeted deletion when the store confirms the key exists. An empty name also requires a distinct empty entry in the inventory. On Windows use `null` for the default key, even if an older client passed an empty name. NUL characters are always rejected. To rotate a legacy key, create a fresh valid alias and migrate any encrypted data before deleting the old key.
+**Existing legacy aliases.** Keys whose names `createKeys` no longer accepts, such as names with dots, remain usable for signing, decryption, lookup and targeted deletion. `createKeys` with `failIfExists: true` still reports them as `keyAlreadyExists`. For an empty name or one over 128 UTF-8 bytes, the store must confirm the key exists, and an empty name also requires a distinct empty entry in the inventory. On Windows use `null` for the default key, even if an older client passed an empty name. NUL characters are always rejected. To rotate a legacy key, create a fresh valid alias and migrate any encrypted data before deleting the old key.
 
 **Windows.** Windows Hello can't enumerate keys. Packaged apps combine `ApplicationData.LocalSettings` with fallback markers in the per-executable `HKCU` registry index. Unpackaged apps use the registry alone. If neither store can record an alias, creation returns `notAvailable` before prompting. If an index cannot be read, listing reports `notAvailable` and bulk deletion returns `false`. Losing all markers (for example, on reinstall) leaves only the default key discoverable.
 
@@ -1546,7 +1609,7 @@ A temporary store error can throw `PlatformException` with code `notAvailable`. 
 If an Android build lacks the X-Wing provider, an intact pair still reports `decryptionAlgorithm: xWing` and its signing public key. The plugin withholds `decryptingPublicKey` until you restore the provider. Check `supportedDecryptionAlgorithms()` before encrypting new data.
 
 - **Parameters**:
-  - `keyAlias`: Which key to query. Defaults to the default alias. Invalid names throw `ArgumentError`, with an exception for [existing legacy aliases](#listkeyaliases).
+  - `keyAlias`: Which key to query. Defaults to the default alias. An empty name, one with a NUL character or one over 128 UTF-8 bytes throws `ArgumentError`, with an exception for [existing legacy aliases](#listkeyaliases).
   - `checkValidity`: Whether to verify the key hasn't been invalidated by biometric changes. Default is `false`. On Android, this probes the signing key and X-Wing key store (it does not probe the Hybrid EC wrapping master key separately).
   - `keyFormat`: Output format for public keys (`KeyFormat.base64`, `pem`, `hex`). Default is `base64`; passing `KeyFormat.raw` returns Base64 in `publicKey` (since `KeyInfo` has no `publicKeyBytes` field).
 - **Returns**: `Future<KeyInfo>`.
@@ -1588,6 +1651,13 @@ if (info.exists == true && info.isValid == true) {
 | `software` | Android, iOS/macOS | Outside secure hardware. On iOS/macOS this is every RSA key: the Secure Enclave can't hold RSA keys, so the RSA private key is stored encrypted by a Secure Enclave key but signs and decrypts in app memory. |
 
 It is `null` on Windows. In hybrid mode it describes only the signer. The separate ECIES or [X-Wing](#what-protects-an-x-wing-key) decryption key operates in software. New values may be added in minor releases, so avoid exhaustive switches over `KeySecurityLevel`.
+
+When `requireHardwareBacked` is true, include a supported P-256 or ML-DSA key
+in `keyTypes` on Apple platforms. The default RSA-only preference will fail.
+On Android the plugin checks backing **after generation**. A failed policy
+check during replacement can therefore leave the alias without a key. Rotate
+under a fresh alias with `failIfExists: true` and verify the new key before
+retiring its predecessor.
 
 The other three fields report the key's **effective** policy, which can differ from what `CreateKeysConfig` asked for:
 
@@ -2266,3 +2336,33 @@ key itself, as in [Backend Verification](#backend-verification).
 - On Android, creating a P-256 key that decrypts with `classical` prompts before it deletes the key it replaces, so cancelling keeps the old key. With `enforceBiometric` it prompts once instead of twice.
 - On iOS and macOS, the `createKeys` prompt now offers the passcode when `useDeviceCredentials` is true.
 - A blank `promptMessage` now shows the default text. `simplePrompt` with an empty message used to crash on iOS and macOS, and to return `unknown` without a prompt on Android.
+
+#### Upgrading to 14.3
+
+- Rebuild the app so Dart and native code agree on the new `CreateKeysConfig`
+  and `DecryptConfig` fields. The new policy options are opt-in.
+- Check any alias generator against the [creation rules](#biometricsignature-api).
+  For example, replace dots in **new** aliases. Keep using the original name
+  to access an existing key. Every call except `createKeys` accepts the same
+  names as before. With `failIfExists: true`, `createKeys` returns
+  `keyAlreadyExists` if such a key exists. 14.1 and 14.2 returned `invalidInput`
+  for an existing key with an empty name or one over 128 UTF-8 bytes.
+- Keep each prompt field, including button labels, to 512 UTF-16 code units.
+  Remove line breaks, control characters and bidirectional overrides, embeddings
+  and isolates. The direction marks U+200E, U+200F and U+061C are allowed:
+  localized Arabic, Hebrew and Persian amounts contain them.
+- On iOS and macOS, a biometric-only key with `setInvalidatedByBiometricEnrollment`
+  (the default) can only be created while biometrics are available. During a
+  lockout, or with Face ID denied for the app, `createKeys` returns `lockedOut`
+  or `notAvailable` and keeps the existing key. 14.2 created a key whose later
+  invalidation it couldn't report.
+- On Android, `createKeys` returns `passcodeNotSet` without a screen lock, and
+  `notEnrolled` or `notAvailable` without a biometric that a biometric-only key
+  needs. It keeps the existing key. Earlier versions deleted that key and
+  returned `unknown`. With `enforceBiometric`, and for a P-256 key that decrypts
+  with `classical`, they returned `notEnrolled` for a missing screen lock.
+- Signing and decryption accept up to 16 MiB per payload. Strings count as UTF-8
+  bytes before decoding Base64 or hex. Send hex as pairs of ASCII digits
+  from `0–9`, `A–F` and `a–f`. Use at most 65,535 bytes for `DecryptConfig.info`.
+- Invalid input returns `invalidInput` before a prompt. Handle failures by
+  error code because native error messages now omit more internal details.

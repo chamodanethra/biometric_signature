@@ -100,6 +100,39 @@ void main() {
       expect(unnamed.allowsDeviceCredentials, isNull);
     }, skip: !biometric);
 
+    testWidgets('a key survives a createKeys call that needs biometrics',
+        (_) async {
+      final availability = await plugin.biometricAuthAvailable();
+      if (availability.canAuthenticate ?? false) {
+        markTestSkipped('Biometrics are available');
+        return;
+      }
+      final original = await add(alias, KeyType.ecdsaP256);
+      for (final type in [KeyType.ecdsaP256, KeyType.rsa2048]) {
+        // By default a key is bound to the enrolled biometrics, so it can't
+        // be created without them.
+        final refused = await plugin.createKeys(
+          keyAlias: alias,
+          config: CreateKeysConfig(keyTypes: [type]),
+        );
+        expect(
+            refused.code,
+            anyOf(BiometricError.notEnrolled, BiometricError.passcodeNotSet,
+                BiometricError.notAvailable, BiometricError.lockedOut),
+            reason: refused.error);
+        final info =
+            await plugin.getKeyInfo(keyAlias: alias, checkValidity: true);
+        expect(info.exists, isTrue);
+        expect(info.isValid, isTrue);
+        expect(info.publicKey, original.publicKey);
+        expect(info.decryptingPublicKey, original.decryptingPublicKey);
+      }
+      final signed =
+          await plugin.createSignature(keyAlias: alias, payload: 'proof');
+      expect(signed.code, BiometricError.success, reason: signed.error);
+      expect(signed.publicKey, original.publicKey);
+    });
+
     testWidgets('bulk deletion removes every alias on both keychains',
         (_) async {
       expect(await plugin.listKeyAliases(), isEmpty);

@@ -138,6 +138,8 @@ class TracedApi {
           'failIfExists': _bool(c.failIfExists),
           'requireAuthentication': _bool(c.requireAuthentication),
           'attestationChallenge': _bytes(c.attestationChallenge),
+          'requireHardwareBacked': _bool(c.requireHardwareBacked),
+          'unlockedDeviceRequired': _bool(c.unlockedDeviceRequired),
         });
 
   static ArgValue? _signatureConfigArg(CreateSignatureConfig? c) => c == null
@@ -159,6 +161,7 @@ class TracedApi {
           'fallbackButtonText': _str(c.fallbackButtonText),
           'allowDeviceCredentials': _bool(c.allowDeviceCredentials),
           'info': _bytes(c.info),
+          'allowLegacyRsaPkcs1': _bool(c.allowLegacyRsaPkcs1),
         });
 
   static ArgValue? _promptConfigArg(SimplePromptConfig? c) => c == null

@@ -105,16 +105,24 @@ internal object HpkeXWing {
 
     private fun uint16(value: Int): ByteArray = byteArrayOf((value shr 8).toByte(), value.toByte())
 
-    private fun labeledExtract(suiteId: ByteArray, salt: ByteArray, label: String, ikm: ByteArray): ByteArray =
-        hkdfExtract(salt, "HPKE-v1".toByteArray(Charsets.US_ASCII) + suiteId + label.toByteArray(Charsets.US_ASCII) + ikm)
+    private fun labeledExtract(suiteId: ByteArray, salt: ByteArray, label: String, ikm: ByteArray): ByteArray {
+        val labeledIkm = "HPKE-v1".toByteArray(Charsets.US_ASCII) + suiteId + label.toByteArray(Charsets.US_ASCII) + ikm
+        return try {
+            hkdfExtract(salt, labeledIkm)
+        } finally {
+            labeledIkm.fill(0)
+        }
+    }
 
-    private fun labeledExpand(suiteId: ByteArray, prk: ByteArray, label: String, context: ByteArray, length: Int): ByteArray =
-        hkdfExpand(
-            prk,
-            uint16(length) + "HPKE-v1".toByteArray(Charsets.US_ASCII) + suiteId +
-                label.toByteArray(Charsets.US_ASCII) + context,
-            length
-        )
+    private fun labeledExpand(suiteId: ByteArray, prk: ByteArray, label: String, context: ByteArray, length: Int): ByteArray {
+        val labeledInfo = uint16(length) + "HPKE-v1".toByteArray(Charsets.US_ASCII) + suiteId +
+            label.toByteArray(Charsets.US_ASCII) + context
+        return try {
+            hkdfExpand(prk, labeledInfo, length)
+        } finally {
+            labeledInfo.fill(0)
+        }
+    }
 
     private fun hmacSha256(key: ByteArray, data: ByteArray): ByteArray {
         val mac = Mac.getInstance("HmacSHA256")
@@ -136,16 +144,27 @@ internal object HpkeXWing {
         var block = ByteArray(0)
         var filled = 0
         var counter = 1
-        while (filled < length) {
-            val next = hmacSha256(prk, block + info + byteArrayOf(counter.toByte()))
+        try {
+            while (filled < length) {
+                val input = block + info + byteArrayOf(counter.toByte())
+                val next = try {
+                    hmacSha256(prk, input)
+                } finally {
+                    input.fill(0)
+                }
+                block.fill(0)
+                block = next
+                val take = minOf(block.size, length - filled)
+                System.arraycopy(block, 0, out, filled, take)
+                filled += take
+                counter++
+            }
+            return out
+        } catch (e: Throwable) {
+            out.fill(0)
+            throw e
+        } finally {
             block.fill(0)
-            block = next
-            val take = minOf(block.size, length - filled)
-            System.arraycopy(block, 0, out, filled, take)
-            filled += take
-            counter++
         }
-        block.fill(0)
-        return out
     }
 }

@@ -1,6 +1,8 @@
 package com.visionflutter.biometric_signature_example
 
 import android.app.Activity
+import android.app.KeyguardManager
+import android.os.Build
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Base64
@@ -42,6 +44,7 @@ import javax.crypto.spec.GCMParameterSpec
 import javax.crypto.spec.SecretKeySpec
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
@@ -122,6 +125,75 @@ class KeyTypesTest {
             KeyType.RSA2048, KeyType.ECDSA_P256, KeyType.RSA3072, KeyType.ECDSA_P384
         )) {
             assertTrue("$type should be supported", isSupported(type))
+        }
+    }
+
+    @Test
+    fun hardwareOnlyPolicyRejectsSoftwareKeysAndCleansUpTheAlias() {
+        val config = CreateKeysConfig(keyTypes = listOf(KeyType.ECDSA_P256), requireAuthentication = false)
+        val baseline = create(config)
+        assertEquals(baseline.error, BiometricError.SUCCESS, baseline.code)
+        val result = create(config.copy(requireHardwareBacked = true))
+        if (baseline.securityLevel == KeySecurityLevel.SOFTWARE || baseline.securityLevel == null) {
+            assertEquals(result.error, BiometricError.NOT_SUPPORTED, result.code)
+            assertNull(result.publicKey)
+            assertEquals(false, keyInfo().exists)
+        } else {
+            assertEquals(result.error, BiometricError.SUCCESS, result.code)
+            assertNotNull(result.securityLevel)
+            assertNotEquals(KeySecurityLevel.SOFTWARE, result.securityLevel)
+        }
+    }
+
+    /** An emulator has no screen lock, which Android 12 to 14 need for these keys. */
+    @Test
+    fun unlockedDeviceRequiredReplacesTheExistingKeyOrLeavesItAlone() {
+        assumeTrue("unlockedDeviceRequired needs Android 9", Build.VERSION.SDK_INT >= Build.VERSION_CODES.P)
+        val config = CreateKeysConfig(keyTypes = listOf(KeyType.ECDSA_P256), requireAuthentication = false)
+        val existing = create(config)
+        assertEquals(existing.error, BiometricError.SUCCESS, existing.code)
+
+        val result = create(config.copy(unlockedDeviceRequired = true))
+        val keyguard = instrumentation.targetContext.getSystemService(KeyguardManager::class.java)
+        if (Build.VERSION.SDK_INT in Build.VERSION_CODES.S..Build.VERSION_CODES.UPSIDE_DOWN_CAKE &&
+            !keyguard.isDeviceSecure
+        ) {
+            assertEquals(result.error, BiometricError.PASSCODE_NOT_SET, result.code)
+            assertEquals(existing.publicKey, keyInfo().publicKey)
+        } else {
+            assertEquals(result.error, BiometricError.SUCCESS, result.code)
+            assertNotEquals(existing.publicKey, result.publicKey)
+            assertEquals(true, keyInfo(checkValidity = true).isValid)
+        }
+    }
+
+    /**
+     * The Keystore refuses every key that needs authentication while there is
+     * no screen lock, as on an emulator. It must be asked before the key to be
+     * replaced is deleted, or the alias ends up without one.
+     */
+    @Test
+    fun aKeyNobodyCouldUnlockIsRefusedAndLeavesTheExistingKeyAlone() {
+        val keyguard = instrumentation.targetContext.getSystemService(KeyguardManager::class.java)
+        assumeFalse("This device has a screen lock", keyguard.isDeviceSecure)
+        val p256 = CreateKeysConfig(keyTypes = listOf(KeyType.ECDSA_P256))
+        val existing = create(p256.copy(requireAuthentication = false))
+        assertEquals(existing.error, BiometricError.SUCCESS, existing.code)
+
+        val refusals = KeyType.values().filter(::isSupported).map { CreateKeysConfig(keyTypes = listOf(it)) } + listOf(
+            CreateKeysConfig(decryptionAlgorithms = listOf(DecryptionAlgorithm.CLASSICAL)),
+            p256.copy(decryptionAlgorithms = listOf(DecryptionAlgorithm.CLASSICAL)),
+            p256.copy(setInvalidatedByBiometricEnrollment = false),
+            p256.copy(useDeviceCredentials = true),
+            p256.copy(enforceBiometric = true),
+        )
+        for (config in refusals) {
+            val refused = create(config)
+            assertEquals("$config: ${refused.error}", BiometricError.PASSCODE_NOT_SET, refused.code)
+            assertNull(refused.publicKey)
+            val info = keyInfo(checkValidity = true)
+            assertEquals("$config", existing.publicKey, info.publicKey)
+            assertEquals(true, info.isValid)
         }
     }
 
@@ -252,6 +324,17 @@ class KeyTypesTest {
         )
         assertEquals(created.error, BiometricError.SUCCESS, created.code)
 
+        // Simulate an upgrade with only the legacy files present. Otherwise
+        // the plugin correctly prefers the newly generated no-backup pair.
+        val files = instrumentation.targetContext.filesDir
+        val noBackup = instrumentation.targetContext.noBackupFilesDir
+        val wrappedName = "biometric_ec_wrapped_$ALIAS.bin"
+        val publicName = "biometric_ec_pub_$ALIAS.der"
+        for (name in listOf(wrappedName, publicName)) {
+            assertFalse(File(files, name).exists())
+            assertTrue(File(noBackup, name).delete())
+        }
+
         val wrapKey = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore").run {
             init(
                 KeyGenParameterSpec.Builder(
@@ -270,9 +353,8 @@ class KeyTypesTest {
             init(Cipher.ENCRYPT_MODE, wrapKey)
             iv + doFinal(decryptionKey.private.encoded)
         }
-        val files = instrumentation.targetContext.filesDir
-        File(files, "biometric_ec_wrapped_$ALIAS.bin").writeBytes(sealed)
-        File(files, "biometric_ec_pub_$ALIAS.der").writeBytes(decryptionKey.public.encoded)
+        File(files, wrappedName).writeBytes(sealed)
+        File(files, publicName).writeBytes(decryptionKey.public.encoded)
 
         val decrypted = decrypt(eciesSeal("secret", decryptionKey.public))
         assertEquals(decrypted.error, BiometricError.SUCCESS, decrypted.code)

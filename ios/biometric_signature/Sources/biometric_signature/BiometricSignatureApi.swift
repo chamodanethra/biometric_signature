@@ -218,10 +218,11 @@ enum BiometricError: Int {
   /// - **iOS/macOS**: Maps from `kLAErrorPasscodeNotSet`. Can surface during
   ///   any operation that requires Secure Enclave access (key creation,
   ///   signing, decryption, and simple prompt).
-  /// - **Android**: Maps from `ERROR_NO_DEVICE_CREDENTIAL` (cause code 14).
-  ///   Only surfaces when `allowDeviceCredentials: true` is set; for
-  ///   biometric-only flows Android reports [notAvailable] or [notEnrolled]
-  ///   instead.
+  /// - **Android**: `createKeys` returns it, and keeps the existing key, when
+  ///   the new key needs authentication and there is no screen lock. Prompts
+  ///   map it from `ERROR_NO_DEVICE_CREDENTIAL` (cause code 14), which only
+  ///   surfaces when `allowDeviceCredentials: true` is set; biometric-only
+  ///   prompts report [notAvailable] or [notEnrolled] instead.
   /// - **Windows**: Not applicable — Windows Hello manages its own credential
   ///   requirements.
   ///
@@ -878,7 +879,10 @@ struct CreateKeysConfig: Hashable {
   ///   API 23 always binds biometric-only keys. API 24+ allows opting out.
   ///   Device credential fallback for these keys requires API 30+.
   /// - Apple uses `.biometryCurrentSet` when enabled and `.biometryAny`
-  ///   otherwise. Allowing the passcode selects `.userPresence`.
+  ///   otherwise. Allowing the passcode selects `.userPresence`. A
+  ///   `.biometryCurrentSet` key can only be created while biometrics are
+  ///   available. Otherwise `createKeys` returns the cause, such as
+  ///   [BiometricError.lockedOut], and keeps the existing key.
   var setInvalidatedByBiometricEnrollment: Bool? = nil
   /// [Android/iOS/macOS] Whether to allow device credentials (PIN/pattern/passcode)
   /// as fallback for biometric authentication. Not supported on Windows.
@@ -977,11 +981,12 @@ struct CreateKeysConfig: Hashable {
   /// [BiometricError.notAvailable] too. When attestation is what failed,
   /// [KeyCreationResult.attestationErrorCode] is set as well.
   ///
-  /// The input checks (and [failIfExists]) and the prompt run before anything
-  /// is deleted. A failure during key generation happens after the existing key
-  /// under the same alias was removed, whether or not attestation caused it,
-  /// and never leaves an unattested key behind. Use [failIfExists] or a fresh
-  /// alias to protect an existing key.
+  /// The input checks (and [failIfExists]), the check for the screen lock or
+  /// biometrics the key needs, and the prompt run before anything is deleted.
+  /// A failure during key generation happens after the existing key under the
+  /// same alias was removed, whether or not attestation caused it, and never
+  /// leaves an unattested key behind. Use [failIfExists] or a fresh alias to
+  /// protect an existing key.
   ///
   /// If StrongBox key generation fails, the plugin retries once in the TEE;
   /// the chain's `attestationSecurityLevel` tells your server which one
@@ -1007,6 +1012,36 @@ struct CreateKeysConfig: Hashable {
   /// button returns [BiometricError.userFallback].
   /// Ignored when [useDeviceCredentials] is true or the label is blank.
   var fallbackButtonText: String? = nil
+  /// [All platforms] When `true`, fail closed with [BiometricError.notSupported]
+  /// if hardware-backed key storage cannot be ensured.
+  ///
+  /// Defaults to `null` (treated as `false`) for backward compatibility.
+  /// - **Android**: checks the signing key and any wrapping key after
+  ///   generation. Unknown or software backing fails the request. Use a
+  ///   fresh alias with [failIfExists] to avoid losing the previous key
+  ///   if this check fails during replacement.
+  /// - **iOS/macOS**: skips software-wrapped [KeyType.rsa2048] and
+  ///   [KeyType.rsa3072] keys and requires Secure Enclave backing. Include
+  ///   [KeyType.ecdsaP256] or a supported ML-DSA type in [keyTypes].
+  /// - **Windows**: always fails closed because Windows Hello does not expose
+  ///   whether a key is TPM-backed.
+  var requireHardwareBacked: Bool? = nil
+  /// [Android/iOS/macOS] When `true`, require the device to be unlocked to use
+  /// the key.
+  ///
+  /// Defaults to `null` (treated as `false`) for backward compatibility.
+  /// - **Android**: sets `setUnlockedDeviceRequired(true)` on signing and wrap
+  ///   keys on API 28+, and fails closed with [BiometricError.notSupported] on
+  ///   API < 28. Android recommends this from Android 15, because of bugs in
+  ///   Android 12 to 14: without a PIN, pattern or password the key can't be
+  ///   created ([BiometricError.passcodeNotSet]), removing that screen lock
+  ///   deletes the key, and unlocking the device with a biometric that isn't
+  ///   strong leaves the key locked.
+  /// - **iOS/macOS**: uses `kSecAttrAccessibleWhenUnlockedThisDeviceOnly` for
+  ///   non-interactive keys instead of
+  ///   `kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly`.
+  /// - **Windows**: inherently requires an interactive unlocked session.
+  var unlockedDeviceRequired: Bool? = nil
 
 
   // swift-format-ignore: AlwaysUseLowerCamelCase
@@ -1024,6 +1059,8 @@ struct CreateKeysConfig: Hashable {
     let attestationChallenge: FlutterStandardTypedData? = nilOrValue(pigeonVar_list[10])
     let attestationMode: AttestationMode? = nilOrValue(pigeonVar_list[11])
     let fallbackButtonText: String? = nilOrValue(pigeonVar_list[12])
+    let requireHardwareBacked: Bool? = nilOrValue(pigeonVar_list[13])
+    let unlockedDeviceRequired: Bool? = nilOrValue(pigeonVar_list[14])
 
     return CreateKeysConfig(
       keyTypes: keyTypes,
@@ -1038,7 +1075,9 @@ struct CreateKeysConfig: Hashable {
       requireAuthentication: requireAuthentication,
       attestationChallenge: attestationChallenge,
       attestationMode: attestationMode,
-      fallbackButtonText: fallbackButtonText
+      fallbackButtonText: fallbackButtonText,
+      requireHardwareBacked: requireHardwareBacked,
+      unlockedDeviceRequired: unlockedDeviceRequired
     )
   }
   func toList() -> [Any?] {
@@ -1056,6 +1095,8 @@ struct CreateKeysConfig: Hashable {
       attestationChallenge,
       attestationMode,
       fallbackButtonText,
+      requireHardwareBacked,
+      unlockedDeviceRequired,
     ]
   }
   static func == (lhs: CreateKeysConfig, rhs: CreateKeysConfig) -> Bool {
@@ -1163,6 +1204,13 @@ struct DecryptConfig: Hashable {
   /// Apple requires a known biometric-only key and ignores this label during
   /// legacy RSA migration or X-Wing decryption.
   var fallbackButtonText: String? = nil
+  /// [Android/iOS/macOS] Controls whether legacy RSAES-PKCS1-v1_5 decryption
+  /// fallback is permitted for keys created before OAEP-only enforcement.
+  ///
+  /// Defaults to `null` (preserves legacy pre-v11.1.0 compatibility). When set
+  /// to `false`, RSAES-PKCS1-v1_5 decryption fallback is strictly disabled even
+  /// for legacy keys, reducing exposure to padding-oracle attacks.
+  var allowLegacyRsaPkcs1: Bool? = nil
 
 
   // swift-format-ignore: AlwaysUseLowerCamelCase
@@ -1173,6 +1221,7 @@ struct DecryptConfig: Hashable {
     let allowDeviceCredentials: Bool? = nilOrValue(pigeonVar_list[3])
     let info: FlutterStandardTypedData? = nilOrValue(pigeonVar_list[4])
     let fallbackButtonText: String? = nilOrValue(pigeonVar_list[5])
+    let allowLegacyRsaPkcs1: Bool? = nilOrValue(pigeonVar_list[6])
 
     return DecryptConfig(
       promptSubtitle: promptSubtitle,
@@ -1180,7 +1229,8 @@ struct DecryptConfig: Hashable {
       cancelButtonText: cancelButtonText,
       allowDeviceCredentials: allowDeviceCredentials,
       info: info,
-      fallbackButtonText: fallbackButtonText
+      fallbackButtonText: fallbackButtonText,
+      allowLegacyRsaPkcs1: allowLegacyRsaPkcs1
     )
   }
   func toList() -> [Any?] {
@@ -1191,6 +1241,7 @@ struct DecryptConfig: Hashable {
       allowDeviceCredentials,
       info,
       fallbackButtonText,
+      allowLegacyRsaPkcs1,
     ]
   }
   static func == (lhs: DecryptConfig, rhs: DecryptConfig) -> Bool {

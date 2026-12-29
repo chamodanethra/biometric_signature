@@ -27,6 +27,9 @@ if portable {
         name: "biometric_signature_xwing",
         exclude: ["mlkem_native", "tweetnacl"],
         publicHeadersPath: "include",
-        cSettings: [.headerSearchPath("mlkem_native")]
+        cSettings: [
+            .headerSearchPath("mlkem_native"),
+            .define("_FORTIFY_SOURCE", to: "2", .when(configuration: .release))
+        ]
     ))
 }

@@ -25,6 +25,9 @@
 
 #include "include/bsig_xwing.h"
 
+#if defined(__APPLE__) && !defined(__STDC_WANT_LIB_EXT1__)
+#define __STDC_WANT_LIB_EXT1__ 1
+#endif
 #include <string.h>
 
 /* ---- mlkem-native, for ML-KEM-768 ----------------------------------------- */
@@ -56,11 +59,18 @@
 
 /* Zeroes a buffer in a way the compiler can't decide was pointless. */
 static void bsig_wipe(void *buffer, size_t length) {
+  if (buffer == NULL || length == 0) {
+    return;
+  }
+#if defined(__APPLE__)
+  (void)memset_s(buffer, length, 0, length);
+#else
   volatile unsigned char *bytes = (volatile unsigned char *)buffer;
   while (length > 0) {
     length--;
     bytes[length] = 0;
   }
+#endif
 }
 
 #include "tweetnacl/x25519.c"
@@ -118,6 +128,10 @@ static void bsig_combine(uint8_t *shared_secret, const uint8_t *ss_m,
 }
 
 int bsig_xwing_public_key(const uint8_t *seed, uint8_t *public_key) {
+  if (seed == NULL || public_key == NULL) {
+    bsig_wipe(public_key, BSIG_XWING_PUBLIC_KEY_BYTES);
+    return BSIG_XWING_ERR_INTERNAL;
+  }
   uint8_t expanded[BSIG_EXPANDED_BYTES];
   uint8_t secret_key[BSIG_MLKEM_SECRET_KEY_BYTES];
   int result = BSIG_XWING_ERR_INTERNAL;
@@ -140,6 +154,10 @@ int bsig_xwing_public_key(const uint8_t *seed, uint8_t *public_key) {
 int bsig_xwing_decapsulate(const uint8_t *seed,
                            const uint8_t *expected_public_key,
                            const uint8_t *ciphertext, uint8_t *shared_secret) {
+  if (seed == NULL || ciphertext == NULL || shared_secret == NULL) {
+    bsig_wipe(shared_secret, BSIG_XWING_SHARED_SECRET_BYTES);
+    return BSIG_XWING_ERR_INTERNAL;
+  }
   uint8_t expanded[BSIG_EXPANDED_BYTES];
   uint8_t public_key[BSIG_XWING_PUBLIC_KEY_BYTES];
   uint8_t secret_key[BSIG_MLKEM_SECRET_KEY_BYTES];

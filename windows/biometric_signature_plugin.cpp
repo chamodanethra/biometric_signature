@@ -4,6 +4,8 @@
 
 #include <objbase.h>
 #include <windows.h>
+#include <bcrypt.h>
+#include <robuffer.h>
 
 
 
@@ -18,6 +20,7 @@
 
 #include <any>
 #include <array>
+#include <atomic>
 #include <cstdint>
 #include <functional>
 #include <iomanip>
@@ -27,14 +30,13 @@
 #include <sstream>
 #include <stdexcept>
 #include <string>
+#include <utility>
 #include <variant>
 #include <vector>
 
 
-// Base64 encoding utility and Registry APIs
+// Base64 encoding utility (crypt32, advapi32, bcrypt linked via CMake)
 #include <wincrypt.h>
-#pragma comment(lib, "crypt32.lib")
-#pragma comment(lib, "advapi32.lib")
 
 namespace biometric_signature {
 
@@ -47,8 +49,6 @@ namespace {
 // which collided with a named alias of that name. Such a marker is now read
 // as the named alias "__default__", whose key won't exist if the marker was
 // written for the default key, so it is harmless.
-const std::wstring kAliasMarkerPrefix = L"BiometricSignatureAlias::";
-
 constexpr wchar_t kRegistryAliasesSubkeyPrefix[] =
     L"Software\\VisionFlutter\\BiometricSignature\\Apps\\";
 constexpr wchar_t kRegistryAliasesSubkeySuffix[] = L"\\Aliases";
@@ -116,13 +116,80 @@ bool WideToUtf8(const std::wstring& wide, std::string* out) {
   return true;
 }
 
+void WipeBytes(std::vector<uint8_t>& buf) noexcept {
+  if (!buf.empty()) {
+    SecureZeroMemory(buf.data(), buf.size());
+    buf.clear();
+  }
+}
+
+void WipeString(std::string& str) noexcept {
+  if (!str.empty()) {
+    SecureZeroMemory(&str[0], str.size());
+    str.clear();
+  }
+}
+
+void WipeIBuffer(
+    const winrt::Windows::Storage::Streams::IBuffer& buffer) noexcept {
+  if (buffer == nullptr) {
+    return;
+  }
+  try {
+    const uint32_t length = buffer.Length();
+    if (length == 0) {
+      return;
+    }
+    auto byte_access =
+        buffer.try_as<::Windows::Storage::Streams::IBufferByteAccess>();
+    if (byte_access) {
+      uint8_t* raw = nullptr;
+      if (SUCCEEDED(byte_access->Buffer(&raw)) && raw != nullptr) {
+        SecureZeroMemory(raw, length);
+      }
+    }
+  } catch (...) {
+    // Best-effort zeroization.
+  }
+}
+
+struct SensitiveBytes {
+  std::vector<uint8_t> data;
+  explicit SensitiveBytes(std::vector<uint8_t> bytes) noexcept
+      : data(std::move(bytes)) {}
+  SensitiveBytes(const SensitiveBytes&) = delete;
+  SensitiveBytes& operator=(const SensitiveBytes&) = delete;
+  ~SensitiveBytes() noexcept { WipeBytes(data); }
+};
+
+struct SensitiveBuffer {
+  winrt::Windows::Storage::Streams::IBuffer buffer{nullptr};
+  explicit SensitiveBuffer(
+      winrt::Windows::Storage::Streams::IBuffer buf) noexcept
+      : buffer(std::move(buf)) {}
+  SensitiveBuffer(const SensitiveBuffer&) = delete;
+  SensitiveBuffer& operator=(const SensitiveBuffer&) = delete;
+  void Wipe() noexcept {
+    WipeIBuffer(buffer);
+    buffer = nullptr;
+  }
+  ~SensitiveBuffer() noexcept { Wipe(); }
+};
+
+template <typename Fn>
+class ScopeExit {
+ public:
+  explicit ScopeExit(Fn fn) noexcept : fn_(std::move(fn)) {}
+  ScopeExit(const ScopeExit&) = delete;
+  ScopeExit& operator=(const ScopeExit&) = delete;
+  ~ScopeExit() noexcept { fn_(); }
+
+ private:
+  Fn fn_;
+};
+
 std::string FormatWinrtError(const winrt::hresult_error& err,
                              const std::string& fallback_prefix) {
-  std::string message;
-  const std::wstring wide_msg(err.message().c_str());
-  if (WideToUtf8(wide_msg, &message) && !message.empty()) {
-    return message;
-  }
   std::ostringstream oss;
   oss << fallback_prefix << " (0x" << std::hex << std::uppercase
       << static_cast<uint32_t>(static_cast<int32_t>(err.code())) << ")";
@@ -169,77 +236,117 @@ class ScopedRegKey {
   HKEY key_ = nullptr;
 };
 
-inline uint32_t Rotr32(uint32_t x, uint32_t n) {
-  return (x >> n) | (x << (32U - n));
+class ScopedBCryptAlg {
+ public:
+  ScopedBCryptAlg() = default;
+  ~ScopedBCryptAlg() {
+    if (handle_ != nullptr) {
+      BCryptCloseAlgorithmProvider(handle_, 0);
+    }
+  }
+  ScopedBCryptAlg(const ScopedBCryptAlg&) = delete;
+  ScopedBCryptAlg& operator=(const ScopedBCryptAlg&) = delete;
+  BCRYPT_ALG_HANDLE get() const { return handle_; }
+  BCRYPT_ALG_HANDLE* out_ptr() { return &handle_; }
+
+ private:
+  BCRYPT_ALG_HANDLE handle_ = nullptr;
+};
+
+class ScopedBCryptHash {
+ public:
+  ScopedBCryptHash() = default;
+  ~ScopedBCryptHash() {
+    if (handle_ != nullptr) {
+      BCryptDestroyHash(handle_);
+    }
+  }
+  ScopedBCryptHash(const ScopedBCryptHash&) = delete;
+  ScopedBCryptHash& operator=(const ScopedBCryptHash&) = delete;
+  BCRYPT_HASH_HANDLE get() const { return handle_; }
+  BCRYPT_HASH_HANDLE* out_ptr() { return &handle_; }
+
+ private:
+  BCRYPT_HASH_HANDLE handle_ = nullptr;
+};
+
+std::string BytesToLowerHex(const uint8_t* data, size_t size) {
+  static constexpr char kHexDigits[] = "0123456789abcdef";
+  std::string hex;
+  hex.reserve(size * 2U);
+  for (size_t i = 0; i < size; ++i) {
+    const uint8_t byte_val = data[i];
+    hex.push_back(kHexDigits[(byte_val >> 4U) & 0x0FU]);
+    hex.push_back(kHexDigits[byte_val & 0x0FU]);
+  }
+  return hex;
 }
 
 std::string Sha256Hex(const std::string& input) {
-  static constexpr std::array<uint32_t, 64> kRoundConstants = {
-      0x428a2f98U, 0x71374491U, 0xb5c0fbcfU, 0xe9b5dba5U, 0x3956c25bU,
-      0x59f111f1U, 0x923f82a4U, 0xab1c5ed5U, 0xd807aa98U, 0x12835b01U,
-      0x243185beU, 0x550c7dc3U, 0x72be5d74U, 0x80deb1feU, 0x9bdc06a7U,
-      0xc19bf174U, 0xe49b69c1U, 0xefbe4786U, 0x0fc19dc6U, 0x240ca1ccU,
-      0x2de92c6fU, 0x4a7484aaU, 0x5cb0a9dcU, 0x76f988daU, 0x983e5152U,
-      0xa831c66dU, 0xb00327c8U, 0xbf597fc7U, 0xc6e00bf3U, 0xd5a79147U,
-      0x06ca6351U, 0x14292967U, 0x27b70a85U, 0x2e1b2138U, 0x4d2c6dfcU,
-      0x53380d13U, 0x650a7354U, 0x766a0abbU, 0x81c2c92eU, 0x92722c85U,
-      0xa2bfe8a1U, 0xa81a664bU, 0xc24b8b70U, 0xc76c51a3U, 0xd192e819U,
-      0xd6990624U, 0xf40e3585U, 0x106aa070U, 0x19a4c116U, 0x1e376c08U,
-      0x2748774cU, 0x34b0bcb5U, 0x391c0cb3U, 0x4ed8aa4aU, 0x5b9cca4fU,
-      0x682e6ff3U, 0x748f82eeU, 0x78a5636fU, 0x84c87814U, 0x8cc70208U,
-      0x90befffaU, 0xa4506cebU, 0xbef9a3f7U, 0xc67178f2U};
-  std::array<uint32_t, 8> state = {0x6a09e667U, 0xbb67ae85U, 0x3c6ef372U,
-                                   0xa54ff53aU, 0x510e527fU, 0x9b05688cU,
-                                   0x1f83d9abU, 0x5be0cd19U};
-  std::vector<uint8_t> padded(input.begin(), input.end());
-  const uint64_t bit_len = static_cast<uint64_t>(input.size()) * 8ULL;
-  padded.push_back(0x80U);
-  while ((padded.size() % 64U) != 56U) {
-    padded.push_back(0x00U);
+  if (input.size() > static_cast<size_t>((std::numeric_limits<ULONG>::max)())) {
+    throw std::length_error("Input exceeds maximum hash size");
   }
-  for (int shift = 56; shift >= 0; shift -= 8) {
-    padded.push_back(static_cast<uint8_t>((bit_len >> shift) & 0xFFULL));
+
+  ScopedBCryptAlg alg;
+  if (!BCRYPT_SUCCESS(BCryptOpenAlgorithmProvider(
+          alg.out_ptr(), BCRYPT_SHA256_ALGORITHM, nullptr, 0))) {
+    throw std::runtime_error("Failed to open SHA-256 provider");
   }
-  for (size_t offset = 0; offset < padded.size(); offset += 64U) {
-    std::array<uint32_t, 64> w{};
-    for (size_t i = 0; i < 16U; ++i) {
-      const size_t base = offset + (i * 4U);
-      w[i] = (static_cast<uint32_t>(padded[base]) << 24U) |
-             (static_cast<uint32_t>(padded[base + 1U]) << 16U) |
-             (static_cast<uint32_t>(padded[base + 2U]) << 8U) |
-             static_cast<uint32_t>(padded[base + 3U]);
-    }
-    for (size_t i = 16U; i < 64U; ++i) {
-      const uint32_t s0 =
-          Rotr32(w[i - 15U], 7U) ^ Rotr32(w[i - 15U], 18U) ^ (w[i - 15U] >> 3U);
-      const uint32_t s1 =
-          Rotr32(w[i - 2U], 17U) ^ Rotr32(w[i - 2U], 19U) ^ (w[i - 2U] >> 10U);
-      w[i] = w[i - 16U] + s0 + w[i - 7U] + s1;
-    }
-    uint32_t a = state[0], b = state[1], c = state[2], d = state[3];
-    uint32_t e = state[4], f = state[5], g = state[6], h = state[7];
-    for (size_t i = 0; i < 64U; ++i) {
-      const uint32_t s1 = Rotr32(e, 6U) ^ Rotr32(e, 11U) ^ Rotr32(e, 25U);
-      const uint32_t ch = (e & f) ^ ((~e) & g);
-      const uint32_t temp1 = h + s1 + ch + kRoundConstants[i] + w[i];
-      const uint32_t s0 = Rotr32(a, 2U) ^ Rotr32(a, 13U) ^ Rotr32(a, 22U);
-      const uint32_t maj = (a & b) ^ (a & c) ^ (b & c);
-      const uint32_t temp2 = s0 + maj;
-      h = g; g = f; f = e; e = d + temp1;
-      d = c; c = b; b = a; a = temp1 + temp2;
-    }
-    state[0] += a; state[1] += b; state[2] += c; state[3] += d;
-    state[4] += e; state[5] += f; state[6] += g; state[7] += h;
+
+  DWORD object_len = 0;
+  DWORD hash_len = 0;
+  ULONG cb_data = 0;
+  if (!BCRYPT_SUCCESS(BCryptGetProperty(
+          alg.get(), BCRYPT_OBJECT_LENGTH,
+          reinterpret_cast<PUCHAR>(&object_len), sizeof(object_len), &cb_data,
+          0)) ||
+      !BCRYPT_SUCCESS(BCryptGetProperty(
+          alg.get(), BCRYPT_HASH_LENGTH, reinterpret_cast<PUCHAR>(&hash_len),
+          sizeof(hash_len), &cb_data, 0)) ||
+      object_len == 0 || hash_len == 0) {
+    throw std::runtime_error("Failed to query SHA-256 properties");
   }
-  static constexpr char kHexDigits[] = "0123456789abcdef";
-  std::string hex;
-  hex.reserve(64U);
-  for (uint32_t word : state) {
-    for (int shift = 28; shift >= 0; shift -= 4) {
-      hex.push_back(kHexDigits[(word >> shift) & 0xFU]);
-    }
+
+  // Declare hash_object before hash so hash is destroyed first.
+  std::vector<uint8_t> hash_object(static_cast<size_t>(object_len));
+  ScopedBCryptHash hash;
+  if (!BCRYPT_SUCCESS(BCryptCreateHash(
+          alg.get(), hash.out_ptr(), hash_object.data(),
+          static_cast<ULONG>(hash_object.size()), nullptr, 0, 0))) {
+    throw std::runtime_error("Failed to create SHA-256 hash");
   }
-  return hex;
+
+  if (!input.empty() &&
+      !BCRYPT_SUCCESS(BCryptHashData(
+          hash.get(),
+          reinterpret_cast<PUCHAR>(const_cast<char*>(input.data())),
+          static_cast<ULONG>(input.size()), 0))) {
+    throw std::runtime_error("Failed to hash data");
+  }
+
+  std::vector<uint8_t> digest(static_cast<size_t>(hash_len));
+  if (!BCRYPT_SUCCESS(BCryptFinishHash(
+          hash.get(), digest.data(), static_cast<ULONG>(digest.size()), 0))) {
+    throw std::runtime_error("Failed to finalize SHA-256 hash");
+  }
+
+  return BytesToLowerHex(digest.data(), digest.size());
+}
+
+std::vector<uint8_t> GenerateRandomNonce(size_t length) {
+  if (length == 0 ||
+      length > static_cast<size_t>((std::numeric_limits<ULONG>::max)())) {
+    throw std::invalid_argument("Invalid nonce length");
+  }
+  std::vector<uint8_t> nonce(length);
+  const NTSTATUS status = BCryptGenRandom(
+      nullptr, nonce.data(), static_cast<ULONG>(nonce.size()),
+      BCRYPT_USE_SYSTEM_PREFERRED_RNG);
+  if (!BCRYPT_SUCCESS(status)) {
+    WipeBytes(nonce);
+    throw std::runtime_error("Failed to generate random nonce");
+  }
+  return nonce;
 }
 
 std::wstring GetExecutablePath() {
@@ -352,6 +459,9 @@ struct RegistryAliasStore final : AliasStore {
   }
 
   void Remove(const std::wstring& marker) const override {
+    if (marker.empty() || marker.find(L'\0') != std::wstring::npos) {
+      throw std::runtime_error("Invalid Windows Hello alias marker");
+    }
     ScopedRegKey key;
     if (RegistryEntryExists(RegOpenKeyExW(
             HKEY_CURRENT_USER, RegistryAliasSubkeyPath().c_str(), 0,
@@ -368,23 +478,59 @@ struct RegistryAliasStore final : AliasStore {
       return;
     }
 
-    DWORD value_count = 0;
-    DWORD max_name_len = 0;
-    winrt::check_win32(RegQueryInfoKeyW(
-        key.get(), nullptr, nullptr, nullptr, nullptr, nullptr, nullptr,
-        &value_count, &max_name_len, nullptr, nullptr, nullptr));
+    const auto query_index = [&](DWORD* count, DWORD* max_length,
+                                 FILETIME* last_write) {
+      winrt::check_win32(RegQueryInfoKeyW(
+          key.get(), nullptr, nullptr, nullptr, nullptr, nullptr, nullptr,
+          count, max_length, nullptr, nullptr, last_write));
+    };
+    constexpr int kMaxAttempts = 5;
+    for (int attempt = 0; attempt < kMaxAttempts; ++attempt) {
+      DWORD value_count = 0;
+      DWORD max_name_len = 0;
+      FILETIME before{};
+      query_index(&value_count, &max_name_len, &before);
 
-    const DWORD capacity = max_name_len + 1U;
-    std::vector<wchar_t> name(capacity);
-    for (DWORD i = 0; i < value_count; ++i) {
-      DWORD name_len = capacity;
-      DWORD type = 0;
-      winrt::check_win32(RegEnumValueW(key.get(), i, name.data(), &name_len,
-                                      nullptr, &type, nullptr, nullptr));
-      if (name_len > 0 && type == REG_DWORD) {
-        markers.emplace(name.data(), static_cast<size_t>(name_len));
+      if (max_name_len == (std::numeric_limits<DWORD>::max)()) {
+        throw std::overflow_error("Registry value name length overflow");
+      }
+
+      const DWORD capacity = max_name_len + 1U;
+      std::vector<wchar_t> name(static_cast<size_t>(capacity));
+      AliasMarkers batch;
+      bool retry = false;
+
+      for (DWORD i = 0; i < value_count; ++i) {
+        DWORD name_len = capacity;
+        DWORD type = 0;
+        const LONG status = RegEnumValueW(
+            key.get(), i, name.data(), &name_len, nullptr, &type, nullptr,
+            nullptr);
+        if (status == ERROR_NO_MORE_ITEMS || status == ERROR_MORE_DATA) {
+          retry = true;
+          break;
+        }
+        winrt::check_win32(status);
+        if (name_len > 0 && type == REG_DWORD) {
+          batch.emplace(name.data(), static_cast<size_t>(name_len));
+        }
+      }
+
+      if (retry) {
+        continue;
+      }
+      // Concurrent deletion can shift an unread marker into an earlier slot.
+      // Only publish the batch if the same index was read throughout.
+      DWORD final_count = 0;
+      FILETIME after{};
+      query_index(&final_count, nullptr, &after);
+      if (value_count == final_count && CompareFileTime(&before, &after) == 0) {
+        markers.insert(batch.begin(), batch.end());
+        return;
       }
     }
+
+    throw std::runtime_error("Alias registry changed concurrently");
   }
 };
 
@@ -406,11 +552,8 @@ struct SettingsAliasStore final : AliasStore {
 
   void ReadInto(AliasMarkers& markers) const override {
     for (auto const& entry : Values()) {
-      std::wstring key(entry.Key().c_str());
-      if (key.rfind(kAliasMarkerPrefix, 0) == 0 &&
-          key.size() > kAliasMarkerPrefix.size()) {
-        markers.insert(key.substr(kAliasMarkerPrefix.size()));
-      }
+      const auto key = entry.Key();
+      CollectSettingsAlias(key.c_str(), key.size(), markers);
     }
   }
 };
@@ -433,14 +576,26 @@ bool UntrackAliasMarker(const std::optional<std::wstring>& marker) noexcept {
 std::string Base64Encode(const std::vector<uint8_t> &data) {
   if (data.empty())
     return "";
+  if (data.size() > static_cast<size_t>((std::numeric_limits<DWORD>::max)())) {
+    throw std::length_error("Data exceeds maximum Base64 input size");
+  }
+  const DWORD input_len = static_cast<DWORD>(data.size());
   DWORD size = 0;
-  CryptBinaryToStringA(data.data(), static_cast<DWORD>(data.size()),
-                       CRYPT_STRING_BASE64 | CRYPT_STRING_NOCRLF, nullptr,
-                       &size);
-  std::string result(size, 0);
-  CryptBinaryToStringA(data.data(), static_cast<DWORD>(data.size()),
-                       CRYPT_STRING_BASE64 | CRYPT_STRING_NOCRLF, &result[0],
-                       &size);
+  if (!CryptBinaryToStringA(data.data(), input_len,
+                            CRYPT_STRING_BASE64 | CRYPT_STRING_NOCRLF, nullptr,
+                            &size) ||
+      size == 0) {
+    throw std::runtime_error("Base64 encoding failed");
+  }
+  std::string result(static_cast<size_t>(size), '\0');
+  if (!CryptBinaryToStringA(data.data(), input_len,
+                            CRYPT_STRING_BASE64 | CRYPT_STRING_NOCRLF,
+                            &result[0], &size) ||
+      static_cast<size_t>(size) > result.size()) {
+    WipeString(result);
+    throw std::runtime_error("Base64 encoding failed");
+  }
+  result.resize(static_cast<size_t>(size));
   if (!result.empty() && result.back() == '\0') {
     result.pop_back();
   }
@@ -451,12 +606,7 @@ std::string Base64Encode(const std::vector<uint8_t> &data) {
 std::string HexEncode(const std::vector<uint8_t> &data) {
   if (data.empty())
     return "";
-  std::ostringstream oss;
-  for (uint8_t byte : data) {
-    oss << std::hex << std::setfill('0') << std::setw(2)
-        << static_cast<int>(byte);
-  }
-  return oss.str();
+  return BytesToLowerHex(data.data(), data.size());
 }
 
 // Format public key according to the requested format
@@ -513,6 +663,10 @@ IBufferToVector(const winrt::Windows::Storage::Streams::IBuffer &buffer) {
 // Convert vector to IBuffer
 winrt::Windows::Storage::Streams::IBuffer
 VectorToIBuffer(const std::vector<uint8_t> &data) {
+  if (data.size() >
+      static_cast<size_t>((std::numeric_limits<uint32_t>::max)())) {
+    throw std::length_error("Data exceeds maximum buffer size");
+  }
   auto writer = winrt::Windows::Storage::Streams::DataWriter();
   writer.WriteBytes(data);
   return writer.DetachBuffer();
@@ -538,28 +692,30 @@ bool ContainsKeyType(const flutter::EncodableList &types, KeyType wanted) {
 
 // Static window handle to bring window to foreground before Windows Hello
 // dialogs
-static HWND g_window_handle = nullptr;
+static std::atomic<HWND> g_window_handle{nullptr};
 
 // Helper function to bring the Flutter window to the foreground
 static void BringWindowToForeground() {
-  if (g_window_handle != nullptr) {
-    SetForegroundWindow(g_window_handle);
-    SetFocus(g_window_handle);
+  HWND hwnd = g_window_handle.load(std::memory_order_acquire);
+  if (hwnd != nullptr && IsWindow(hwnd)) {
+    SetForegroundWindow(hwnd);
+    SetFocus(hwnd);
   }
 }
 
 // static
 void BiometricSignaturePlugin::RegisterWithRegistrar(
     flutter::PluginRegistrarWindows *registrar) {
+  auto plugin = std::make_unique<BiometricSignaturePlugin>();
 
   // Get the Flutter window handle for bringing it to foreground before Windows
   // Hello dialogs
   flutter::FlutterView *view = registrar->GetView();
   if (view != nullptr) {
-    g_window_handle = view->GetNativeWindow();
+    HWND hwnd = view->GetNativeWindow();
+    plugin->window_handle_ = hwnd;
+    g_window_handle.store(hwnd, std::memory_order_release);
   }
-
-  auto plugin = std::make_unique<BiometricSignaturePlugin>();
 
   // Set up the Pigeon API
   BiometricSignatureApi::SetUp(registrar->messenger(), plugin.get());
@@ -569,7 +725,13 @@ void BiometricSignaturePlugin::RegisterWithRegistrar(
 
 BiometricSignaturePlugin::BiometricSignaturePlugin() {}
 
-BiometricSignaturePlugin::~BiometricSignaturePlugin() {}
+BiometricSignaturePlugin::~BiometricSignaturePlugin() {
+  if (window_handle_ != nullptr) {
+    HWND expected = window_handle_;
+    g_window_handle.compare_exchange_strong(expected, nullptr,
+                                            std::memory_order_acq_rel);
+  }
+}
 
 void BiometricSignaturePlugin::BiometricAuthAvailable(
     const BiometricStrength* /*biometric_strength*/,
@@ -611,12 +773,12 @@ void BiometricSignaturePlugin::BiometricAuthAvailable(
         response.set_available_biometrics(flutter::EncodableList());
         response.set_reason(FormatWinrtError(
             err, "Failed to check Windows Hello availability"));
-      } catch (const std::exception& ex) {
+      } catch (const std::exception&) {
         response = BiometricAvailability();
         response.set_can_authenticate(false);
         response.set_has_enrolled_biometrics(false);
         response.set_available_biometrics(flutter::EncodableList());
-        response.set_reason(ex.what());
+        response.set_reason("Failed to check Windows Hello availability");
       } catch (...) {
         response = BiometricAvailability();
         response.set_can_authenticate(false);
@@ -635,12 +797,12 @@ void BiometricSignaturePlugin::BiometricAuthAvailable(
     response.set_reason(
         FormatWinrtError(err, "Failed to check Windows Hello availability"));
     result(response);
-  } catch (const std::exception& ex) {
+  } catch (const std::exception&) {
     BiometricAvailability response;
     response.set_can_authenticate(false);
     response.set_has_enrolled_biometrics(false);
     response.set_available_biometrics(flutter::EncodableList());
-    response.set_reason(ex.what());
+    response.set_reason("Failed to check Windows Hello availability");
     result(response);
   } catch (...) {
     BiometricAvailability response;
@@ -747,18 +909,33 @@ void BiometricSignaturePlugin::CreateKeys(
     };
   }
 
+  // Windows Hello does not expose whether a key is TPM-backed, so
+  // requireHardwareBacked always fails closed before prompting or touching any
+  // existing key.
+  if (config != nullptr && config->require_hardware_backed() != nullptr &&
+      *config->require_hardware_backed()) {
+    KeyCreationResult response;
+    response.set_error(
+        "Hardware-backed key enforcement is not supported on Windows: "
+        "Windows Hello does not expose whether a key is TPM-backed.");
+    response.set_code(BiometricError::kNotSupported);
+    result(response);
+    return;
+  }
+
   const auto alias_marker = AliasMarkerFor(key_alias);
-  if (alias_marker) {
-    try {
-      result = GuardAliasMutation(*alias_marker, result);
+  const auto mutation_key = AliasMutationKeyFor(alias_marker);
+  try {
+    result = GuardAliasMutation(mutation_key, result);
+    if (alias_marker) {
       CurrentAliasIndex().Reserve(*alias_marker);
-    } catch (...) {
-      KeyCreationResult response;
-      response.set_error("Cannot reserve the key alias. Please retry.");
-      response.set_code(BiometricError::kNotAvailable);
-      result(response);
-      return;
     }
+  } catch (...) {
+    KeyCreationResult response;
+    response.set_error("Cannot reserve the key alias. Please retry.");
+    response.set_code(BiometricError::kNotAvailable);
+    result(response);
+    return;
   }
   const auto key_name = KeyNameFromAliasMarker(alias_marker);
 
@@ -842,9 +1019,9 @@ void BiometricSignaturePlugin::CreateKeys(
         response = KeyCreationResult();
         response.set_error(FormatWinrtError(err, "Failed to create key"));
         response.set_code(BiometricError::kUnknown);
-      } catch (const std::exception& ex) {
+      } catch (const std::exception&) {
         response = KeyCreationResult();
-        response.set_error(ex.what());
+        response.set_error("Failed to create key");
         response.set_code(BiometricError::kUnknown);
       } catch (...) {
         response = KeyCreationResult();
@@ -859,9 +1036,9 @@ void BiometricSignaturePlugin::CreateKeys(
     response.set_error(FormatWinrtError(err, "Failed to create key"));
     response.set_code(BiometricError::kUnknown);
     result(response);
-  } catch (const std::exception& ex) {
+  } catch (const std::exception&) {
     KeyCreationResult response;
-    response.set_error(ex.what());
+    response.set_error("Failed to create key");
     response.set_code(BiometricError::kUnknown);
     result(response);
   } catch (...) {
@@ -885,10 +1062,17 @@ void BiometricSignaturePlugin::CreateSignature(
     result(response);
     return;
   }
+  if (payload.size() > kMaxPayloadBytes) {
+    SignatureResult response;
+    response.set_error("Payload exceeds maximum allowed size");
+    response.set_code(BiometricError::kInvalidInput);
+    result(response);
+    return;
+  }
 
   std::vector<uint8_t> payload_bytes(payload.begin(), payload.end());
-  CreateSignatureInternal(payload_bytes, key_alias, config, signature_format,
-                          key_format, prompt_message, result);
+  CreateSignatureInternal(std::move(payload_bytes), key_alias, config,
+                          signature_format, key_format, prompt_message, result);
 }
 
 void BiometricSignaturePlugin::CreateSignatureFromBytes(
@@ -904,19 +1088,31 @@ void BiometricSignaturePlugin::CreateSignatureFromBytes(
     result(response);
     return;
   }
+  if (payload.size() > kMaxPayloadBytes) {
+    SignatureResult response;
+    response.set_error("Payload exceeds maximum allowed size");
+    response.set_code(BiometricError::kInvalidInput);
+    result(response);
+    return;
+  }
 
-  CreateSignatureInternal(payload, key_alias, config, signature_format,
-                          key_format, prompt_message, result);
+  std::vector<uint8_t> payload_bytes(payload);
+  CreateSignatureInternal(std::move(payload_bytes), key_alias, config,
+                          signature_format, key_format, prompt_message, result);
 }
 
 void BiometricSignaturePlugin::CreateSignatureInternal(
-    const std::vector<uint8_t>& payload_bytes, const std::string* key_alias,
+    std::vector<uint8_t> payload_bytes, const std::string* key_alias,
     const CreateSignatureConfig* config,
     const SignatureFormat& signature_format, const KeyFormat& key_format,
     const std::string* prompt_message,
     std::function<void(ErrorOr<SignatureResult> reply)> result) {
+  auto shared_payload =
+      std::make_shared<SensitiveBytes>(std::move(payload_bytes));
+
   std::string alias_error;
   if (!ValidateKeyAlias(key_alias, AliasUse::kExisting, &alias_error)) {
+    WipeBytes(shared_payload->data);
     SignatureResult response;
     response.set_error(alias_error);
     response.set_code(BiometricError::kInvalidInput);
@@ -933,7 +1129,7 @@ void BiometricSignaturePlugin::CreateSignatureInternal(
     auto async_op = winrt::Windows::Security::Credentials::
         KeyCredentialManager::OpenAsync(key_name);
 
-    async_op.Completed([result, payload_bytes, key_format,
+    async_op.Completed([result, shared_payload, key_format,
                         signature_format](auto const& op, auto status) {
       SignatureResult response;
       try {
@@ -941,12 +1137,24 @@ void BiometricSignaturePlugin::CreateSignatureInternal(
           auto opened = ReadCredential(op, status);
           if (opened) {
             auto credential = opened->Credential();
-            auto data_buffer = VectorToIBuffer(payload_bytes);
+            auto data_buffer = std::make_shared<SensitiveBuffer>(
+                VectorToIBuffer(shared_payload->data));
+            WipeBytes(shared_payload->data);
 
-            auto sign_op = credential.RequestSignAsync(data_buffer);
-            sign_op.Completed([result, credential, key_format,
+            auto sign_op = credential.RequestSignAsync(data_buffer->buffer);
+            sign_op.Completed([result, data_buffer, credential, key_format,
                                signature_format](auto const& sign_async,
                                                  auto sign_status) {
+              ScopeExit wipe_input([&data_buffer]() noexcept {
+                data_buffer->Wipe();
+              });
+              std::vector<uint8_t> signature_bytes;
+              std::string signature_formatted;
+              ScopeExit wipe_output([&signature_bytes,
+                                     &signature_formatted]() noexcept {
+                WipeBytes(signature_bytes);
+                WipeString(signature_formatted);
+              });
               SignatureResult resp;
               try {
                 if (sign_status ==
@@ -957,8 +1165,8 @@ void BiometricSignaturePlugin::CreateSignatureInternal(
                       winrt::Windows::Security::Credentials::
                           KeyCredentialStatus::Success) {
                     auto signature_buffer = sign_result.Result();
-                    auto signature_bytes = IBufferToVector(signature_buffer);
-                    auto signature_formatted =
+                    signature_bytes = IBufferToVector(signature_buffer);
+                    signature_formatted =
                         FormatSignature(signature_bytes, signature_format);
 
                     auto public_key_buffer = credential.RetrievePublicKey();
@@ -1003,9 +1211,9 @@ void BiometricSignaturePlugin::CreateSignatureInternal(
                 resp.set_error(
                     FormatWinrtError(err, "Signing operation failed"));
                 resp.set_code(BiometricError::kUnknown);
-              } catch (const std::exception& ex) {
+              } catch (const std::exception&) {
                 resp = SignatureResult();
-                resp.set_error(ex.what());
+                resp.set_error("Signing operation failed");
                 resp.set_code(BiometricError::kUnknown);
               } catch (...) {
                 resp = SignatureResult();
@@ -1017,22 +1225,27 @@ void BiometricSignaturePlugin::CreateSignatureInternal(
             });
             return;  // Don't call result here, the nested callback will
           } else {
+            WipeBytes(shared_payload->data);
             response.set_error("Key not found. Please create keys first.");
             response.set_code(BiometricError::kKeyNotFound);
           }
         } else {
+          WipeBytes(shared_payload->data);
           response.set_error("Failed to open key");
           response.set_code(BiometricError::kUnknown);
         }
       } catch (const winrt::hresult_error& err) {
+        WipeBytes(shared_payload->data);
         response = SignatureResult();
         response.set_error(FormatWinrtError(err, "Failed to open key"));
         response.set_code(BiometricError::kUnknown);
-      } catch (const std::exception& ex) {
+      } catch (const std::exception&) {
+        WipeBytes(shared_payload->data);
         response = SignatureResult();
-        response.set_error(ex.what());
+        response.set_error("Failed to open key");
         response.set_code(BiometricError::kUnknown);
       } catch (...) {
+        WipeBytes(shared_payload->data);
         response = SignatureResult();
         response.set_error("Failed to open key");
         response.set_code(BiometricError::kUnknown);
@@ -1041,16 +1254,19 @@ void BiometricSignaturePlugin::CreateSignatureInternal(
       result(response);
     });
   } catch (const winrt::hresult_error& err) {
+    WipeBytes(shared_payload->data);
     SignatureResult response;
     response.set_error(FormatWinrtError(err, "Failed to open key"));
     response.set_code(BiometricError::kUnknown);
     result(response);
-  } catch (const std::exception& ex) {
+  } catch (const std::exception&) {
+    WipeBytes(shared_payload->data);
     SignatureResult response;
-    response.set_error(ex.what());
+    response.set_error("Failed to open key");
     response.set_code(BiometricError::kUnknown);
     result(response);
   } catch (...) {
+    WipeBytes(shared_payload->data);
     SignatureResult response;
     response.set_error("Failed to open key");
     response.set_code(BiometricError::kUnknown);
@@ -1084,13 +1300,12 @@ void VerifyKeyAbsent(const std::wstring& key_name,
 void DeleteSingleKey(const std::wstring& key_name,
                      const std::optional<std::wstring>& alias_marker,
                      std::function<void(bool deleted)> done) {
-  if (alias_marker) {
-    try {
-      done = GuardAliasMutation(*alias_marker, done);
-    } catch (...) {
-      done(false);
-      return;
-    }
+  const auto mutation_key = AliasMutationKeyFor(alias_marker);
+  try {
+    done = GuardAliasMutation(mutation_key, done);
+  } catch (...) {
+    done(false);
+    return;
   }
   try {
     auto delete_op = winrt::Windows::Security::Credentials::
@@ -1170,6 +1385,12 @@ void BiometricSignaturePlugin::DeleteAllKeys(
     auto targets = std::make_shared<std::vector<DeleteTarget>>();
     targets->push_back({kDefaultKeyName, std::nullopt});
     for (auto const& marker : CurrentAliasIndex().Read()) {
+      const auto alias = AliasFromMarker(marker);
+      std::string alias_error;
+      if (!ValidateKeyAlias(&alias, AliasUse::kExisting, &alias_error)) {
+        result(false);
+        return;
+      }
       targets->push_back({KeyNameFromAliasMarker(marker), marker});
     }
     auto all_succeeded = std::make_shared<bool>(true);
@@ -1213,8 +1434,8 @@ static void CollectAliasesRecursive(
         result(FlutterError("notAvailable",
                             FormatWinrtError(err, "Failed to list key aliases")));
         return;
-      } catch (const std::exception& ex) {
-        result(FlutterError("notAvailable", ex.what()));
+      } catch (const std::exception&) {
+        result(FlutterError("notAvailable", "Failed to list key aliases"));
         return;
       } catch (...) {
         result(FlutterError("notAvailable", "Failed to list key aliases"));
@@ -1225,8 +1446,8 @@ static void CollectAliasesRecursive(
   } catch (const winrt::hresult_error& err) {
     result(FlutterError("notAvailable",
                         FormatWinrtError(err, "Failed to list key aliases")));
-  } catch (const std::exception& ex) {
-    result(FlutterError("notAvailable", ex.what()));
+  } catch (const std::exception&) {
+    result(FlutterError("notAvailable", "Failed to list key aliases"));
   } catch (...) {
     result(FlutterError("notAvailable", "Failed to list key aliases"));
   }
@@ -1254,8 +1475,8 @@ void BiometricSignaturePlugin::ListKeyAliases(
   } catch (const winrt::hresult_error& err) {
     result(FlutterError("notAvailable",
                         FormatWinrtError(err, "Failed to list key aliases")));
-  } catch (const std::exception& ex) {
-    result(FlutterError("notAvailable", ex.what()));
+  } catch (const std::exception&) {
+    result(FlutterError("notAvailable", "Failed to list key aliases"));
   } catch (...) {
     result(FlutterError("notAvailable", "Failed to list key aliases"));
   }
@@ -1305,8 +1526,8 @@ void BiometricSignaturePlugin::GetKeyInfo(
       } catch (const winrt::hresult_error& err) {
         result(FlutterError("notAvailable",
                             FormatWinrtError(err, "Failed to get key info")));
-      } catch (const std::exception& ex) {
-        result(FlutterError("notAvailable", ex.what()));
+      } catch (const std::exception&) {
+        result(FlutterError("notAvailable", "Failed to get key info"));
       } catch (...) {
         result(FlutterError("notAvailable", "Failed to get key info"));
       }
@@ -1314,8 +1535,8 @@ void BiometricSignaturePlugin::GetKeyInfo(
   } catch (const winrt::hresult_error& err) {
     result(FlutterError("notAvailable",
                         FormatWinrtError(err, "Failed to get key info")));
-  } catch (const std::exception& ex) {
-    result(FlutterError("notAvailable", ex.what()));
+  } catch (const std::exception&) {
+    result(FlutterError("notAvailable", "Failed to get key info"));
   } catch (...) {
     result(FlutterError("notAvailable", "Failed to get key info"));
   }
@@ -1405,155 +1626,213 @@ void BiometricSignaturePlugin::SimplePrompt(
 
         open_op.Completed([result](auto const& op, auto status) {
           try {
-            if (status == winrt::Windows::Foundation::AsyncStatus::Completed) {
-              auto open_result = op.GetResults();
+            if (status != winrt::Windows::Foundation::AsyncStatus::Completed) {
+              result(MakeSimplePromptError("Authentication operation failed"));
+              return;
+            }
 
-              if (open_result.Status() ==
-                  winrt::Windows::Security::Credentials::KeyCredentialStatus::
-                      Success) {
-                auto credential = open_result.Credential();
-                std::vector<uint8_t> dummy_data = {0x00};
-                auto data_buffer = VectorToIBuffer(dummy_data);
+            auto open_result = op.GetResults();
+            const auto open_status = open_result.Status();
+            if (open_status == winrt::Windows::Security::Credentials::
+                                   KeyCredentialStatus::SecurityDeviceLocked) {
+              SimplePromptResult resp;
+              resp.set_success(false);
+              resp.set_error("Security device is locked");
+              resp.set_code(BiometricError::kLockedOut);
+              result(resp);
+              return;
+            }
 
-                auto sign_op = credential.RequestSignAsync(data_buffer);
-                sign_op.Completed([result](auto const& sign_async,
-                                          auto sign_status) {
-                  SimplePromptResult resp;
-                  try {
-                    if (sign_status ==
-                        winrt::Windows::Foundation::AsyncStatus::Completed) {
-                      auto sign_result = sign_async.GetResults();
+            if (open_status == winrt::Windows::Security::Credentials::
+                                   KeyCredentialStatus::Success) {
+              auto credential = open_result.Credential();
+              auto nonce =
+                  std::make_shared<SensitiveBytes>(GenerateRandomNonce(32U));
+              auto data_buffer = std::make_shared<SensitiveBuffer>(
+                  VectorToIBuffer(nonce->data));
+              WipeBytes(nonce->data);
 
-                      if (sign_result.Status() ==
-                          winrt::Windows::Security::Credentials::
-                              KeyCredentialStatus::Success) {
-                        resp.set_success(true);
-                        resp.set_code(BiometricError::kSuccess);
-                        resp.set_authentication_type(
-                            AuthenticationType::kUnknown);
-                      } else {
-                        resp.set_success(false);
-                        BiometricError error_code = BiometricError::kUnknown;
-                        std::string error_msg = "Authentication failed";
+              auto sign_op = credential.RequestSignAsync(data_buffer->buffer);
+              sign_op.Completed([result, data_buffer](auto const& sign_async,
+                                                      auto sign_status) {
+                ScopeExit wipe_input([&data_buffer]() noexcept {
+                  data_buffer->Wipe();
+                });
+                SimplePromptResult resp;
+                try {
+                  if (sign_status ==
+                      winrt::Windows::Foundation::AsyncStatus::Completed) {
+                    auto sign_result = sign_async.GetResults();
 
-                        switch (sign_result.Status()) {
-                          case winrt::Windows::Security::Credentials::
-                              KeyCredentialStatus::UserCanceled:
-                            error_msg = "User canceled the operation";
-                            error_code = BiometricError::kUserCanceled;
-                            break;
-                          case winrt::Windows::Security::Credentials::
-                              KeyCredentialStatus::SecurityDeviceLocked:
-                            error_msg = "Security device is locked";
-                            error_code = BiometricError::kLockedOut;
-                            break;
-                          default:
-                            break;
-                        }
+                    if (sign_result.Status() ==
+                        winrt::Windows::Security::Credentials::
+                            KeyCredentialStatus::Success) {
+                      resp.set_success(true);
+                      resp.set_code(BiometricError::kSuccess);
+                      resp.set_authentication_type(
+                          AuthenticationType::kUnknown);
+                    } else {
+                      resp.set_success(false);
+                      BiometricError error_code = BiometricError::kUnknown;
+                      std::string error_msg = "Authentication failed";
 
-                        resp.set_error(error_msg);
-                        resp.set_code(error_code);
+                      switch (sign_result.Status()) {
+                        case winrt::Windows::Security::Credentials::
+                            KeyCredentialStatus::UserCanceled:
+                          error_msg = "User canceled the operation";
+                          error_code = BiometricError::kUserCanceled;
+                          break;
+                        case winrt::Windows::Security::Credentials::
+                            KeyCredentialStatus::SecurityDeviceLocked:
+                          error_msg = "Security device is locked";
+                          error_code = BiometricError::kLockedOut;
+                          break;
+                        default:
+                          break;
+                      }
+
+                      resp.set_error(error_msg);
+                      resp.set_code(error_code);
+                    }
+                  } else {
+                    resp.set_success(false);
+                    resp.set_error("Authentication operation failed");
+                    resp.set_code(BiometricError::kUnknown);
+                  }
+                } catch (const winrt::hresult_error& err) {
+                  resp = MakeSimplePromptError(FormatWinrtError(
+                      err, "Authentication operation failed"));
+                } catch (const std::exception&) {
+                  resp = MakeSimplePromptError("Authentication operation failed");
+                } catch (...) {
+                  resp = MakeSimplePromptError("Authentication operation failed");
+                }
+
+                result(resp);
+              });
+              return;
+            }
+
+            if (open_status != winrt::Windows::Security::Credentials::
+                                   KeyCredentialStatus::NotFound) {
+              result(MakeSimplePromptError("Authentication operation failed"));
+              return;
+            }
+
+            // Only create a temporary key when the default key is confirmed
+            // absent (NotFound). Guard it so concurrent prompts cannot collide
+            // or delete each other's temporary credential.
+            std::function<void(ErrorOr<SimplePromptResult>)> temp_done;
+            try {
+              temp_done = GuardAliasMutation(kTempPromptMutationKey, result);
+            } catch (...) {
+              result(MakeSimplePromptError(
+                  "Authentication operation already in progress"));
+              return;
+            }
+
+            try {
+              auto create_op = winrt::Windows::Security::Credentials::
+                  KeyCredentialManager::RequestCreateAsync(
+                      kTempPromptKeyName,
+                      winrt::Windows::Security::Credentials::
+                          KeyCredentialCreationOption::ReplaceExisting);
+
+              create_op.Completed([temp_done](auto const& create_async,
+                                              auto create_status) {
+                SimplePromptResult resp;
+                try {
+                  if (create_status ==
+                      winrt::Windows::Foundation::AsyncStatus::Completed) {
+                    auto create_result = create_async.GetResults();
+
+                    if (create_result.Status() ==
+                        winrt::Windows::Security::Credentials::
+                            KeyCredentialStatus::Success) {
+                      resp.set_success(true);
+                      resp.set_code(BiometricError::kSuccess);
+                      resp.set_authentication_type(
+                          AuthenticationType::kUnknown);
+                      try {
+                        auto delete_op = winrt::Windows::Security::Credentials::
+                            KeyCredentialManager::DeleteAsync(
+                                kTempPromptKeyName);
+                        delete_op.Completed([temp_done, resp](
+                                                auto const& del_async,
+                                                auto del_status) {
+                          if (del_status == winrt::Windows::Foundation::
+                                                AsyncStatus::Completed) {
+                            try {
+                              del_async.GetResults();
+                            } catch (...) {
+                              // Best-effort cleanup of temporary credential.
+                            }
+                          }
+                          temp_done(resp);
+                        });
+                        return;
+                      } catch (...) {
+                        // Best-effort cleanup of temporary credential.
+                        temp_done(resp);
+                        return;
                       }
                     } else {
                       resp.set_success(false);
-                      resp.set_error("Authentication operation failed");
-                      resp.set_code(BiometricError::kUnknown);
+                      BiometricError error_code = BiometricError::kUnknown;
+                      std::string error_msg = "Authentication failed";
+
+                      switch (create_result.Status()) {
+                        case winrt::Windows::Security::Credentials::
+                            KeyCredentialStatus::UserCanceled:
+                          error_msg = "User canceled the operation";
+                          error_code = BiometricError::kUserCanceled;
+                          break;
+                        case winrt::Windows::Security::Credentials::
+                            KeyCredentialStatus::NotFound:
+                          error_msg = "Windows Hello not found";
+                          error_code = BiometricError::kNotAvailable;
+                          break;
+                        case winrt::Windows::Security::Credentials::
+                            KeyCredentialStatus::SecurityDeviceLocked:
+                          error_msg = "Security device is locked";
+                          error_code = BiometricError::kLockedOut;
+                          break;
+                        default:
+                          break;
+                      }
+
+                      resp.set_error(error_msg);
+                      resp.set_code(error_code);
                     }
-                  } catch (const winrt::hresult_error& err) {
-                    resp = MakeSimplePromptError(FormatWinrtError(
-                        err, "Authentication operation failed"));
-                  } catch (const std::exception& ex) {
-                    resp = MakeSimplePromptError(ex.what());
-                  } catch (...) {
-                    resp =
-                        MakeSimplePromptError("Authentication operation failed");
-                  }
-
-                  result(resp);
-                });
-                return;
-              }
-            }
-
-            // No key exists - create a temporary key to trigger authentication
-            auto create_op = winrt::Windows::Security::Credentials::
-                KeyCredentialManager::RequestCreateAsync(
-                    L"BiometricSignatureTemp",
-                    winrt::Windows::Security::Credentials::
-                        KeyCredentialCreationOption::ReplaceExisting);
-
-            create_op.Completed([result](auto const& create_async,
-                                         auto create_status) {
-              SimplePromptResult resp;
-              try {
-                if (create_status ==
-                    winrt::Windows::Foundation::AsyncStatus::Completed) {
-                  auto create_result = create_async.GetResults();
-
-                  if (create_result.Status() ==
-                      winrt::Windows::Security::Credentials::
-                          KeyCredentialStatus::Success) {
-                    try {
-                      winrt::Windows::Security::Credentials::
-                          KeyCredentialManager::DeleteAsync(
-                              L"BiometricSignatureTemp");
-                    } catch (...) {
-                      // Best-effort cleanup of temporary credential.
-                    }
-
-                    resp.set_success(true);
-                    resp.set_code(BiometricError::kSuccess);
-                    resp.set_authentication_type(AuthenticationType::kUnknown);
                   } else {
                     resp.set_success(false);
-                    BiometricError error_code = BiometricError::kUnknown;
-                    std::string error_msg = "Authentication failed";
-
-                    switch (create_result.Status()) {
-                      case winrt::Windows::Security::Credentials::
-                          KeyCredentialStatus::UserCanceled:
-                        error_msg = "User canceled the operation";
-                        error_code = BiometricError::kUserCanceled;
-                        break;
-                      case winrt::Windows::Security::Credentials::
-                          KeyCredentialStatus::NotFound:
-                        error_msg = "Windows Hello not found";
-                        error_code = BiometricError::kNotAvailable;
-                        break;
-                      case winrt::Windows::Security::Credentials::
-                          KeyCredentialStatus::SecurityDeviceLocked:
-                        error_msg = "Security device is locked";
-                        error_code = BiometricError::kLockedOut;
-                        break;
-                      default:
-                        break;
-                    }
-
-                    resp.set_error(error_msg);
-                    resp.set_code(error_code);
+                    resp.set_error(
+                        "Authentication operation failed or was canceled");
+                    resp.set_code(BiometricError::kUnknown);
                   }
-                } else {
-                  resp.set_success(false);
-                  resp.set_error(
-                      "Authentication operation failed or was canceled");
-                  resp.set_code(BiometricError::kUnknown);
+                } catch (const winrt::hresult_error& err) {
+                  resp = MakeSimplePromptError(
+                      FormatWinrtError(err, "Authentication operation failed"));
+                } catch (const std::exception&) {
+                  resp = MakeSimplePromptError("Authentication operation failed");
+                } catch (...) {
+                  resp = MakeSimplePromptError("Authentication operation failed");
                 }
-              } catch (const winrt::hresult_error& err) {
-                resp = MakeSimplePromptError(
-                    FormatWinrtError(err, "Authentication operation failed"));
-              } catch (const std::exception& ex) {
-                resp = MakeSimplePromptError(ex.what());
-              } catch (...) {
-                resp = MakeSimplePromptError("Authentication operation failed");
-              }
 
-              result(resp);
-            });
+                temp_done(resp);
+              });
+            } catch (const winrt::hresult_error& err) {
+              temp_done(MakeSimplePromptError(
+                  FormatWinrtError(err, "Authentication operation failed")));
+            } catch (...) {
+              temp_done(
+                  MakeSimplePromptError("Authentication operation failed"));
+            }
           } catch (const winrt::hresult_error& err) {
             result(MakeSimplePromptError(
                 FormatWinrtError(err, "Authentication operation failed")));
-          } catch (const std::exception& ex) {
-            result(MakeSimplePromptError(ex.what()));
+          } catch (const std::exception&) {
+            result(MakeSimplePromptError("Authentication operation failed"));
           } catch (...) {
             result(MakeSimplePromptError("Authentication operation failed"));
           }
@@ -1561,8 +1840,9 @@ void BiometricSignaturePlugin::SimplePrompt(
       } catch (const winrt::hresult_error& err) {
         result(MakeSimplePromptError(
             FormatWinrtError(err, "Failed to check Windows Hello availability")));
-      } catch (const std::exception& ex) {
-        result(MakeSimplePromptError(ex.what()));
+      } catch (const std::exception&) {
+        result(
+            MakeSimplePromptError("Failed to check Windows Hello availability"));
       } catch (...) {
         result(
             MakeSimplePromptError("Failed to check Windows Hello availability"));
@@ -1571,8 +1851,8 @@ void BiometricSignaturePlugin::SimplePrompt(
   } catch (const winrt::hresult_error& err) {
     result(MakeSimplePromptError(
         FormatWinrtError(err, "Failed to check Windows Hello availability")));
-  } catch (const std::exception& ex) {
-    result(MakeSimplePromptError(ex.what()));
+  } catch (const std::exception&) {
+    result(MakeSimplePromptError("Failed to check Windows Hello availability"));
   } catch (...) {
     result(MakeSimplePromptError("Failed to check Windows Hello availability"));
   }

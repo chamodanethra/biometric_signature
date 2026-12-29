@@ -172,6 +172,35 @@ void main() {
     });
   }
 
+  test('an item opens whatever its title contains', () async {
+    final d = await TestDevice.start(DevicePlatform.android);
+    await d.provision(VaultKeyChoice.ec);
+    final family = '\u{1f468}\u200d\u{1f469}\u200d\u{1f467}';
+    final titles = <String, String?>{
+      'Wi-Fi': 'Wi-Fi',
+      // A phone number copied from a contact, wrapped in an embedding.
+      '\u202a+94 11 234 5678\u202c': '+94 11 234 5678',
+      // The marks in ordinary Hebrew or Arabic text stay.
+      '\u05e9\u05dc\u05d5\u05dd\u200f!': '\u05e9\u05dc\u05d5\u05dd\u200f!',
+      'Two\r\nlines\u2028pasted\tin': 'Two lines pasted in',
+      'A' * 600: '${'A' * 100}…',
+      // Never cut inside a character: 12 of these are 96 code units.
+      family * 80: '${family * 12}…',
+      '\u202e\u2066\n': null,
+    };
+    for (final MapEntry(key: title, value: shown) in titles.entries) {
+      final item = await d.controller.addNote(title: title, body: 'secret');
+      final outcome = await d.controller.reveal(item);
+      expect(outcome, isA<Revealed>(), reason: title);
+      expect((outcome as Revealed).plaintext, 'secret');
+      final call = d.fake.calls.lastWhere((c) => c.method == 'decrypt');
+      expect(call.arguments['promptMessage'],
+          shown == null ? 'Reveal a vault item' : 'Reveal "$shown"');
+      expect((call.arguments['config']! as DecryptConfig).promptSubtitle,
+          shown ?? 'Secure Vault');
+    }
+  });
+
   test('useDeviceCredentials is passed to createKeys and every decrypt',
       () async {
     final d = await TestDevice.start(DevicePlatform.android);

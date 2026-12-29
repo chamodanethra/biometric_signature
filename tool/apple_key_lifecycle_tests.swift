@@ -219,6 +219,10 @@ struct AppleKeyLifecycleTests {
             requiresAuthentication: { nil }, wrappedRequiresPasscode: { true }))
         // Non-interactive keys, AfterFirstUnlock wrapped keys, or unreadable checks fail closed.
         precondition(!AppleKeyPolicy.mayHoldPkcs1Ciphertext(
+            allowLegacyRsaPkcs1: false,
+            hasPadding: { false }, hasCredentials: { false }, ambiguous: { false },
+            requiresAuthentication: { true }, wrappedRequiresPasscode: { true }))
+        precondition(!AppleKeyPolicy.mayHoldPkcs1Ciphertext(
             hasPadding: { false }, hasCredentials: { false }, ambiguous: { false },
             requiresAuthentication: { false }, wrappedRequiresPasscode: { true }))
         precondition(!AppleKeyPolicy.mayHoldPkcs1Ciphertext(
@@ -252,7 +256,41 @@ struct AppleKeyLifecycleTests {
         }
     }
 
+    private static func checkAliasValidation() {
+        for valid: String? in [nil, "default", "my_key-1", "a", String(repeating: "k", count: 128)] {
+            precondition(AppleKeyPolicy.validateNewKeyAlias(valid) == nil, "Expected valid alias: \(String(describing: valid))")
+        }
+        let invalid: [String] = [
+            "",
+            "   ",
+            " \u{FEFF}",
+            "\t\n",
+            "a\u{0000}b",
+            "line\nbreak",
+            "ctrl\u{001F}char",
+            "del\u{007F}char",
+            "c1\u{0085}char",
+            "c1\u{009F}char",
+            "bidi\u{202E}txt",
+            "bidi\u{2066}txt",
+            "alm\u{061C}txt",
+            "lrm\u{200E}txt",
+            "a/b",
+            "a/\u{0301}b",
+            "key.\u{0301}v1",
+            "a\\b",
+            "..",
+            "key.v1",
+            String(repeating: "k", count: 129),
+            String(repeating: "é", count: 65) // 130 UTF-8 bytes
+        ]
+        for alias in invalid {
+            precondition(AppleKeyPolicy.validateNewKeyAlias(alias) != nil, "Expected invalid alias: \(alias.debugDescription)")
+        }
+    }
+
     static func main() throws {
+        checkAliasValidation()
         try checkReadsAndMigration()
         try checkInventory()
         checkRsaRetirement()

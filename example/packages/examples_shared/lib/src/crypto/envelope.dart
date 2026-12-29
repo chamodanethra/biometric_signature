@@ -100,12 +100,17 @@ Uint8List openEnvelope(String dataKeyBase64, SealedEnvelope envelope) {
     throw const FormatException('Decrypted data key is not base64');
   }
   if (dataKey.length != 32) {
+    dataKey.fillRange(0, dataKey.length, 0);
     throw FormatException(
         'Decrypted data key must be 32 bytes, got ${dataKey.length}');
   }
-  return aesGcmDecrypt(
-    key: dataKey,
-    iv: envelope.iv,
-    ciphertextWithTag: envelope.ciphertext,
-  );
+  try {
+    return aesGcmDecrypt(
+      key: dataKey,
+      iv: envelope.iv,
+      ciphertextWithTag: envelope.ciphertext,
+    );
+  } finally {
+    dataKey.fillRange(0, dataKey.length, 0);
+  }
 }

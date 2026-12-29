@@ -8,39 +8,130 @@ import java.io.File
 import java.io.IOException
 import java.io.RandomAccessFile
 
-internal fun safeKeyFilename(name: String): Boolean =
-    name.isNotEmpty() && name != "." && name != ".." && '/' !in name && '\u0000' !in name &&
+// Older versions allowed backslashes and non-NUL controls in aliases. These
+// are ordinary filename characters on Android. Keep those single-component
+// names readable and deletable, but never create new keys with them.
+internal fun safeStoredKeyFilename(name: String): Boolean =
+    name.isNotEmpty() &&
+        name != "." &&
+        name != ".." &&
+        '/' !in name &&
+        '\u0000' !in name &&
         name.toByteArray(Charsets.UTF_8).size <= 255 - ".tmp".length
+
+internal fun safeKeyFilename(name: String): Boolean =
+    safeStoredKeyFilename(name) &&
+        '\\' !in name &&
+        name.none { it.code in 0x00..0x1F || it.code in 0x7F..0x9F }
+
+private const val ZERO_WIPE_CHUNK_BYTES = 4096
+
+internal fun File.wipeAndDeleteIfPresent() {
+    if (!exists()) return
+    if (isFile) {
+        runCatching {
+            val remaining0 = length()
+            RandomAccessFile(this, "rw").use { raf ->
+                val zeros = ByteArray(ZERO_WIPE_CHUNK_BYTES)
+                var remaining = remaining0
+                while (remaining > 0) {
+                    val toWrite = minOf(remaining, zeros.size.toLong()).toInt()
+                    raf.write(zeros, 0, toWrite)
+                    remaining -= toWrite
+                }
+                raf.fd.sync()
+            }
+        }
+    }
+    deleteIfPresent()
+}
 
 internal fun File.deleteIfPresent() {
     if (exists() && !delete() && exists()) throw IOException("Could not delete stored key material")
 }
 
+private fun resolveSafeFile(directory: File, fileName: String, temporary: Boolean = false): File {
+    require(safeStoredKeyFilename(fileName)) { "Invalid stored key filename" }
+    val base = directory.canonicalFile
+    val candidate = File(base, if (temporary) "$fileName.tmp" else fileName)
+    require(candidate.canonicalFile == candidate) { "Invalid stored key path" }
+    return candidate
+}
+
+internal fun findEcFile(fileName: String, noBackupDir: File, legacyDir: File): File? {
+    if (!safeStoredKeyFilename(fileName)) return null
+    return resolveSafeFile(noBackupDir, fileName).takeIf { it.exists() }
+        ?: resolveSafeFile(legacyDir, fileName).takeIf { it.exists() }
+}
+
+internal fun deleteAllEcFiles(directory: File) {
+    val base = directory.canonicalFile
+    val files = base.listFiles() ?: throw IOException("Could not list EC key files")
+    for (file in files) {
+        val name = file.name.removeSuffix(".tmp")
+        // Both directories are shared with the app. Restrict deletion to the
+        // exact key filename formats and never overwrite a symlink target.
+        val managed = name == Constants.ecWrappedFilename(null) || name == Constants.ecPubFilename(null) ||
+            (name.startsWith("biometric_ec_wrapped_") && name.endsWith(".bin")) ||
+            (name.startsWith("biometric_ec_pub_") && name.endsWith(".der"))
+        if (managed && safeStoredKeyFilename(name) && file.isFile && file.canonicalFile == file) {
+            file.wipeAndDeleteIfPresent()
+        }
+    }
+}
+
+private fun setOwnerReadWriteOnly(file: File) {
+    try {
+        Os.chmod(file.path, 0x180) // 0600
+    } catch (_: Exception) {
+    } catch (_: LinkageError) {
+    }
+}
+
 class FileIOHelper(private val appContext: Context) {
     fun writeFileAtomic(fileName: String, data: ByteArray) {
-        require(safeKeyFilename(fileName))
-        val target = File(appContext.filesDir, fileName)
-        val tmp = File(appContext.filesDir, "$fileName.tmp")
-        tmp.outputStream().use { it.write(data) }
-        if (!tmp.renameTo(target)) {
-            tmp.delete()
-            throw IllegalStateException("Failed to atomically write $fileName")
+        require(safeKeyFilename(fileName)) { "Invalid stored key filename" }
+        val target = resolveSafeFile(appContext.noBackupFilesDir, fileName)
+        target.writeDurably { it.write(data) }
+        // Remove any legacy copy in filesDir once the no-backup copy is durable.
+        val legacy = resolveSafeFile(appContext.filesDir, fileName)
+        if (legacy.exists()) {
+            legacy.wipeAndDeleteIfPresent()
+        }
+        resolveSafeFile(appContext.filesDir, fileName, temporary = true).wipeAndDeleteIfPresent()
+    }
+
+    fun readFileIfExists(fileName: String): ByteArray? =
+        findEcFile(fileName, appContext.noBackupFilesDir, appContext.filesDir)?.readBytes()
+
+    internal fun hasEcFile(fileName: String): Boolean =
+        findEcFile(fileName, appContext.noBackupFilesDir, appContext.filesDir) != null
+
+    internal fun deleteEcFilesForAlias(keyAlias: String?) {
+        val names = listOf(
+            Constants.ecWrappedFilename(keyAlias),
+            Constants.ecPubFilename(keyAlias)
+        ).filter(::safeStoredKeyFilename)
+        for (dir in listOf(appContext.noBackupFilesDir, appContext.filesDir)) {
+            for (name in names) {
+                resolveSafeFile(dir, name).wipeAndDeleteIfPresent()
+                resolveSafeFile(dir, name, temporary = true).wipeAndDeleteIfPresent()
+            }
         }
     }
 
-    fun readFileIfExists(fileName: String): ByteArray? {
-        if (!safeKeyFilename(fileName)) return null
-        val file = File(appContext.filesDir, fileName)
-        return if (!file.exists()) null else file.readBytes()
+    internal fun deleteAllEcFiles() {
+        deleteAllEcFiles(appContext.noBackupFilesDir)
+        deleteAllEcFiles(appContext.filesDir)
     }
 
     internal fun stageXWingRecord(fileName: String, record: XWingRecord, createTag: () -> ByteArray) =
-        File(appContext.noBackupFilesDir, fileName).stageXWingRecord(record, createTag = createTag)
+        resolveSafeFile(appContext.noBackupFilesDir, fileName).stageXWingRecord(record, createTag = createTag)
 
     internal fun writeXWingIndex(alias: String?) {
         val data = Constants.biometricKeyAlias(alias).toByteArray(Charsets.UTF_8)
         require(data.size <= MAX_X_WING_INDEX_BYTES)
-        File(appContext.noBackupFilesDir, xWingIndexFilename(alias)).writeDurably { it.write(data) }
+        resolveSafeFile(appContext.noBackupFilesDir, xWingIndexFilename(alias)).writeDurably { it.write(data) }
     }
 
     // Early v2 builds didn't store reversible names. An optional index
@@ -55,16 +146,19 @@ class FileIOHelper(private val appContext: Context) {
 
     // File.exists() also returns false on an I/O error. Only a missing
     // directory entry permits retrying an interrupted legacy migration.
-    internal fun hasNoBackupFile(fileName: String): Boolean = try {
-        Os.lstat(File(appContext.noBackupFilesDir, fileName).path)
-        true
-    } catch (e: ErrnoException) {
-        if (e.errno != OsConstants.ENOENT) throw e
-        false
+    internal fun hasNoBackupFile(fileName: String): Boolean {
+        if (!safeStoredKeyFilename(fileName)) return false
+        return try {
+            Os.lstat(resolveSafeFile(appContext.noBackupFilesDir, fileName).path)
+            true
+        } catch (e: ErrnoException) {
+            if (e.errno != OsConstants.ENOENT) throw e
+            false
+        }
     }
 
     internal fun readXWingFile(fileName: String): ByteArray {
-        val file = File(appContext.noBackupFilesDir, fileName)
+        val file = resolveSafeFile(appContext.noBackupFilesDir, fileName)
         return file.inputStream().use { stream ->
             val length = stream.channel.size()
             if (length > XWingRecord.ENCODED_BYTES + X_WING_TAG_BYTES) return ByteArray(0)
@@ -75,9 +169,12 @@ class FileIOHelper(private val appContext: Context) {
     }
 
     internal fun deleteNoBackupFile(fileName: String, includeTemporary: Boolean = true) {
+        if (!safeStoredKeyFilename(fileName)) return
         val directory = appContext.noBackupFilesDir
-        File(directory, fileName).deleteIfPresent()
-        if (includeTemporary) File(directory, "$fileName.tmp").deleteIfPresent()
+        resolveSafeFile(directory, fileName).deleteIfPresent()
+        if (includeTemporary) {
+            resolveSafeFile(directory, fileName, temporary = true).deleteIfPresent()
+        }
     }
 
     internal fun xWingFiles(): List<File> = appContext.noBackupFilesDir.listFiles()
@@ -113,17 +210,19 @@ private fun File.writeDurably(
     syncDirectory: (File) -> Unit = ::syncXWingDirectory,
     write: (RandomAccessFile) -> Unit
 ) {
-    val directory = parentFile ?: throw IOException("Missing X-Wing directory")
-    if (exists() && !isFile) throw IOException("Invalid X-Wing file location")
+    val directory = parentFile ?: throw IOException("Missing key storage directory")
+    if (exists() && !isFile) throw IOException("Invalid key storage file location")
     val tmp = File(directory, "$name.tmp")
     tmp.deleteIfPresent()
     try {
         RandomAccessFile(tmp, "rw").use { file ->
+            setOwnerReadWriteOnly(tmp)
             file.setLength(0)
             write(file)
             file.fd.sync()
         }
-        if (!tmp.renameTo(this)) throw IOException("Could not commit X-Wing file")
+        if (!tmp.renameTo(this)) throw IOException("Could not commit stored key file")
+        setOwnerReadWriteOnly(this)
         syncDirectory(directory)
     } finally {
         tmp.delete()
@@ -131,6 +230,7 @@ private fun File.writeDurably(
 }
 
 private fun syncXWingDirectory(directory: File) {
+    if (!directory.isDirectory) throw IOException("Missing key storage directory")
     val descriptor = Os.open(directory.path, OsConstants.O_RDONLY, 0)
     try {
         Os.fsync(descriptor)

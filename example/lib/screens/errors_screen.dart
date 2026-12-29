@@ -387,10 +387,10 @@ class _CodeTile extends StatelessWidget {
             'sensor, or disable it. Also: decrypt() on Windows, and an '
             'attestation request the keystore cannot serve yet (Android 13+, '
             'retry with a fresh challenge).',
-        BiometricError.notEnrolled => 'Remove every fingerprint/face, then '
-            'call simplePrompt or createKeys with enforceBiometric: true. On '
-            'Android, biometricStrength: strong with only a Class 2 '
-            'biometric enrolled also reports it.',
+        BiometricError.notEnrolled => 'Remove every fingerprint/face but '
+            'keep the screen lock, then call simplePrompt, or createKeys '
+            'with its default options. On Android, biometricStrength: strong '
+            'with only a Class 2 biometric enrolled also reports it.',
         BiometricError.lockedOut => 'Fail biometric authentication about 5 '
             'times — walkthrough above.',
         BiometricError.lockedOutPermanent => 'Android: keep failing after '
@@ -421,10 +421,10 @@ class _CodeTile extends StatelessWidget {
           'createKeys with failIfExists: true on an alias that has a key — '
               'one-tap trigger above.',
         BiometricError.passcodeNotSet => 'Remove the screen lock (this also '
-            'removes biometrics), then create a key. On Android it appears '
-            'with device credentials allowed; otherwise Android reports '
-            'notAvailable or notEnrolled. The iOS Simulator often has no '
-            'passcode.',
+            'removes biometrics), then create a key that requires '
+            'authentication. Android prompts report it only with device '
+            'credentials allowed, and notAvailable or notEnrolled otherwise. '
+            'The iOS Simulator often has no passcode.',
         BiometricError.authenticationFailed => 'Present an unrecognised '
             'finger or face until the platform stops retrying the attempt. '
             'The key stays valid.',

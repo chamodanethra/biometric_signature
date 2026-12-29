@@ -42,8 +42,12 @@ void main() {
       expect(
           () => TransactionPayload.decode(
               canonicalJsonBytes({...fields(), 'memo': 'hidden'})),
-          throwsA(isA<FormatException>()
-              .having((e) => e.message, 'message', contains('memo'))));
+          throwsA(isA<FormatException>().having(
+            (e) => e.message,
+            'message',
+            allOf(
+                contains('Unexpected payment fields'), isNot(contains('memo'))),
+          )));
       expect(
           () => TransactionPayload.decode(
               canonicalJsonBytes(fields()..remove('payee'))),

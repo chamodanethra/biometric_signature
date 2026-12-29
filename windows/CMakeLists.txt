@@ -18,6 +18,7 @@ set(PLUGIN_NAME "biometric_signature_plugin")
 
 # Any new source files that you add to the plugin should be added here.
 list(APPEND PLUGIN_SOURCES
+  "alias_index.h"
   "biometric_signature_plugin.cpp"
   "biometric_signature_plugin.h"
   "messages.g.cpp"
@@ -36,9 +37,24 @@ add_library(${PLUGIN_NAME} SHARED
 # Don't use apply_standard_settings because it disables exceptions which WinRT requires.
 # Instead, apply settings manually with exceptions enabled.
 target_compile_features(${PLUGIN_NAME} PUBLIC cxx_std_17)
-target_compile_options(${PLUGIN_NAME} PRIVATE /W4 /WX /wd"4100")
-target_compile_options(${PLUGIN_NAME} PRIVATE /EHsc)
-target_compile_options(${PLUGIN_NAME} PRIVATE /await)
+if(MSVC)
+  target_compile_options(${PLUGIN_NAME} PRIVATE
+    /W4 /WX /wd"4100"
+    /EHsc
+    /GS
+    /guard:cf
+    /sdl
+    /utf-8
+  )
+  target_link_options(${PLUGIN_NAME} PRIVATE
+    /DYNAMICBASE
+    /NXCOMPAT
+    /GUARD:CF
+  )
+  if(CMAKE_SIZEOF_VOID_P EQUAL 8)
+    target_link_options(${PLUGIN_NAME} PRIVATE /HIGHENTROPYVA)
+  endif()
+endif()
 target_compile_definitions(${PLUGIN_NAME} PRIVATE "$<$<CONFIG:Debug>:_DEBUG>")
 
 # Symbols are hidden by default to reduce the chance of accidental conflicts
@@ -57,7 +73,7 @@ target_include_directories(${PLUGIN_NAME} PRIVATE
 
 # Link against Flutter and Windows libraries
 target_link_libraries(${PLUGIN_NAME} PRIVATE flutter flutter_wrapper_plugin)
-target_link_libraries(${PLUGIN_NAME} PRIVATE windowsapp)
+target_link_libraries(${PLUGIN_NAME} PRIVATE windowsapp crypt32 advapi32 bcrypt)
 
 # List of absolute paths to libraries that should be bundled with the plugin.
 # This list could contain prebuilt libraries, or libraries created by an

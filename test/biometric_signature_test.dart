@@ -232,7 +232,8 @@ class MockBiometricSignaturePlatform
   String? lastDecryptBytesAlias;
 
   /// "Decrypts" by reversing the payload, so a test can tell that the bytes
-  /// went through unchanged in both directions.
+  /// went through unchanged in both directions. The result is read-only, like
+  /// every reply the engine delivers.
   @override
   Future<DecryptResult> decryptBytes(
     Uint8List payload,
@@ -245,7 +246,8 @@ class MockBiometricSignaturePlatform
     lastDecryptBytesPayload = payload;
     lastDecryptBytesAlias = keyAlias;
     return DecryptResult(
-      decryptedBytes: Uint8List.fromList(payload.reversed.toList()),
+      decryptedBytes:
+          Uint8List.fromList(payload.reversed.toList()).asUnmodifiableView(),
       code: BiometricError.success,
     );
   }
@@ -1115,6 +1117,20 @@ void main() {
           roundTrip(CreateKeysConfig(fallbackButtonText: 'Other'))
               .fallbackButtonText,
           'Other');
+      final hardKeys = roundTrip(CreateKeysConfig(
+        requireHardwareBacked: true,
+        unlockedDeviceRequired: true,
+      ));
+      expect(hardKeys.requireHardwareBacked, isTrue);
+      expect(hardKeys.unlockedDeviceRequired, isTrue);
+      expect(
+        roundTrip(CreateKeysConfig()).requireHardwareBacked,
+        isNull,
+      );
+      expect(
+        roundTrip(CreateKeysConfig()).unlockedDeviceRequired,
+        isNull,
+      );
       expect(
           roundTrip(CreateSignatureConfig(fallbackButtonText: 'Other'))
               .fallbackButtonText,
@@ -1123,6 +1139,12 @@ void main() {
           roundTrip(DecryptConfig(fallbackButtonText: 'Other'))
               .fallbackButtonText,
           'Other');
+      expect(
+        roundTrip(DecryptConfig(allowLegacyRsaPkcs1: false))
+            .allowLegacyRsaPkcs1,
+        isFalse,
+      );
+      expect(roundTrip(DecryptConfig()).allowLegacyRsaPkcs1, isNull);
       final prompt = roundTrip(SimplePromptConfig(
         cancelButtonText: 'Close',
         fallbackButtonText: 'Other',
@@ -1513,6 +1535,45 @@ void main() {
       expect(result.authenticationType, AuthenticationType.biometric);
     });
 
+    test('decrypted bytes from a read-only reply can be cleared', () async {
+      final plaintext = Uint8List.fromList([0x80, 0x00, 0xff]);
+      Uint8List? delivered;
+      messenger().setMockMessageHandler('$channelPrefix.decryptBytes', (
+        ByteData? message,
+      ) async {
+        // The engine hands every reply to Dart as unmodifiable data.
+        final reply = codec.encodeMessage(<Object?>[
+          DecryptResult(
+            decryptedBytes: plaintext,
+            code: BiometricError.success,
+          ),
+        ])!.asUnmodifiableView();
+        delivered = ((codec.decodeMessage(reply)! as List<Object?>)[0]!
+                as DecryptResult)
+            .decryptedBytes;
+        return reply;
+      });
+      final payload = Uint8List.fromList([1]);
+
+      final result = await BiometricSignature().decryptBytes(payload: payload);
+      expect(result.decryptedBytes, plaintext);
+      zeroizeBytes(result.decryptedBytes!);
+      expect(result.decryptedBytes, [0, 0, 0]);
+
+      late Uint8List seen;
+      await BiometricSignature().withDecryptedBytes<void>(
+        payload: payload,
+        action: (result) {
+          seen = result.decryptedBytes!;
+          expect(seen, plaintext);
+        },
+      );
+      expect(seen, [0, 0, 0]);
+
+      // What the plugin works around: the reply itself can't be overwritten.
+      expect(() => delivered!.fillRange(0, 3, 0), throwsUnsupportedError);
+    });
+
     test('DecryptionAlgorithm keeps its wire indices', () {
       // Pigeon sends an enum as its index: values may only be appended.
       expect(DecryptionAlgorithm.values, [
@@ -1785,6 +1846,12 @@ void main() {
       await expectLater(
           biometricSignature.deleteKeys(keyAlias: ''), throwsArgumentError);
       expect(fakePlatform.inventoryRequests, 1);
+      final created = await biometricSignature.createKeys(
+        keyAlias: '',
+        config: CreateKeysConfig(failIfExists: true),
+      );
+      expect(created.code, BiometricError.invalidInput);
+      expect(fakePlatform.inventoryRequests, 2);
       expect(fakePlatform.keyInfoRequests, isEmpty);
       expect(fakePlatform.deletedAliases, isEmpty);
     });
@@ -1795,6 +1862,12 @@ void main() {
       fakePlatform.addCreatedAlias(alias);
       await expectLater(
           biometricSignature.deleteKeys(keyAlias: alias), throwsArgumentError);
+      final created = await biometricSignature.createKeys(
+        keyAlias: alias,
+        config: CreateKeysConfig(failIfExists: true),
+      );
+      expect(created.code, BiometricError.invalidInput);
+      expect(created.error, 'keyAlias must not contain NUL characters');
       expect(fakePlatform.inventoryRequests, 0);
       expect(fakePlatform.keyInfoRequests, isEmpty);
       expect(fakePlatform.deletedAliases, isEmpty);
@@ -1815,6 +1888,11 @@ void main() {
       );
       expect(decrypted.code, BiometricError.notAvailable);
       expect(fakePlatform.lastDecryptBytesPayload, isNull);
+      final created = await biometricSignature.createKeys(
+        keyAlias: alias,
+        config: CreateKeysConfig(failIfExists: true),
+      );
+      expect(created.code, BiometricError.notAvailable);
       await expectLater(
         biometricSignature.getKeyInfo(keyAlias: alias),
         throwsA(isA<PlatformException>()
@@ -1868,5 +1946,489 @@ void main() {
       expect(fakePlatform.keyInfoRequests, hasLength(4));
       expect(fakePlatform.inventoryRequests, 0);
     });
+
+    test('rejects whitespace, control, bidi, path, and dot aliases on create',
+        () async {
+      final invalidAliases = [
+        '   ',
+        '\t\n',
+        'bad\nname',
+        'bad\x01name',
+        'bad\x7fname',
+        'bad\u0085name',
+        'bad\u061cname',
+        'bad\u200ename',
+        'bad\u202ename',
+        'bad\u2066name',
+        'a/b',
+        r'a\b',
+        '.',
+        '..',
+        'legacy.key',
+      ];
+      for (final alias in invalidAliases) {
+        final created = await biometricSignature.createKeys(keyAlias: alias);
+        expect(created.code, BiometricError.invalidInput, reason: alias);
+      }
+
+      // Confirmed legacy alias with dot still works for use and deletion.
+      fakePlatform.addCreatedAlias('legacy.key');
+      final signed = await biometricSignature.createSignature(
+        keyAlias: 'legacy.key',
+        payload: 'ok',
+      );
+      expect(signed.code, BiometricError.success);
+      expect(
+          await biometricSignature.deleteKeys(keyAlias: 'legacy.key'), isTrue);
+    });
+
+    test('names that only createKeys refuses are looked up like any other',
+        () async {
+      for (final alias in [
+        'com.example.login',
+        'user@example.com',
+        'a/b',
+        r'a\b',
+        '   ',
+        'bad\nname',
+        'bad\u200ename',
+      ]) {
+        // No such key: the same answers as for a name createKeys accepts.
+        expect((await biometricSignature.getKeyInfo(keyAlias: alias)).exists,
+            isFalse,
+            reason: alias);
+        expect(await biometricSignature.biometricKeyExists(keyAlias: alias),
+            isFalse,
+            reason: alias);
+        expect(await biometricSignature.deleteKeys(keyAlias: alias), isTrue,
+            reason: alias);
+        expect(fakePlatform.deletedAliases.last, alias);
+
+        // The platform answers signing and decryption, without a lookup first.
+        fakePlatform.keyInfoRequests.clear();
+        final signed = await biometricSignature.createSignature(
+          payload: 'data',
+          keyAlias: alias,
+        );
+        expect(signed.signature, 'test_signature_$alias');
+        final signedBytes = await biometricSignature.createSignatureFromBytes(
+          payload: Uint8List.fromList([1]),
+          keyAlias: alias,
+        );
+        expect(signedBytes.signature, 'test_signature_bytes_$alias');
+        final decrypted = await biometricSignature.decrypt(
+          payload: 'AA==',
+          payloadFormat: PayloadFormat.base64,
+          keyAlias: alias,
+        );
+        expect(decrypted.decryptedData, 'decrypted_${alias}_AA==');
+        await biometricSignature.decryptBytes(
+          payload: Uint8List.fromList([1]),
+          keyAlias: alias,
+        );
+        expect(fakePlatform.lastDecryptBytesAlias, alias);
+        expect(fakePlatform.keyInfoRequests, isEmpty);
+      }
+      expect(fakePlatform.inventoryRequests, 0);
+    });
+
+    test('failIfExists finds a key under a name that createKeys now refuses',
+        () async {
+      const alias = 'com.example.login';
+      final ifNone = CreateKeysConfig(failIfExists: true);
+
+      final refused =
+          await biometricSignature.createKeys(keyAlias: alias, config: ifNone);
+      expect(refused.code, BiometricError.invalidInput);
+      expect(
+          refused.error, 'keyAlias must not contain path separators or dots');
+
+      fakePlatform.addCreatedAlias(alias);
+      final existing =
+          await biometricSignature.createKeys(keyAlias: alias, config: ifNone);
+      expect(existing.code, BiometricError.keyAlreadyExists);
+      expect(existing.error, 'A key with this alias already exists');
+
+      // Replacing it would create a new key under a refused name.
+      final replaced = await biometricSignature.createKeys(keyAlias: alias);
+      expect(replaced.code, BiometricError.invalidInput);
+      expect(
+          await biometricSignature.biometricKeyExists(keyAlias: alias), isTrue);
+
+      // A store that can't answer is not the same as "no such key".
+      fakePlatform.metadataUnavailable = true;
+      final unknown =
+          await biometricSignature.createKeys(keyAlias: alias, config: ifNone);
+      expect(unknown.code, BiometricError.notAvailable);
+
+      // None of these calls reached the platform's createKeys.
+      expect(fakePlatform.lastCreateKeysConfig, isNull);
+    });
+
+    test('failIfExists finds a key under an empty name or one over 128 bytes',
+        () async {
+      final ifNone = CreateKeysConfig(failIfExists: true);
+      for (final (alias, reason) in [
+        ('', 'keyAlias must not be empty; pass null for the default alias'),
+        ('a' * 129, 'keyAlias must be at most 128 UTF-8 bytes'),
+        (invalid129Utf8Alias, 'keyAlias must be at most 128 UTF-8 bytes'),
+      ]) {
+        // Without such a key, the name is refused as before.
+        final refused = await biometricSignature.createKeys(
+            keyAlias: alias, config: ifNone);
+        expect(refused.code, BiometricError.invalidInput);
+        expect(refused.error, reason);
+
+        fakePlatform.addCreatedAlias(alias);
+        final existing = await biometricSignature.createKeys(
+            keyAlias: alias, config: ifNone);
+        expect(existing.code, BiometricError.keyAlreadyExists, reason: reason);
+        expect(existing.error, 'A key with this alias already exists');
+
+        // It still can't be replaced under that name.
+        final replaced = await biometricSignature.createKeys(keyAlias: alias);
+        expect(replaced.code, BiometricError.invalidInput);
+        expect(replaced.error, reason);
+        expect(await biometricSignature.biometricKeyExists(keyAlias: alias),
+            isTrue);
+      }
+      expect(fakePlatform.lastCreateKeysConfig, isNull);
+    });
   });
+
+  group('input bounds and prompt validation', () {
+    late BiometricSignature biometricSignature;
+    late MockBiometricSignaturePlatform fakePlatform;
+
+    setUp(() {
+      biometricSignature = BiometricSignature();
+      fakePlatform = MockBiometricSignaturePlatform();
+      BiometricSignaturePlatform.instance = fakePlatform;
+    });
+
+    test('validates keyTypes and attestationChallenge in createKeys', () async {
+      expect(
+        (await biometricSignature.createKeys(
+          config: CreateKeysConfig(keyTypes: []),
+        ))
+            .code,
+        BiometricError.invalidInput,
+      );
+      expect(
+        (await biometricSignature.createKeys(
+          config: CreateKeysConfig(attestationChallenge: Uint8List(0)),
+        ))
+            .code,
+        BiometricError.invalidInput,
+      );
+      expect(
+        (await biometricSignature.createKeys(
+          config: CreateKeysConfig(attestationChallenge: Uint8List(129)),
+        ))
+            .code,
+        BiometricError.invalidInput,
+      );
+      // Disabled mode ignores the challenge length check.
+      expect(
+        (await biometricSignature.createKeys(
+          config: CreateKeysConfig(
+            attestationChallenge: Uint8List(0),
+            attestationMode: AttestationMode.disabled,
+          ),
+        ))
+            .code,
+        BiometricError.success,
+      );
+    });
+
+    test('validates empty and oversized payloads plus HPKE info', () async {
+      final oversizedBytes = Uint8List(16 * 1024 * 1024 + 1);
+      final oversizedString = 'a' * (16 * 1024 * 1024 + 1);
+
+      expect(
+        (await biometricSignature.createSignature(payload: '')).code,
+        BiometricError.invalidInput,
+      );
+      expect(
+        (await biometricSignature.createSignature(payload: oversizedString))
+            .code,
+        BiometricError.invalidInput,
+      );
+      expect(
+        (await biometricSignature.createSignatureFromBytes(
+          payload: Uint8List(0),
+        ))
+            .code,
+        BiometricError.invalidInput,
+      );
+      expect(
+        (await biometricSignature.createSignatureFromBytes(
+          payload: oversizedBytes,
+        ))
+            .code,
+        BiometricError.invalidInput,
+      );
+      expect(
+        (await biometricSignature.decrypt(
+          payload: '   ',
+          payloadFormat: PayloadFormat.base64,
+        ))
+            .code,
+        BiometricError.invalidInput,
+      );
+      expect(
+        (await biometricSignature.decrypt(
+          payload: oversizedString,
+          payloadFormat: PayloadFormat.base64,
+        ))
+            .code,
+        BiometricError.invalidInput,
+      );
+      expect(
+        (await biometricSignature.decryptBytes(payload: Uint8List(0))).code,
+        BiometricError.invalidInput,
+      );
+      expect(
+        (await biometricSignature.decryptBytes(payload: oversizedBytes)).code,
+        BiometricError.invalidInput,
+      );
+      expect(
+        (await biometricSignature.decrypt(
+          payload: 'AA==',
+          payloadFormat: PayloadFormat.base64,
+          config: DecryptConfig(info: Uint8List(65536)),
+        ))
+            .code,
+        BiometricError.invalidInput,
+      );
+      expect(
+        (await biometricSignature.decryptBytes(
+          payload: Uint8List.fromList([1]),
+          config: DecryptConfig(info: Uint8List(65536)),
+        ))
+            .code,
+        BiometricError.invalidInput,
+      );
+    });
+
+    test('rejects unsafe or overly long prompt strings', () async {
+      final badPrompts = [
+        'line1\nline2',
+        'bad\x00prompt',
+        'bad\x7fprompt',
+        'bad\u0085prompt',
+        'bad\u2028prompt',
+        'bad\u2029prompt',
+        'bad\u202eprompt',
+        'a' * 513,
+      ];
+      for (final prompt in badPrompts) {
+        expect(
+          (await biometricSignature.createKeys(promptMessage: prompt)).code,
+          BiometricError.invalidInput,
+        );
+        expect(
+          (await biometricSignature.createKeys(
+            config: CreateKeysConfig(promptDescription: prompt),
+          ))
+              .code,
+          BiometricError.invalidInput,
+        );
+        expect(
+          (await biometricSignature.createSignature(
+            payload: 'ok',
+            config: CreateSignatureConfig(fallbackButtonText: prompt),
+          ))
+              .code,
+          BiometricError.invalidInput,
+        );
+        expect(
+          (await biometricSignature.createSignatureFromBytes(
+            payload: Uint8List.fromList([1]),
+            config: CreateSignatureConfig(cancelButtonText: prompt),
+          ))
+              .code,
+          BiometricError.invalidInput,
+        );
+        expect(
+          (await biometricSignature.decrypt(
+            payload: 'AA==',
+            payloadFormat: PayloadFormat.base64,
+            config: DecryptConfig(promptSubtitle: prompt),
+          ))
+              .code,
+          BiometricError.invalidInput,
+        );
+        expect(
+          (await biometricSignature.decryptBytes(
+            payload: Uint8List.fromList([1]),
+            promptMessage: prompt,
+          ))
+              .code,
+          BiometricError.invalidInput,
+        );
+        expect(
+          (await biometricSignature.simplePrompt(
+            promptMessage: 'Verify',
+            config: SimplePromptConfig(description: prompt),
+          ))
+              .code,
+          BiometricError.invalidInput,
+        );
+      }
+    });
+  });
+
+  test('prompts accept the direction marks of Arabic, Hebrew and Persian text',
+      () async {
+    final biometricSignature = BiometricSignature();
+    BiometricSignaturePlatform.instance = MockBiometricSignaturePlatform();
+    // Amounts as package:intl formats them for he, fa and ar_EG, and an Arabic
+    // letter mark.
+    for (final text in [
+      'Pay \u200f1,250.00\u00a0\u200f\u20aa',
+      'Pay \u200e\u0631\u06cc\u0627\u0644\u06f1\u066c\u06f2\u06f5\u06f0',
+      'Pay \u200f\u0661\u066c\u0662\u0665\u0660',
+      'Pay \u061c-1,250.00',
+    ]) {
+      expect((await biometricSignature.createKeys(promptMessage: text)).code,
+          BiometricError.success);
+      expect(
+          (await biometricSignature.createSignature(
+            payload: 'ok',
+            promptMessage: text,
+            config: CreateSignatureConfig(
+              promptSubtitle: text,
+              promptDescription: text,
+              cancelButtonText: text,
+              fallbackButtonText: text,
+            ),
+          ))
+              .code,
+          BiometricError.success);
+      expect(
+          (await biometricSignature.decryptBytes(
+            payload: Uint8List.fromList([1]),
+            promptMessage: text,
+          ))
+              .code,
+          BiometricError.success);
+      expect((await biometricSignature.simplePrompt(promptMessage: text)).code,
+          BiometricError.success);
+    }
+    // Overrides, embeddings and isolates can disguise a prompt.
+    for (final unsafe in [
+      0x202a, 0x202b, 0x202c, 0x202d, 0x202e, //
+      0x2066, 0x2067, 0x2068, 0x2069,
+    ]) {
+      expect(
+          (await biometricSignature.simplePrompt(
+                  promptMessage: 'Pay ${String.fromCharCode(unsafe)}1'))
+              .code,
+          BiometricError.invalidInput,
+          reason: unsafe.toRadixString(16));
+    }
+  });
+
+  group('zeroizeBytes and withDecryptedBytes', () {
+    late BiometricSignature biometricSignature;
+    late MockBiometricSignaturePlatform fakePlatform;
+
+    setUp(() {
+      biometricSignature = BiometricSignature();
+      fakePlatform = MockBiometricSignaturePlatform();
+      BiometricSignaturePlatform.instance = fakePlatform;
+    });
+
+    test('zeroizeBytes clears mutable buffers and ignores unmodifiable views',
+        () {
+      final buf = Uint8List.fromList([1, 2, 3, 4]);
+      zeroizeBytes(buf);
+      expect(buf, [0, 0, 0, 0]);
+
+      zeroizeBytes(Uint8List(0));
+      final ro = Uint8List.fromList([9, 8]).asUnmodifiableView();
+      zeroizeBytes(ro);
+      expect(ro, [9, 8]);
+    });
+
+    test('withDecryptedBytes zeroizes plaintext on success and error',
+        () async {
+      Uint8List? seen;
+      final out = await biometricSignature.withDecryptedBytes(
+        payload: Uint8List.fromList([1, 2, 3]),
+        action: (result) {
+          seen = result.decryptedBytes;
+          expect(seen, [3, 2, 1]);
+          return seen!.length;
+        },
+      );
+      expect(out, 3);
+      expect(seen, [0, 0, 0]);
+
+      Uint8List? seenOnError;
+      await expectLater(
+        biometricSignature.withDecryptedBytes<void>(
+          payload: Uint8List.fromList([4, 5]),
+          action: (result) {
+            seenOnError = result.decryptedBytes;
+            throw StateError('boom');
+          },
+        ),
+        throwsStateError,
+      );
+      expect(seenOnError, [0, 0]);
+    });
+
+    test('clears the original buffer after an async callback replaces it',
+        () async {
+      late Uint8List original;
+      final replacement = Uint8List.fromList([42]);
+      await biometricSignature.withDecryptedBytes<void>(
+        payload: Uint8List.fromList([1, 2]),
+        action: (result) async {
+          original = result.decryptedBytes!;
+          result.decryptedBytes = replacement;
+          await Future<void>.delayed(Duration.zero);
+          expect(original, [2, 1]);
+        },
+      );
+      expect(original, [0, 0]);
+      expect(replacement, [42]);
+    });
+
+    test('sanitizes unexpected PlatformException during legacy alias lookup',
+        () async {
+      final throwing = _ThrowingMetadataPlatform();
+      BiometricSignaturePlatform.instance = throwing;
+
+      await expectLater(
+        biometricSignature.createSignature(
+          keyAlias: 'a' * 129,
+          payload: 'data',
+        ),
+        throwsA(
+          isA<PlatformException>()
+              .having((e) => e.code, 'code', 'internalError')
+              .having((e) => e.message, 'message', 'Key metadata lookup failed')
+              .having((e) => e.details, 'details', isNull),
+        ),
+      );
+    });
+  });
+}
+
+class _ThrowingMetadataPlatform extends MockBiometricSignaturePlatform {
+  @override
+  Future<KeyInfo> getKeyInfo(
+    String? keyAlias,
+    bool checkValidity,
+    KeyFormat keyFormat,
+  ) async {
+    throw PlatformException(
+      code: 'internalError',
+      message: 'secret native detail',
+      details: {'path': '/secret'},
+    );
+  }
 }

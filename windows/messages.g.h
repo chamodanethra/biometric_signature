@@ -146,10 +146,11 @@ enum class BiometricError {
   // - **iOS/macOS**: Maps from `kLAErrorPasscodeNotSet`. Can surface during
   //   any operation that requires Secure Enclave access (key creation,
   //   signing, decryption, and simple prompt).
-  // - **Android**: Maps from `ERROR_NO_DEVICE_CREDENTIAL` (cause code 14).
-  //   Only surfaces when `allowDeviceCredentials: true` is set; for
-  //   biometric-only flows Android reports [notAvailable] or [notEnrolled]
-  //   instead.
+  // - **Android**: `createKeys` returns it, and keeps the existing key, when
+  //   the new key needs authentication and there is no screen lock. Prompts
+  //   map it from `ERROR_NO_DEVICE_CREDENTIAL` (cause code 14), which only
+  //   surfaces when `allowDeviceCredentials: true` is set; biometric-only
+  //   prompts report [notAvailable] or [notEnrolled] instead.
   // - **Windows**: Not applicable — Windows Hello manages its own credential
   //   requirements.
   //
@@ -858,7 +859,9 @@ class CreateKeysConfig {
     const bool* require_authentication,
     const std::vector<uint8_t>* attestation_challenge,
     const AttestationMode* attestation_mode,
-    const std::string* fallback_button_text);
+    const std::string* fallback_button_text,
+    const bool* require_hardware_backed,
+    const bool* unlocked_device_required);
 
   // The key types `createKeys` may create, in order of preference.
   // Defaults to `[KeyType.rsa2048]`.
@@ -897,7 +900,10 @@ class CreateKeysConfig {
   //   API 23 always binds biometric-only keys. API 24+ allows opting out.
   //   Device credential fallback for these keys requires API 30+.
   // - Apple uses `.biometryCurrentSet` when enabled and `.biometryAny`
-  //   otherwise. Allowing the passcode selects `.userPresence`.
+  //   otherwise. Allowing the passcode selects `.userPresence`. A
+  //   `.biometryCurrentSet` key can only be created while biometrics are
+  //   available. Otherwise `createKeys` returns the cause, such as
+  //   [BiometricError.lockedOut], and keeps the existing key.
   const bool* set_invalidated_by_biometric_enrollment() const;
   void set_set_invalidated_by_biometric_enrollment(const bool* value_arg);
   void set_set_invalidated_by_biometric_enrollment(bool value_arg);
@@ -1020,11 +1026,12 @@ class CreateKeysConfig {
   // [BiometricError.notAvailable] too. When attestation is what failed,
   // [KeyCreationResult.attestationErrorCode] is set as well.
   //
-  // The input checks (and [failIfExists]) and the prompt run before anything
-  // is deleted. A failure during key generation happens after the existing key
-  // under the same alias was removed, whether or not attestation caused it,
-  // and never leaves an unattested key behind. Use [failIfExists] or a fresh
-  // alias to protect an existing key.
+  // The input checks (and [failIfExists]), the check for the screen lock or
+  // biometrics the key needs, and the prompt run before anything is deleted.
+  // A failure during key generation happens after the existing key under the
+  // same alias was removed, whether or not attestation caused it, and never
+  // leaves an unattested key behind. Use [failIfExists] or a fresh alias to
+  // protect an existing key.
   //
   // If StrongBox key generation fails, the plugin retries once in the TEE;
   // the chain's `attestationSecurityLevel` tells your server which one
@@ -1059,6 +1066,42 @@ class CreateKeysConfig {
   void set_fallback_button_text(const std::string_view* value_arg);
   void set_fallback_button_text(std::string_view value_arg);
 
+  // [All platforms] When `true`, fail closed with [BiometricError.notSupported]
+  // if hardware-backed key storage cannot be ensured.
+  //
+  // Defaults to `null` (treated as `false`) for backward compatibility.
+  // - **Android**: checks the signing key and any wrapping key after
+  //   generation. Unknown or software backing fails the request. Use a
+  //   fresh alias with [failIfExists] to avoid losing the previous key
+  //   if this check fails during replacement.
+  // - **iOS/macOS**: skips software-wrapped [KeyType.rsa2048] and
+  //   [KeyType.rsa3072] keys and requires Secure Enclave backing. Include
+  //   [KeyType.ecdsaP256] or a supported ML-DSA type in [keyTypes].
+  // - **Windows**: always fails closed because Windows Hello does not expose
+  //   whether a key is TPM-backed.
+  const bool* require_hardware_backed() const;
+  void set_require_hardware_backed(const bool* value_arg);
+  void set_require_hardware_backed(bool value_arg);
+
+  // [Android/iOS/macOS] When `true`, require the device to be unlocked to use
+  // the key.
+  //
+  // Defaults to `null` (treated as `false`) for backward compatibility.
+  // - **Android**: sets `setUnlockedDeviceRequired(true)` on signing and wrap
+  //   keys on API 28+, and fails closed with [BiometricError.notSupported] on
+  //   API < 28. Android recommends this from Android 15, because of bugs in
+  //   Android 12 to 14: without a PIN, pattern or password the key can't be
+  //   created ([BiometricError.passcodeNotSet]), removing that screen lock
+  //   deletes the key, and unlocking the device with a biometric that isn't
+  //   strong leaves the key locked.
+  // - **iOS/macOS**: uses `kSecAttrAccessibleWhenUnlockedThisDeviceOnly` for
+  //   non-interactive keys instead of
+  //   `kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly`.
+  // - **Windows**: inherently requires an interactive unlocked session.
+  const bool* unlocked_device_required() const;
+  void set_unlocked_device_required(const bool* value_arg);
+  void set_unlocked_device_required(bool value_arg);
+
  private:
   static CreateKeysConfig FromEncodableList(const flutter::EncodableList& list);
   flutter::EncodableList ToEncodableList() const;
@@ -1077,6 +1120,8 @@ class CreateKeysConfig {
   std::optional<std::vector<uint8_t>> attestation_challenge_;
   std::optional<AttestationMode> attestation_mode_;
   std::optional<std::string> fallback_button_text_;
+  std::optional<bool> require_hardware_backed_;
+  std::optional<bool> unlocked_device_required_;
 };
 
 
@@ -1164,7 +1209,8 @@ class DecryptConfig {
     const std::string* cancel_button_text,
     const bool* allow_device_credentials,
     const std::vector<uint8_t>* info,
-    const std::string* fallback_button_text);
+    const std::string* fallback_button_text,
+    const bool* allow_legacy_rsa_pkcs1);
 
   // [Android] Subtitle text for the biometric prompt.
   const std::string* prompt_subtitle() const;
@@ -1215,6 +1261,16 @@ class DecryptConfig {
   void set_fallback_button_text(const std::string_view* value_arg);
   void set_fallback_button_text(std::string_view value_arg);
 
+  // [Android/iOS/macOS] Controls whether legacy RSAES-PKCS1-v1_5 decryption
+  // fallback is permitted for keys created before OAEP-only enforcement.
+  //
+  // Defaults to `null` (preserves legacy pre-v11.1.0 compatibility). When set
+  // to `false`, RSAES-PKCS1-v1_5 decryption fallback is strictly disabled even
+  // for legacy keys, reducing exposure to padding-oracle attacks.
+  const bool* allow_legacy_rsa_pkcs1() const;
+  void set_allow_legacy_rsa_pkcs1(const bool* value_arg);
+  void set_allow_legacy_rsa_pkcs1(bool value_arg);
+
  private:
   static DecryptConfig FromEncodableList(const flutter::EncodableList& list);
   flutter::EncodableList ToEncodableList() const;
@@ -1226,6 +1282,7 @@ class DecryptConfig {
   std::optional<bool> allow_device_credentials_;
   std::optional<std::vector<uint8_t>> info_;
   std::optional<std::string> fallback_button_text_;
+  std::optional<bool> allow_legacy_rsa_pkcs1_;
 };
 
 

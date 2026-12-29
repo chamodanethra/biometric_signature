@@ -4,6 +4,7 @@ import android.security.KeyStoreException
 import java.io.IOException
 import java.security.InvalidKeyException
 import java.security.ProviderException
+import java.security.SignatureException
 import java.security.UnrecoverableKeyException
 import javax.crypto.AEADBadTagException
 import javax.crypto.BadPaddingException
@@ -49,6 +50,18 @@ class KeyFailureTest {
     }
 
     @Test
+    fun `a locked device is not evidence of a broken key`() {
+        // What Android 9 to 12L throws for a key with unlockedDeviceRequired
+        // while the device is locked. Android 13+ has a typed error for it.
+        val locked = InvalidKeyException("Keystore operation failed", Exception("Device locked"))
+        assertFalse(isPermanentKeyFailure(locked))
+        assertFalse(isPermanentKeyFailure(SignatureException(locked)))
+        assertEquals(BiometricError.AUTHENTICATION_FAILED, ErrorMapper.mapToBiometricError(locked))
+        // Any other code in the same wrapper still means the key was rejected.
+        assertTrue(isPermanentKeyFailure(InvalidKeyException("Keystore operation failed", Exception("Invalid key blob"))))
+    }
+
+    @Test
     fun `only key loss and missing authentication override an operation error`() {
         // Only the X-Wing store reports an outage, even when it is wrapped.
         assertEquals(BiometricError.NOT_AVAILABLE, ErrorMapper.mapToBiometricError(XWingAccessException(IOException())))
@@ -81,11 +94,18 @@ class KeyFailureTest {
         assertEquals(BiometricError.UNKNOWN, ErrorMapper.mapToBiometricError(wrapped))
         assertEquals("Decryption failed", ErrorMapper.safeErrorMessage(wrapped))
 
-        val otherUnknown = IllegalStateException("unexpected state", RuntimeException("99"))
+        val otherUnknown = IllegalStateException(
+            "/data/user/0/com.example/files/biometric_ec_wrapped_secret.bin [src=prompt cred=false]",
+            RuntimeException("99")
+        )
         assertEquals(BiometricError.UNKNOWN, ErrorMapper.mapToBiometricError(otherUnknown))
         assertEquals(
-            "Biometric operation failed (code=99 msg=unexpected state)",
+            "Biometric operation failed (code=99)",
             ErrorMapper.safeErrorMessage(otherUnknown)
         )
+
+        val noCodeUnknown = IllegalStateException("Failed to atomically write biometric_ec_wrapped_alice.bin")
+        assertEquals(BiometricError.UNKNOWN, ErrorMapper.mapToBiometricError(noCodeUnknown))
+        assertEquals("Biometric operation failed", ErrorMapper.safeErrorMessage(noCodeUnknown))
     }
 }

@@ -13,7 +13,11 @@ We use github to host code, to track issues and feature requests, and to accept 
 
 ## Report bugs using Github's [issue tracker](https://github.com/chamodanethra/biometric_signature/issues)
 
-We use GitHub issues to track public bugs. Report a bug by [opening a new issue](); it's that easy!
+We use GitHub issues to track public bugs. Report a bug by [opening a new issue](https://github.com/chamodanethra/biometric_signature/issues/new); it's that easy!
+
+> **Security vulnerabilities:** Do **not** open a public GitHub issue for
+> security bugs. Follow the private disclosure instructions in
+> [SECURITY.md](SECURITY.md).
 
 ## Write bug reports with detail, background, and sample code
 
@@ -69,6 +73,9 @@ keys, seeds, PINs or sensitive payloads to an issue.
 * Run [the Apple rollback test](example/integration_test/apple_metadata_rollback_test.dart)
   on a disposable simulator. Keep the Keychain across the dev.3, 14.0.0 and
   dev.3 installs. Repeat with `NAMED_DEFAULT=true` to cover both alias names.
+* Run the [legacy alias upgrade test](example/integration_test/legacy_alias_upgrade_test.dart)
+  on Android and Apple. Prepare keys on 14.2.0, then upgrade in place to
+  verify signing, decryption and deletion under the original names.
 * On iOS hardware, create an ECDSA key with 12.1.0 and device credentials
   disabled. Upgrade in place and sign with it. A missing authentication policy
   should yield `requiresAuthentication: null` and `authenticationType: unknown`

@@ -63,22 +63,26 @@ class BiometricSignaturePlugin : FlutterPlugin, BiometricSignatureApi, ActivityA
         biometricStrength: BiometricStrength?,
         callback: (Result<BiometricAvailability>) -> Unit
     ) {
-        val hardware = biometricPromptHelper.detectBiometricHardware()
-        val act = activity
-        if (act == null) {
-            callback(
-                Result.success(
-                    BiometricAvailability(
-                        canAuthenticate = false,
-                        hasEnrolledBiometrics = false,
-                        availableBiometrics = emptyList(),
-                        reason = "NO_ACTIVITY",
-                        biometricHardware = hardware
-                    )
-                )
-            )
-            return
+        val availability = try {
+            biometricAvailability(biometricStrength)
+        } catch (_: Exception) {
+            unavailable("BIOMETRIC_STATUS_UNKNOWN", emptyList())
         }
+        callback(Result.success(availability))
+    }
+
+    private fun unavailable(reason: String, hardware: List<BiometricType>) =
+        BiometricAvailability(
+            canAuthenticate = false,
+            hasEnrolledBiometrics = false,
+            availableBiometrics = emptyList(),
+            reason = reason,
+            biometricHardware = hardware
+        )
+
+    private fun biometricAvailability(biometricStrength: BiometricStrength?): BiometricAvailability {
+        val hardware = biometricPromptHelper.detectBiometricHardware()
+        val act = activity ?: return unavailable("NO_ACTIVITY", hardware)
 
         val authenticators = biometricPromptHelper.getAuthenticators(
             allowDeviceCredentials = false,
@@ -99,16 +103,12 @@ class BiometricSignaturePlugin : FlutterPlugin, BiometricSignatureApi, ActivityA
         }
         val reason = if (!canAuthenticate) ErrorMapper.biometricErrorName(canAuth) else null
 
-        callback(
-            Result.success(
-                BiometricAvailability(
-                    canAuthenticate = canAuthenticate,
-                    hasEnrolledBiometrics = hasEnrolledBiometrics,
-                    availableBiometrics = biometricTypes,
-                    reason = reason,
-                    biometricHardware = hardware
-                )
-            )
+        return BiometricAvailability(
+            canAuthenticate = canAuthenticate,
+            hasEnrolledBiometrics = hasEnrolledBiometrics,
+            availableBiometrics = biometricTypes,
+            reason = reason,
+            biometricHardware = hardware
         )
     }
 
@@ -135,6 +135,19 @@ class BiometricSignaturePlugin : FlutterPlugin, BiometricSignatureApi, ActivityA
                 return@launchKeyOperation
             }
             try {
+                val aliasError = Constants.validateNewKeyAlias(keyAlias)
+                if (aliasError != null) {
+                    callback(
+                        Result.success(
+                            KeyCreationResult(
+                                code = BiometricError.INVALID_INPUT,
+                                error = aliasError
+                            )
+                        )
+                    )
+                    return@launchKeyOperation
+                }
+
                 // Checked before the attestation pre-checks below so an existing
                 // key reports keyAlreadyExists rather than an attestation error.
                 val failIfExists = config?.failIfExists ?: false
@@ -146,10 +159,20 @@ class BiometricSignaturePlugin : FlutterPlugin, BiometricSignatureApi, ActivityA
                             Result.success(
                                 KeyCreationResult(
                                     code = BiometricError.KEY_ALREADY_EXISTS,
-                                    error = "A key with alias '${keyAlias ?: "default"}' already exists"
+                                    error = "A key with this alias already exists"
                                 )
                             )
                         )
+                        return@launchKeyOperation
+                    }
+                }
+
+                val requireHardwareBacked = config?.requireHardwareBacked ?: false
+                val unlockedDeviceRequired = config?.unlockedDeviceRequired ?: false
+                if (unlockedDeviceRequired) {
+                    val failure = unlockedDeviceRequiredFailure(Build.VERSION.SDK_INT, isDeviceSecure())
+                    if (failure != null) {
+                        callback(Result.success(failure))
                         return@launchKeyOperation
                     }
                 }
@@ -225,11 +248,9 @@ class BiometricSignaturePlugin : FlutterPlugin, BiometricSignatureApi, ActivityA
                 }
                 val algorithmSpec = keyAlgorithmSpecFor(selection.keyType)
                 val xWing = selection.decryptionAlgorithm == DecryptionAlgorithm.X_WING
-                // Keystore aliases need not be valid filenames. New X-Wing files
-                // use fixed-length digests. ECIES still uses the legacy names.
-                if (keyAlias?.contains('\u0000') == true ||
-                    (selection.decryptionAlgorithm == DecryptionAlgorithm.CLASSICAL && !algorithmSpec.isRsa &&
-                        !safeKeyFilename(Constants.ecWrappedFilename(keyAlias)))
+                // ECIES still stores files using the legacy naming scheme.
+                if (selection.decryptionAlgorithm == DecryptionAlgorithm.CLASSICAL && !algorithmSpec.isRsa &&
+                    !safeKeyFilename(Constants.ecWrappedFilename(keyAlias))
                 ) {
                     callback(Result.success(KeyCreationResult(
                         code = BiometricError.INVALID_INPUT, error = "Invalid key alias"
@@ -254,6 +275,11 @@ class BiometricSignaturePlugin : FlutterPlugin, BiometricSignatureApi, ActivityA
                 val promptDescription = config?.promptDescription
                 val button = NegativeButton(config?.cancelButtonText, config?.fallbackButtonText, useDeviceCredentials)
 
+                // Before any prompt, and before the existing key is deleted.
+                if (requireAuthentication) {
+                    checkAuthenticationPolicy(act, useDeviceCredentials, invalidateOnEnrollment)
+                }
+
                 // An RSA key decrypts by itself. An EC key can't, so decryption
                 // there means hybrid mode: a second, software ECIES key.
                 if (enableDecryption && !algorithmSpec.isRsa) {
@@ -271,7 +297,9 @@ class BiometricSignaturePlugin : FlutterPlugin, BiometricSignatureApi, ActivityA
                         button,
                         requireAuthentication,
                         attestationChallenge,
-                        attestationMode
+                        attestationMode,
+                        requireHardwareBacked,
+                        unlockedDeviceRequired
                     )
                 } else {
                     createSigningKeys(
@@ -291,7 +319,9 @@ class BiometricSignaturePlugin : FlutterPlugin, BiometricSignatureApi, ActivityA
                         button,
                         requireAuthentication,
                         attestationChallenge,
-                        attestationMode
+                        attestationMode,
+                        requireHardwareBacked,
+                        unlockedDeviceRequired
                     )
                 }
             } catch (e: CancellationException) {
@@ -316,6 +346,27 @@ class BiometricSignaturePlugin : FlutterPlugin, BiometricSignatureApi, ActivityA
         }
     }
 
+    /**
+     * If the Keystore refuses every key that needs authentication this way,
+     * throws the reason. The Keystore decides, so a sensor that is only
+     * unavailable for now doesn't stop a key from being created.
+     */
+    private suspend fun checkAuthenticationPolicy(
+        activity: FlutterFragmentActivity,
+        useDeviceCredentials: Boolean,
+        invalidateOnEnrollment: Boolean
+    ) {
+        try {
+            withContext(Dispatchers.IO) {
+                keyManager.checkAuthenticationPolicy(useDeviceCredentials, invalidateOnEnrollment)
+            }
+        } catch (e: InvalidAlgorithmParameterException) {
+            if (!isDeviceSecure()) throw NoScreenLockException()
+            biometricPromptHelper.checkBiometricAvailability(activity, useDeviceCredentials)
+            throw e
+        }
+    }
+
     /** Creates the signer and its optional X-Wing decryption key as one operation. */
     private suspend fun createSigningKeys(
         activity: FlutterFragmentActivity,
@@ -334,7 +385,9 @@ class BiometricSignaturePlugin : FlutterPlugin, BiometricSignatureApi, ActivityA
         button: NegativeButton,
         requireAuthentication: Boolean,
         attestationChallenge: ByteArray?,
-        attestationMode: AttestationMode
+        attestationMode: AttestationMode,
+        requireHardwareBacked: Boolean,
+        unlockedDeviceRequired: Boolean
     ) {
         var authType: AuthenticationType? = null
         if (enforceBiometric) {
@@ -355,16 +408,30 @@ class BiometricSignaturePlugin : FlutterPlugin, BiometricSignatureApi, ActivityA
                 }
                 fun generateSigner() = keyManager.generateSigningKeyInKeyStore(
                     algorithmSpec, keyAlias, useDeviceCredentials, invalidateOnEnrollment,
-                    enableDecryption, requireAuthentication, attestationChallenge, attestationMode
+                    enableDecryption, requireAuthentication, attestationChallenge, attestationMode,
+                    unlockedDeviceRequired
                 )
                 val (generated, record) = if (xWing) {
                     xWingKeyStore.create(
                         keyAlias, useDeviceCredentials, invalidateOnEnrollment, requireAuthentication,
-                        ::replace, ::generateSigner
+                        ::replace, ::generateSigner, unlockedDeviceRequired
                     )
                 } else {
                     replace()
                     generateSigner() to null
+                }
+                val securityLevel = keyManager.describeKey(generated.keyPair.private).securityLevel
+                if (requireHardwareBacked) {
+                    if (!isHardwareBackedSecurityLevel(securityLevel)) {
+                        throw KeyPolicyUnsupportedException("Hardware-backed key storage is not available on this device")
+                    }
+                    if (xWing) {
+                        val wrapKey = xWingKeyStore.load(keyAlias, generated.keyPair.public)?.wrapKey
+                        val wrapLevel = wrapKey?.let { keyManager.secretKeySecurityLevel(it) }
+                        if (!isHardwareBackedSecurityLevel(wrapLevel)) {
+                            throw KeyPolicyUnsupportedException("Hardware-backed wrap key storage is not available on this device")
+                        }
+                    }
                 }
                 val result = buildKeyResponse(
                     generated.keyPair.public,
@@ -373,7 +440,7 @@ class BiometricSignaturePlugin : FlutterPlugin, BiometricSignatureApi, ActivityA
                     authenticationType = authType,
                     attestationCertificateChain = generated.attestationCertChain,
                     attestationFailure = generated.attestationFailure,
-                    securityLevel = keyManager.describeKey(generated.keyPair.private).securityLevel
+                    securityLevel = securityLevel
                 )
                 if (record == null) result else result.copy(
                     decryptingPublicKey = FormatUtils.formatOutput(record.spki, keyFormat).value,
@@ -405,7 +472,9 @@ class BiometricSignaturePlugin : FlutterPlugin, BiometricSignatureApi, ActivityA
         button: NegativeButton,
         requireAuthentication: Boolean,
         attestationChallenge: ByteArray?,
-        attestationMode: AttestationMode
+        attestationMode: AttestationMode,
+        requireHardwareBacked: Boolean,
+        unlockedDeviceRequired: Boolean
     ) {
         // Creating this kind of key always prompts if using it does, with or
         // without enforceBiometric. Ask before anything stored changes, so an
@@ -438,12 +507,22 @@ class BiometricSignaturePlugin : FlutterPlugin, BiometricSignatureApi, ActivityA
                         enableDecryption = false,
                         requireAuthentication,
                         attestationChallenge,
-                        attestationMode
+                        attestationMode,
+                        unlockedDeviceRequired
                     )
                     keyManager.importMasterKey(
                         keyAlias, decryptionKey.wrapKey,
-                        useDeviceCredentials, invalidateOnEnrollment, requireAuthentication
+                        useDeviceCredentials, invalidateOnEnrollment, requireAuthentication,
+                        unlockedDeviceRequired
                     )
+                    val securityLevel = keyManager.describeKey(signingKey.keyPair.private).securityLevel
+                    if (requireHardwareBacked) {
+                        if (!isHardwareBackedSecurityLevel(securityLevel) ||
+                            !isHardwareBackedSecurityLevel(keyManager.masterKeySecurityLevel(keyAlias))
+                        ) {
+                            throw KeyPolicyUnsupportedException("Hardware-backed key storage is not available on this device")
+                        }
+                    }
                     fileIOHelper.writeFileAtomic(Constants.ecWrappedFilename(keyAlias), decryptionKey.wrappedPrivateKey)
                     fileIOHelper.writeFileAtomic(Constants.ecPubFilename(keyAlias), decryptionKey.publicKey.encoded)
 
@@ -454,7 +533,7 @@ class BiometricSignaturePlugin : FlutterPlugin, BiometricSignatureApi, ActivityA
                         authenticationType = authType,
                         attestationCertificateChain = signingKey.attestationCertChain,
                         attestationFailure = signingKey.attestationFailure,
-                        securityLevel = keyManager.describeKey(signingKey.keyPair.private).securityLevel
+                        securityLevel = securityLevel
                     )
                 } finally {
                     decryptionKey.wrapKey.fill(0)
@@ -489,14 +568,39 @@ class BiometricSignaturePlugin : FlutterPlugin, BiometricSignatureApi, ActivityA
             )
             return
         }
+        if (payload.length > Constants.MAX_PAYLOAD_BYTES) {
+            callback(
+                Result.success(
+                    SignatureResult(
+                        code = BiometricError.INVALID_INPUT,
+                        error = "Payload exceeds maximum supported size"
+                    )
+                )
+            )
+            return
+        }
+        val payloadBytes = payload.toByteArray(Charsets.UTF_8)
+        if (payloadBytes.size > Constants.MAX_PAYLOAD_BYTES) {
+            payloadBytes.fill(0)
+            callback(
+                Result.success(
+                    SignatureResult(
+                        code = BiometricError.INVALID_INPUT,
+                        error = "Payload exceeds maximum supported size"
+                    )
+                )
+            )
+            return
+        }
         createSignatureInternal(
-            payload.toByteArray(Charsets.UTF_8),
+            payloadBytes,
             keyAlias,
             config,
             signatureFormat,
             keyFormat,
             promptMessage,
-            callback
+            callback,
+            wipePayload = true
         )
     }
 
@@ -520,6 +624,17 @@ class BiometricSignaturePlugin : FlutterPlugin, BiometricSignatureApi, ActivityA
             )
             return
         }
+        if (payload.size > Constants.MAX_PAYLOAD_BYTES) {
+            callback(
+                Result.success(
+                    SignatureResult(
+                        code = BiometricError.INVALID_INPUT,
+                        error = "Payload exceeds maximum supported size"
+                    )
+                )
+            )
+            return
+        }
         createSignatureInternal(payload, keyAlias, config, signatureFormat, keyFormat, promptMessage, callback)
     }
 
@@ -530,7 +645,8 @@ class BiometricSignaturePlugin : FlutterPlugin, BiometricSignatureApi, ActivityA
         signatureFormat: SignatureFormat,
         keyFormat: KeyFormat,
         promptMessage: String?,
-        callback: (Result<SignatureResult>) -> Unit
+        callback: (Result<SignatureResult>) -> Unit,
+        wipePayload: Boolean = false
     ) {
         if (payloadBytes.isEmpty()) {
             callback(
@@ -538,6 +654,18 @@ class BiometricSignaturePlugin : FlutterPlugin, BiometricSignatureApi, ActivityA
                     SignatureResult(
                         code = BiometricError.INVALID_INPUT,
                         error = "Payload is required"
+                    )
+                )
+            )
+            return
+        }
+        if (payloadBytes.size > Constants.MAX_PAYLOAD_BYTES) {
+            if (wipePayload) payloadBytes.fill(0)
+            callback(
+                Result.success(
+                    SignatureResult(
+                        code = BiometricError.INVALID_INPUT,
+                        error = "Payload exceeds maximum supported size"
                     )
                 )
             )
@@ -677,6 +805,8 @@ class BiometricSignaturePlugin : FlutterPlugin, BiometricSignatureApi, ActivityA
                         )
                     )
                 )
+            } finally {
+                if (wipePayload) payloadBytes.fill(0)
             }
         }
     }
@@ -693,6 +823,17 @@ class BiometricSignaturePlugin : FlutterPlugin, BiometricSignatureApi, ActivityA
             callback(Result.success(DecryptResult(code = BiometricError.INVALID_INPUT, error = "Payload is required")))
             return
         }
+        if (payload.length.toLong() > (Constants.MAX_PAYLOAD_BYTES * 2L) + 1024L) {
+            callback(
+                Result.success(
+                    DecryptResult(
+                        code = BiometricError.INVALID_INPUT,
+                        error = "Payload exceeds maximum supported size"
+                    )
+                )
+            )
+            return
+        }
         // Decode it up front too, so malformed input is reported before any key
         // access or prompt.
         val encryptedBytes = try {
@@ -702,6 +843,17 @@ class BiometricSignaturePlugin : FlutterPlugin, BiometricSignatureApi, ActivityA
         }
         if (encryptedBytes == null || encryptedBytes.isEmpty()) {
             callback(Result.success(DecryptResult(code = BiometricError.INVALID_INPUT, error = "Invalid payload")))
+            return
+        }
+        if (encryptedBytes.size > Constants.MAX_PAYLOAD_BYTES) {
+            callback(
+                Result.success(
+                    DecryptResult(
+                        code = BiometricError.INVALID_INPUT,
+                        error = "Payload exceeds maximum supported size"
+                    )
+                )
+            )
             return
         }
 
@@ -722,6 +874,17 @@ class BiometricSignaturePlugin : FlutterPlugin, BiometricSignatureApi, ActivityA
         asText: Boolean,
         callback: (Result<DecryptResult>) -> Unit
     ) {
+        if (encryptedBytes.size > Constants.MAX_PAYLOAD_BYTES) {
+            callback(
+                Result.success(
+                    DecryptResult(
+                        code = BiometricError.INVALID_INPUT,
+                        error = "Payload exceeds maximum supported size"
+                    )
+                )
+            )
+            return
+        }
         val info = config?.info ?: ByteArray(0)
         if (info.size > MAX_HPKE_INFO_BYTES) {
             callback(
@@ -780,6 +943,7 @@ class BiometricSignaturePlugin : FlutterPlugin, BiometricSignatureApi, ActivityA
                 }
 
                 // Non-interactive key: decrypt directly without a BiometricPrompt.
+                val allowLegacyRsaPkcs1 = config?.allowLegacyRsaPkcs1 != false
                 if (!keyManager.isUserAuthenticationRequired(keyAlias)) {
                     val data = withContext(Dispatchers.IO) {
                         when (mode) {
@@ -789,7 +953,10 @@ class BiometricSignaturePlugin : FlutterPlugin, BiometricSignatureApi, ActivityA
                                 val entry = keyStore.getEntry(alias, null) as? KeyStore.PrivateKeyEntry
                                     ?: throw KeyNotFoundException("RSA key not found")
                                 // Same parameters as the prompted path (decryptRsa).
-                                val cipher = openRsaDecryptCipher(entry.privateKey)
+                                val cipher = openRsaDecryptCipher(
+                                    entry.privateKey,
+                                    allowLegacyPkcs1 = allowLegacyRsaPkcs1
+                                )
                                 cipher.doFinal(encryptedBytes)
                             }
 
@@ -837,7 +1004,8 @@ class BiometricSignaturePlugin : FlutterPlugin, BiometricSignatureApi, ActivityA
                         subtitle,
                         description,
                         button,
-                        allowDeviceCredentials
+                        allowDeviceCredentials,
+                        allowLegacyRsaPkcs1
                     )
 
                     KeyMode.HYBRID_EC -> decryptHybridEc(
@@ -881,14 +1049,15 @@ class BiometricSignaturePlugin : FlutterPlugin, BiometricSignatureApi, ActivityA
         subtitle: String?,
         description: String?,
         button: NegativeButton,
-        allowDeviceCredentials: Boolean
+        allowDeviceCredentials: Boolean,
+        allowLegacyRsaPkcs1: Boolean
     ): DecryptSuccess {
         val cipher = withContext(Dispatchers.IO) {
             val keyStore = KeyStore.getInstance(Constants.KEYSTORE_PROVIDER).apply { load(null) }
             val alias = Constants.biometricKeyAlias(keyAlias)
             val entry = keyStore.getEntry(alias, null) as? KeyStore.PrivateKeyEntry
                 ?: throw KeyNotFoundException("RSA key not found")
-            openRsaDecryptCipher(entry.privateKey)
+            openRsaDecryptCipher(entry.privateKey, allowLegacyPkcs1 = allowLegacyRsaPkcs1)
         }
 
         biometricPromptHelper.checkBiometricAvailability(activity, allowDeviceCredentials)
@@ -1186,10 +1355,15 @@ class BiometricSignaturePlugin : FlutterPlugin, BiometricSignatureApi, ActivityA
         }
     }
 
-    override fun isDeviceLockSet(callback: (Result<Boolean>) -> Unit) {
+    override fun isDeviceLockSet(callback: (Result<Boolean>) -> Unit) = callback(Result.success(isDeviceSecure()))
+
+    /** Whether the device has a PIN, pattern or password. */
+    private fun isDeviceSecure(): Boolean = try {
         val keyguardManager =
-            appContext.getSystemService(android.content.Context.KEYGUARD_SERVICE) as android.app.KeyguardManager
-        callback(Result.success(keyguardManager.isDeviceSecure))
+            appContext.getSystemService(android.content.Context.KEYGUARD_SERVICE) as? android.app.KeyguardManager
+        keyguardManager?.isDeviceSecure ?: false
+    } catch (_: Exception) {
+        false
     }
 
     override fun supportedKeyTypes(typesToCheck: List<KeyType>?, callback: (Result<List<KeyType>>) -> Unit) {
@@ -1288,6 +1462,17 @@ class BiometricSignaturePlugin : FlutterPlugin, BiometricSignatureApi, ActivityA
             callback(Result.success(DecryptResult(code = BiometricError.INVALID_INPUT, error = "Payload is required")))
             return
         }
+        if (payload.size > Constants.MAX_PAYLOAD_BYTES) {
+            callback(
+                Result.success(
+                    DecryptResult(
+                        code = BiometricError.INVALID_INPUT,
+                        error = "Payload exceeds maximum supported size"
+                    )
+                )
+            )
+            return
+        }
         decryptPayload(payload, keyAlias, config, promptMessage, asText = false, callback)
     }
 
@@ -1296,14 +1481,18 @@ class BiometricSignaturePlugin : FlutterPlugin, BiometricSignatureApi, ActivityA
         callback: (Result<List<DecryptionAlgorithm>>) -> Unit
     ) {
         pluginScope.launch {
-            val supported = (algorithmsToCheck ?: DecryptionAlgorithm.values().toList()).distinct().filter {
-                when (it) {
-                    // RSA keys decrypt in the keystore, P-256 keys through
-                    // hybrid mode: every device this plugin runs on can do
-                    // both.
-                    DecryptionAlgorithm.CLASSICAL -> true
-                    DecryptionAlgorithm.X_WING -> isXWingSupported()
+            val supported = try {
+                (algorithmsToCheck ?: DecryptionAlgorithm.values().toList()).distinct().filter {
+                    when (it) {
+                        // RSA keys decrypt in the keystore, P-256 keys through
+                        // hybrid mode: every device this plugin runs on can do
+                        // both.
+                        DecryptionAlgorithm.CLASSICAL -> true
+                        DecryptionAlgorithm.X_WING -> runCatching { isXWingSupported() }.getOrDefault(false)
+                    }
                 }
+            } catch (_: Exception) {
+                emptyList()
             }
             callback(Result.success(supported))
         }

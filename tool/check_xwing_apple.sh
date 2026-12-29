@@ -26,7 +26,7 @@ xcrun --sdk macosx swiftc "${engine[@]}" -o "$build/platform"
 BSIG_XWING_FORCE_CORE=0 "$build/platform" CryptoKit "$fixtures"
 
 echo 'Checking the portable build with each engine'
-xcrun --sdk macosx clang -O2 -std=c99 -I "$core/mlkem_native" \
+xcrun --sdk macosx clang -O2 -std=c99 -Wall -Wextra -fstack-protector-strong -D_FORTIFY_SOURCE=2 -I "$core/mlkem_native" \
     -c "$core/bsig_xwing.c" -o "$build/core.o"
 xcrun --sdk macosx swiftc "${engine[@]}" -DBSIG_XWING_PORTABLE \
     -import-objc-header "$core/include/bsig_xwing.h" "$build/core.o" -o "$build/portable"

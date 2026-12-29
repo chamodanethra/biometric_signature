@@ -37,7 +37,9 @@ set_target_properties(biometric_signature_xwing PROPERTIES
   # 16 KB pages (required from Android 15 on): the default from NDK r28, an
   # opt-in in r27, and unknown to older ones, which is why the linker is told
   # directly. Harmless on devices with 4 KB pages.
-  LINK_FLAGS "-Wl,-z,max-page-size=16384")
+  # Explicit hardening flags keep behavior consistent across NDK versions.
+  LINK_FLAGS "-Wl,-z,max-page-size=16384 -Wl,-z,relro -Wl,-z,now -Wl,-z,noexecstack -Wl,--exclude-libs,ALL")
 
 # Also in debug builds: cryptography shouldn't run unoptimized.
-target_compile_options(biometric_signature_xwing PRIVATE -O2)
+target_compile_definitions(biometric_signature_xwing PRIVATE _FORTIFY_SOURCE=2)
+target_compile_options(biometric_signature_xwing PRIVATE -O2 -fstack-protector-strong)

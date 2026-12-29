@@ -142,10 +142,11 @@ enum BiometricError {
   /// - **iOS/macOS**: Maps from `kLAErrorPasscodeNotSet`. Can surface during
   ///   any operation that requires Secure Enclave access (key creation,
   ///   signing, decryption, and simple prompt).
-  /// - **Android**: Maps from `ERROR_NO_DEVICE_CREDENTIAL` (cause code 14).
-  ///   Only surfaces when `allowDeviceCredentials: true` is set; for
-  ///   biometric-only flows Android reports [notAvailable] or [notEnrolled]
-  ///   instead.
+  /// - **Android**: `createKeys` returns it, and keeps the existing key, when
+  ///   the new key needs authentication and there is no screen lock. Prompts
+  ///   map it from `ERROR_NO_DEVICE_CREDENTIAL` (cause code 14), which only
+  ///   surfaces when `allowDeviceCredentials: true` is set; biometric-only
+  ///   prompts report [notAvailable] or [notEnrolled] instead.
   /// - **Windows**: Not applicable — Windows Hello manages its own credential
   ///   requirements.
   ///
@@ -925,6 +926,8 @@ class CreateKeysConfig {
     this.attestationChallenge,
     this.attestationMode,
     this.fallbackButtonText,
+    this.requireHardwareBacked,
+    this.unlockedDeviceRequired,
   });
 
   /// The key types `createKeys` may create, in order of preference.
@@ -960,7 +963,10 @@ class CreateKeysConfig {
   ///   API 23 always binds biometric-only keys. API 24+ allows opting out.
   ///   Device credential fallback for these keys requires API 30+.
   /// - Apple uses `.biometryCurrentSet` when enabled and `.biometryAny`
-  ///   otherwise. Allowing the passcode selects `.userPresence`.
+  ///   otherwise. Allowing the passcode selects `.userPresence`. A
+  ///   `.biometryCurrentSet` key can only be created while biometrics are
+  ///   available. Otherwise `createKeys` returns the cause, such as
+  ///   [BiometricError.lockedOut], and keeps the existing key.
   bool? setInvalidatedByBiometricEnrollment;
 
   /// [Android/iOS/macOS] Whether to allow device credentials (PIN/pattern/passcode)
@@ -1067,11 +1073,12 @@ class CreateKeysConfig {
   /// [BiometricError.notAvailable] too. When attestation is what failed,
   /// [KeyCreationResult.attestationErrorCode] is set as well.
   ///
-  /// The input checks (and [failIfExists]) and the prompt run before anything
-  /// is deleted. A failure during key generation happens after the existing key
-  /// under the same alias was removed, whether or not attestation caused it,
-  /// and never leaves an unattested key behind. Use [failIfExists] or a fresh
-  /// alias to protect an existing key.
+  /// The input checks (and [failIfExists]), the check for the screen lock or
+  /// biometrics the key needs, and the prompt run before anything is deleted.
+  /// A failure during key generation happens after the existing key under the
+  /// same alias was removed, whether or not attestation caused it, and never
+  /// leaves an unattested key behind. Use [failIfExists] or a fresh alias to
+  /// protect an existing key.
   ///
   /// If StrongBox key generation fails, the plugin retries once in the TEE;
   /// the chain's `attestationSecurityLevel` tells your server which one
@@ -1100,6 +1107,38 @@ class CreateKeysConfig {
   /// Ignored when [useDeviceCredentials] is true or the label is blank.
   String? fallbackButtonText;
 
+  /// [All platforms] When `true`, fail closed with [BiometricError.notSupported]
+  /// if hardware-backed key storage cannot be ensured.
+  ///
+  /// Defaults to `null` (treated as `false`) for backward compatibility.
+  /// - **Android**: checks the signing key and any wrapping key after
+  ///   generation. Unknown or software backing fails the request. Use a
+  ///   fresh alias with [failIfExists] to avoid losing the previous key
+  ///   if this check fails during replacement.
+  /// - **iOS/macOS**: skips software-wrapped [KeyType.rsa2048] and
+  ///   [KeyType.rsa3072] keys and requires Secure Enclave backing. Include
+  ///   [KeyType.ecdsaP256] or a supported ML-DSA type in [keyTypes].
+  /// - **Windows**: always fails closed because Windows Hello does not expose
+  ///   whether a key is TPM-backed.
+  bool? requireHardwareBacked;
+
+  /// [Android/iOS/macOS] When `true`, require the device to be unlocked to use
+  /// the key.
+  ///
+  /// Defaults to `null` (treated as `false`) for backward compatibility.
+  /// - **Android**: sets `setUnlockedDeviceRequired(true)` on signing and wrap
+  ///   keys on API 28+, and fails closed with [BiometricError.notSupported] on
+  ///   API < 28. Android recommends this from Android 15, because of bugs in
+  ///   Android 12 to 14: without a PIN, pattern or password the key can't be
+  ///   created ([BiometricError.passcodeNotSet]), removing that screen lock
+  ///   deletes the key, and unlocking the device with a biometric that isn't
+  ///   strong leaves the key locked.
+  /// - **iOS/macOS**: uses `kSecAttrAccessibleWhenUnlockedThisDeviceOnly` for
+  ///   non-interactive keys instead of
+  ///   `kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly`.
+  /// - **Windows**: inherently requires an interactive unlocked session.
+  bool? unlockedDeviceRequired;
+
   List<Object?> _toList() {
     return <Object?>[
       keyTypes,
@@ -1115,6 +1154,8 @@ class CreateKeysConfig {
       attestationChallenge,
       attestationMode,
       fallbackButtonText,
+      requireHardwareBacked,
+      unlockedDeviceRequired,
     ];
   }
 
@@ -1139,6 +1180,8 @@ class CreateKeysConfig {
       attestationChallenge: result[10] as Uint8List?,
       attestationMode: result[11] as AttestationMode?,
       fallbackButtonText: result[12] as String?,
+      requireHardwareBacked: result[13] as bool?,
+      unlockedDeviceRequired: result[14] as bool?,
     );
   }
 
@@ -1250,6 +1293,7 @@ class DecryptConfig {
     this.allowDeviceCredentials,
     this.info,
     this.fallbackButtonText,
+    this.allowLegacyRsaPkcs1,
   });
 
   /// [Android] Subtitle text for the biometric prompt.
@@ -1289,6 +1333,14 @@ class DecryptConfig {
   /// legacy RSA migration or X-Wing decryption.
   String? fallbackButtonText;
 
+  /// [Android/iOS/macOS] Controls whether legacy RSAES-PKCS1-v1_5 decryption
+  /// fallback is permitted for keys created before OAEP-only enforcement.
+  ///
+  /// Defaults to `null` (preserves legacy pre-v11.1.0 compatibility). When set
+  /// to `false`, RSAES-PKCS1-v1_5 decryption fallback is strictly disabled even
+  /// for legacy keys, reducing exposure to padding-oracle attacks.
+  bool? allowLegacyRsaPkcs1;
+
   List<Object?> _toList() {
     return <Object?>[
       promptSubtitle,
@@ -1297,6 +1349,7 @@ class DecryptConfig {
       allowDeviceCredentials,
       info,
       fallbackButtonText,
+      allowLegacyRsaPkcs1,
     ];
   }
 
@@ -1313,6 +1366,7 @@ class DecryptConfig {
       allowDeviceCredentials: result[3] as bool?,
       info: result[4] as Uint8List?,
       fallbackButtonText: result[5] as String?,
+      allowLegacyRsaPkcs1: result[6] as bool?,
     );
   }
 

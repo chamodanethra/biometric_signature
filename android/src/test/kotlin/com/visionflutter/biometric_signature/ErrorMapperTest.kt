@@ -1,5 +1,6 @@
 package com.visionflutter.biometric_signature
 
+import androidx.biometric.BiometricManager
 import org.junit.Assert.assertEquals
 import org.junit.Test
 
@@ -58,6 +59,24 @@ class ErrorMapperTest {
         val error = PromptException("Hardware not available", 1, NegativeButton(null, null, false))
         assertEquals(BiometricError.NOT_AVAILABLE, ErrorMapper.mapToBiometricError(error))
         assertEquals("Biometric authentication is not available", ErrorMapper.safeErrorMessage(error))
+    }
+
+    // Why createKeys refuses a key that needs authentication before it deletes
+    // the old one: no screen lock, or no biometrics for a biometric-only key.
+    @Test
+    fun aKeyNobodyCouldUnlockIsRefusedWithTheReason() {
+        assertEquals(BiometricError.PASSCODE_NOT_SET, ErrorMapper.mapToBiometricError(NoScreenLockException()))
+        assertEquals(
+            "No screen lock configured. Set up a PIN, pattern, or password to use biometrics",
+            ErrorMapper.safeErrorMessage(NoScreenLockException())
+        )
+        for ((status, expected) in listOf(
+            BiometricManager.BIOMETRIC_ERROR_NONE_ENROLLED to BiometricError.NOT_ENROLLED,
+            BiometricManager.BIOMETRIC_ERROR_NO_HARDWARE to BiometricError.NOT_AVAILABLE,
+        )) {
+            val error = SecurityException("Biometric not available (code: ${ErrorMapper.biometricErrorName(status)})")
+            assertEquals(expected, ErrorMapper.mapToBiometricError(error))
+        }
     }
 
     @Test

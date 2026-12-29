@@ -77,10 +77,22 @@ internal object XWingNative {
         }
         if (!isAvailable) throw XWingUnavailableException()
         val sharedSecret = ByteArray(X_WING_SHARED_SECRET_BYTES)
-        when (val status = nativeDecapsulate(seed, expectedPublicKey, ciphertext, sharedSecret)) {
-            OK -> return sharedSecret
-            ERR_KEY_MISMATCH -> throw IllegalStateException("The stored X-Wing seed does not belong to the stored public key")
-            else -> throw IllegalStateException("The X-Wing library failed ($status)")
+        val status = try {
+            nativeDecapsulate(seed, expectedPublicKey, ciphertext, sharedSecret)
+        } catch (e: Throwable) {
+            sharedSecret.fill(0)
+            throw e
+        }
+        return when (status) {
+            OK -> sharedSecret
+            ERR_KEY_MISMATCH -> {
+                sharedSecret.fill(0)
+                throw IllegalStateException("The stored X-Wing seed does not belong to the stored public key")
+            }
+            else -> {
+                sharedSecret.fill(0)
+                throw IllegalStateException("The X-Wing library failed ($status)")
+            }
         }
     }
 

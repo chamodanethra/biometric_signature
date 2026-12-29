@@ -74,7 +74,7 @@ private enum Constants {
 }
 
 // MARK: - Domain State (biometry change detection)
-private enum DomainState {
+enum DomainState {
 #if os(macOS)
     static var service: String { "\(Constants.appPrefix).domain_state" }
     private static let legacyUnscopedService = "com.visionflutter.biometric_signature.domain_state"
@@ -101,11 +101,20 @@ private enum DomainState {
         return q
     }
 
-    static func saveCurrent(_ userAlias: String?) {
-        let ctx = LAContext()
-        var err: NSError?
-        guard ctx.canEvaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, error: &err),
-              let state = ctx.evaluatedPolicyDomainState else { return }
+    /// The enrolled biometrics right now, or why they can't be read, such as a
+    /// lockout. Only enrollment-bound keys need this: without a snapshot we
+    /// cannot report a subsequent change in enrollment.
+    static func current(context: LAContext = LAContext()) -> Result<Data, NSError> {
+        var error: NSError?
+        guard context.canEvaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, error: &error),
+              let state = context.evaluatedPolicyDomainState else {
+            return .failure(error ?? NSError(domain: LAErrorDomain, code: Int(kLAErrorBiometryNotAvailable)))
+        }
+        return .success(state)
+    }
+
+    static func save(_ state: Data?, for userAlias: String?) -> Bool {
+        guard let state = state else { return false }
 
         let base = query(userAlias, dataProtection: Constants.useDataProtectionOnMac)
         let attrs: [String: Any] = [
@@ -118,6 +127,7 @@ private enum DomainState {
             var add = base
             add[kSecValueData as String] = state
             add[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+            add[kSecAttrSynchronizable as String] = kCFBooleanFalse
             writeSuccess = SecItemAdd(add as CFDictionary, nil) == errSecSuccess
         } else {
             writeSuccess = status == errSecSuccess
@@ -125,6 +135,7 @@ private enum DomainState {
         if writeSuccess && Constants.useDataProtectionOnMac {
             _ = AppleKeychain.remove(query(userAlias, dataProtection: false))
         }
+        return writeSuccess
     }
 
     static func loadSaved(_ userAlias: String?) -> Data? {
@@ -186,6 +197,7 @@ private enum InvalidationSetting {
             var add = base
             add[kSecValueData as String] = data
             add[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+            add[kSecAttrSynchronizable as String] = kCFBooleanFalse
             writeSuccess = SecItemAdd(add as CFDictionary, nil) == errSecSuccess
         } else {
             writeSuccess = status == errSecSuccess
@@ -336,6 +348,7 @@ private enum KeyMetadata: String, CaseIterable {
             var add = query(service: name, dataProtection: useDP)
             add[kSecValueData as String] = value
             add[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+            add[kSecAttrSynchronizable as String] = kCFBooleanFalse
             let status = SecItemAdd(add as CFDictionary, nil)
             guard status == errSecSuccess else { throw AppleKeychain.Failure(status: status) }
         }, remove: { try AppleKeychain.delete(legacyQuery($0)) })
@@ -399,6 +412,7 @@ private enum KeyMetadata: String, CaseIterable {
             var add = base
             add[kSecValueData as String] = data
             add[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+            add[kSecAttrSynchronizable as String] = kCFBooleanFalse
             saved = SecItemAdd(add as CFDictionary, nil) == errSecSuccess
         }
         if saved && Constants.useDataProtectionOnMac {
@@ -601,6 +615,14 @@ public class BiometricSignaturePlugin: NSObject, FlutterPlugin, BiometricSignatu
         promptMessage: String?,
         completion: @escaping (Result<KeyCreationResult, Error>) -> Void
     ) {
+        if let aliasError = AppleKeyPolicy.validateNewKeyAlias(keyAlias) {
+            completion(.success(KeyCreationResult(
+                publicKey: nil,
+                error: aliasError,
+                code: .invalidInput
+            )))
+            return
+        }
         let occupied: Bool
         do {
             if config?.failIfExists != true, !XWingSeedStore.hasEntitlement,
@@ -624,9 +646,14 @@ public class BiometricSignaturePlugin: NSObject, FlutterPlugin, BiometricSignatu
             return
         }
         if occupied {
+            #if DEBUG
+            let message = "A key with alias '\(keyAlias ?? "default")' already exists"
+            #else
+            let message = "A key with this alias already exists"
+            #endif
             completion(.success(KeyCreationResult(
                 publicKey: nil,
-                error: "A key with alias '\(keyAlias ?? "default")' already exists",
+                error: message,
                 code: .keyAlreadyExists
             )))
             return
@@ -668,6 +695,8 @@ public class BiometricSignaturePlugin: NSObject, FlutterPlugin, BiometricSignatu
         // ever created.
         let keyTypes = config?.keyTypes ?? [.rsa2048]
         let decryptionAlgorithms = config?.decryptionAlgorithms ?? []
+        let requireHardwareBacked = config?.requireHardwareBacked ?? false
+        let unlockedDeviceRequired = config?.unlockedDeviceRequired ?? false
         guard !keyTypes.isEmpty else {
             completion(.success(KeyCreationResult(
                 error: "keyTypes must name at least one key type",
@@ -675,9 +704,17 @@ public class BiometricSignaturePlugin: NSObject, FlutterPlugin, BiometricSignatu
             )))
             return
         }
-        guard let selection = Self.selectKey(keyTypes: keyTypes, decryptionAlgorithms: decryptionAlgorithms) else {
+        guard let selection = Self.selectKey(
+            keyTypes: keyTypes,
+            decryptionAlgorithms: decryptionAlgorithms,
+            requireHardwareBacked: requireHardwareBacked
+        ) else {
             completion(.success(KeyCreationResult(
-                error: Self.unsupportedRequestMessage(keyTypes: keyTypes, decryptionAlgorithms: decryptionAlgorithms),
+                error: Self.unsupportedRequestMessage(
+                    keyTypes: keyTypes,
+                    decryptionAlgorithms: decryptionAlgorithms,
+                    requireHardwareBacked: requireHardwareBacked
+                ),
                 code: .notSupported
             )))
             return
@@ -713,19 +750,45 @@ public class BiometricSignaturePlugin: NSObject, FlutterPlugin, BiometricSignatu
         // retiring the old alias. A rejected prompt or engine error must
         // leave the old key intact.
         let generateBlock = {
+            // An enrollment-bound key needs a snapshot of the enrolled
+            // biometrics. Take it before the old key goes: it can't be read
+            // during a lockout, or while Face ID is denied for the app.
+            var enrollment: Data?
+            if biometryCurrentSet {
+                switch DomainState.current() {
+                case .success(let state):
+                    enrollment = state
+                case .failure(let error):
+                    completion(.success(KeyCreationResult(
+                        error: "Could not read the biometric enrollment",
+                        code: self.mapLAError(error)
+                    )))
+                    return
+                }
+            }
             var seed = Data()
-            defer { seed.resetBytes(in: 0..<seed.count) }
+            defer { SecureMemory.zero(&seed) }
             let pair: (publicKey: Data, protection: XWingSeedStore.Protection)?
             do {
                 if xWing {
                     seed = try XWingEngine.generateSeed()
-                    pair = try Self.prepareXWingKey(seed: seed, requireAuthentication: requireAuthentication,
-                        useDeviceCredentials: useDeviceCredentials, biometryCurrentSet: biometryCurrentSet)
+                    pair = try Self.prepareXWingKey(
+                        seed: seed,
+                        requireAuthentication: requireAuthentication,
+                        useDeviceCredentials: useDeviceCredentials,
+                        biometryCurrentSet: biometryCurrentSet,
+                        unlockedDeviceRequired: unlockedDeviceRequired
+                    )
                 } else {
                     pair = nil
                 }
             } catch {
-                completion(.success(KeyCreationResult(error: "X-Wing preparation failed: \(error)", code: .unknown)))
+                #if DEBUG
+                let message = "X-Wing preparation failed: \(error)"
+                #else
+                let message = "X-Wing preparation failed"
+                #endif
+                completion(.success(KeyCreationResult(error: message, code: .unknown)))
                 return
             }
             guard self.deleteExistingKeys(keyAlias) else {
@@ -735,17 +798,24 @@ public class BiometricSignaturePlugin: NSObject, FlutterPlugin, BiometricSignatu
             do {
                 if xWing { try XWingBindingStore.insert(keyAlias, value: XWingBindingStore.pending) }
             } catch {
-                completion(.success(KeyCreationResult(error: "Could not stage the X-Wing pair: \(error)", code: .unknown)))
+                #if DEBUG
+                let message = "Could not stage the X-Wing pair: \(error)"
+                #else
+                let message = "Could not stage the X-Wing pair"
+                #endif
+                completion(.success(KeyCreationResult(error: message, code: .unknown)))
                 return
             }
             self.performKeyGeneration(
                 keyAlias: keyAlias,
                 useDeviceCredentials: useDeviceCredentials,
                 biometryCurrentSet: biometryCurrentSet,
+                enrollment: enrollment,
                 keyType: keyType,
                 keyFormat: keyFormat,
                 authenticationType: authType,
-                requireAuthentication: requireAuthentication
+                requireAuthentication: requireAuthentication,
+                unlockedDeviceRequired: unlockedDeviceRequired
             ) { result in
                 guard case .success(var created) = result, created.code == .success else {
                     if self.deleteExistingKeys(keyAlias) {
@@ -762,7 +832,12 @@ public class BiometricSignaturePlugin: NSObject, FlutterPlugin, BiometricSignatu
                     } catch {
                         let removed = self.deleteExistingKeys(keyAlias)
                         let detail = removed ? "" : " (cleanup incomplete)"
-                        completion(.success(KeyCreationResult(error: "X-Wing key creation failed: \(error)\(detail)", code: .unknown)))
+                        #if DEBUG
+                        let message = "X-Wing key creation failed: \(error)\(detail)"
+                        #else
+                        let message = "X-Wing key creation failed\(detail)"
+                        #endif
+                        completion(.success(KeyCreationResult(error: message, code: .unknown)))
                         return
                     }
                     created.decryptingPublicKey = self.formatSpki(
@@ -816,6 +891,10 @@ public class BiometricSignaturePlugin: NSObject, FlutterPlugin, BiometricSignatu
              completion(.success(SignatureResult(signature: nil, signatureBytes: nil, publicKey: nil, error: "Payload is required", code: .invalidInput)))
              return
         }
+        if payload.utf8.count > Self.maxPayloadBytes {
+             completion(.success(SignatureResult(signature: nil, signatureBytes: nil, publicKey: nil, error: "Payload exceeds maximum size of \(Self.maxPayloadBytes) bytes", code: .invalidInput)))
+             return
+        }
 
         guard let dataToSign = payload.data(using: .utf8) else {
              completion(.success(SignatureResult(signature: nil, signatureBytes: nil, publicKey: nil, error: "Invalid payload", code: .invalidInput)))
@@ -837,6 +916,10 @@ public class BiometricSignaturePlugin: NSObject, FlutterPlugin, BiometricSignatu
         let dataToSign = payload.data
         if dataToSign.isEmpty {
              completion(.success(SignatureResult(signature: nil, signatureBytes: nil, publicKey: nil, error: "Payload is required", code: .invalidInput)))
+             return
+        }
+        if dataToSign.count > Self.maxPayloadBytes {
+             completion(.success(SignatureResult(signature: nil, signatureBytes: nil, publicKey: nil, error: "Payload exceeds maximum size of \(Self.maxPayloadBytes) bytes", code: .invalidInput)))
              return
         }
 
@@ -938,8 +1021,9 @@ public class BiometricSignaturePlugin: NSObject, FlutterPlugin, BiometricSignatu
         // or failing the prompt leaves Keychain state completely untouched.
         let context = LAContext()
         context.localizedReason = prompt
-        // The Keychain read below only returns an OSStatus, which can't report a
-        // fallback tap, so this prompt never shows the custom fallback label.
+        // Legacy v2.x keys are biometric-only, and the Keychain read below
+        // only returns an OSStatus, so hide the fallback button.
+        context.localizedFallbackTitle = ""
         Self.applyCancelTitle(cancelTitle, to: context)
 
         var readQuery = legacyUnwrappedRsaKeyQuery()
@@ -950,17 +1034,24 @@ public class BiometricSignaturePlugin: NSObject, FlutterPlugin, BiometricSignatu
         let status = SecItemCopyMatching(readQuery as CFDictionary, &rsaItem)
         guard status == errSecSuccess else {
             let code = mapSecError(status)
+            #if DEBUG
             let message = status == errSecItemNotFound
                 ? "RSA private key not found in Keychain"
                 : "Failed to access legacy RSA private key (\(status))"
+            #else
+            let message = status == errSecItemNotFound
+                ? "RSA private key not found in Keychain"
+                : "Failed to access legacy RSA private key"
+            #endif
             completion(.failure(MigrationFailure(code: code, message: message)))
             return
         }
-        guard var rsaPrivateKeyData = rsaItem as? Data else {
+        guard let rawRsaPrivateKeyData = rsaItem as? Data else {
             completion(.failure(MigrationFailure(code: .unknown, message: "Failed to retrieve RSA private key data")))
             return
         }
-        defer { rsaPrivateKeyData.resetBytes(in: 0..<rsaPrivateKeyData.count) }
+        var rsaPrivateKeyData = SecureMemory.ownedCopy(of: rawRsaPrivateKeyData)
+        defer { SecureMemory.zero(&rsaPrivateKeyData) }
 
         // A v2.x key predates all padding and credential markers. Clear
         // stale records from a later deleted key before creating its wrapper.
@@ -1004,9 +1095,15 @@ public class BiometricSignaturePlugin: NSObject, FlutterPlugin, BiometricSignatu
 
         var error: Unmanaged<CFError>?
         guard let ecPrivateKey = SecKeyCreateRandomKey(ecKeyAttributes as CFDictionary, &error) else {
+            #if DEBUG
             let msg = error?.takeRetainedValue().localizedDescription ?? "Unknown error"
+            let message = "Error generating EC key: \(msg)"
+            #else
+            _ = error?.takeRetainedValue()
+            let message = "Error generating EC key"
+            #endif
             rollback()
-            completion(.failure(MigrationFailure(code: .unknown, message: "Error generating EC key: \(msg)")))
+            completion(.failure(MigrationFailure(code: .unknown, message: message)))
             return
         }
 
@@ -1024,9 +1121,15 @@ public class BiometricSignaturePlugin: NSObject, FlutterPlugin, BiometricSignatu
         }
 
         guard let encryptedRSAKeyData = SecKeyCreateEncryptedData(ecPublicKey, algorithm, rsaPrivateKeyData as CFData, &error) as Data? else {
+            #if DEBUG
             let msg = error?.takeRetainedValue().localizedDescription ?? "Unknown error"
+            let message = "Error encrypting RSA private key: \(msg)"
+            #else
+            _ = error?.takeRetainedValue()
+            let message = "Error encrypting RSA private key"
+            #endif
             rollback()
-            completion(.failure(MigrationFailure(code: .unknown, message: "Error encrypting RSA private key: \(msg)")))
+            completion(.failure(MigrationFailure(code: .unknown, message: message)))
             return
         }
 
@@ -1040,6 +1143,7 @@ public class BiometricSignaturePlugin: NSObject, FlutterPlugin, BiometricSignatu
         var encryptedKeyAttributes = wrappedQuery
         encryptedKeyAttributes[kSecValueData as String] = encryptedRSAKeyData
         encryptedKeyAttributes[kSecAttrAccessible as String] = kSecAttrAccessibleWhenPasscodeSetThisDeviceOnly
+        encryptedKeyAttributes[kSecAttrSynchronizable as String] = kCFBooleanFalse
         let storeStatus = SecItemAdd(encryptedKeyAttributes as CFDictionary, nil)
         guard storeStatus == errSecSuccess else {
             rollback()
@@ -1091,10 +1195,21 @@ public class BiometricSignaturePlugin: NSObject, FlutterPlugin, BiometricSignatu
             completion(.success(DecryptResult(decryptedData: nil, error: "Payload is required", code: .invalidInput)))
             return
         }
+        // Bound encoded input length before allocating the decoded buffer (hex
+        // is 2x raw bytes; wrapped base64 may add line breaks).
+        let maxEncodedBytes = Self.maxPayloadBytes * 2 + (Self.maxPayloadBytes / 16)
+        if payload.utf8.count > maxEncodedBytes {
+            completion(.success(DecryptResult(decryptedData: nil, error: "Payload exceeds maximum size of \(Self.maxPayloadBytes) bytes", code: .invalidInput)))
+            return
+        }
         // Decode it up front too, so malformed input is reported before any key
         // access or prompt.
         guard let ciphertext = parsePayload(payload, format: payloadFormat), !ciphertext.isEmpty else {
             completion(.success(DecryptResult(decryptedData: nil, error: "Invalid payload", code: .invalidInput)))
+            return
+        }
+        if ciphertext.count > Self.maxPayloadBytes {
+            completion(.success(DecryptResult(decryptedData: nil, error: "Payload exceeds maximum size of \(Self.maxPayloadBytes) bytes", code: .invalidInput)))
             return
         }
 
@@ -1125,11 +1240,16 @@ public class BiometricSignaturePlugin: NSObject, FlutterPlugin, BiometricSignatu
         asText: Bool,
         completion: @escaping (Result<DecryptResult, Error>) -> Void
     ) {
+        if ciphertext.count > Self.maxPayloadBytes {
+            completion(.success(DecryptResult(error: "Payload exceeds maximum size of \(Self.maxPayloadBytes) bytes", code: .invalidInput)))
+            return
+        }
         let info = config?.info?.data ?? Data()
         guard info.count <= Self.maxHpkeInfoBytes else {
             completion(.success(DecryptResult(error: "info must be at most \(Self.maxHpkeInfoBytes) bytes", code: .invalidInput)))
             return
         }
+        let allowLegacyRsaPkcs1 = config?.allowLegacyRsaPkcs1 != false
 
         // An X-Wing key is the alias's decryption key, whatever signs for it,
         // and its only one: nothing below is tried for such an alias, so a
@@ -1206,7 +1326,7 @@ public class BiometricSignaturePlugin: NSObject, FlutterPlugin, BiometricSignatu
                 switch result {
                 case .success:
                     let migratedAuthType = self.resolveAuthenticationType(keyAlias: keyAlias)
-                    self.performRsaDecryption(keyAlias: keyAlias, ciphertext: ciphertext, prompt: prompt, buttons: buttons, authenticationType: migratedAuthType, asText: asText, completion: completion)
+                    self.performRsaDecryption(keyAlias: keyAlias, ciphertext: ciphertext, prompt: prompt, buttons: buttons, authenticationType: migratedAuthType, allowLegacyRsaPkcs1: allowLegacyRsaPkcs1, asText: asText, completion: completion)
                 case .failure(let failure):
                     completion(.success(DecryptResult(decryptedData: nil, error: "Migration Error: \(failure.message)", code: failure.code)))
                 }
@@ -1215,7 +1335,7 @@ public class BiometricSignaturePlugin: NSObject, FlutterPlugin, BiometricSignatu
         }
 #endif
         if classical == .rsa {
-            performRsaDecryption(keyAlias: keyAlias, ciphertext: ciphertext, prompt: prompt, buttons: buttons, authenticationType: authType, asText: asText, completion: completion)
+            performRsaDecryption(keyAlias: keyAlias, ciphertext: ciphertext, prompt: prompt, buttons: buttons, authenticationType: authType, allowLegacyRsaPkcs1: allowLegacyRsaPkcs1, asText: asText, completion: completion)
         } else {
             performEcDecryption(keyAlias: keyAlias, ciphertext: ciphertext, prompt: prompt, buttons: buttons, authenticationType: authType, asText: asText, completion: completion)
         }
@@ -1539,9 +1659,18 @@ public class BiometricSignaturePlugin: NSObject, FlutterPlugin, BiometricSignatu
 
     /// What `createKeys` creates for a request: the signing key's type, and
     /// what the alias decrypts with, if the request asked for decryption.
-    fileprivate struct KeySelection: Equatable {
+    struct KeySelection: Equatable {
         let keyType: KeyType
         let decryptionAlgorithm: DecryptionAlgorithm?
+    }
+
+    static func isHardwareBacked(_ type: KeyType) -> Bool {
+        switch type {
+        case .ecdsaP256, .mlDsa65, .mlDsa87:
+            return true
+        case .rsa2048, .rsa3072, .ecdsaP384:
+            return false
+        }
     }
 
     /// Picks what `createKeys` creates from its two preference lists.
@@ -1556,13 +1685,14 @@ public class BiometricSignaturePlugin: NSObject, FlutterPlugin, BiometricSignatu
     /// The checks are only made when the answer matters: the first ML-DSA
     /// check generates a throwaway Secure Enclave key, and the first X-Wing
     /// check runs its self-tests.
-    fileprivate static func selectKey(
+    static func selectKey(
         keyTypes: [KeyType],
         decryptionAlgorithms: [DecryptionAlgorithm],
+        requireHardwareBacked: Bool = false,
         isKeyTypeSupported: (KeyType) -> Bool = BiometricSignaturePlugin.isSupported,
         isXWingSupported: () -> Bool = { BiometricSignaturePlugin.isXWingSupported }
     ) -> KeySelection? {
-        for keyType in keyTypes where isKeyTypeSupported(keyType) {
+        for keyType in keyTypes where (!requireHardwareBacked || isHardwareBacked(keyType)) && isKeyTypeSupported(keyType) {
             if decryptionAlgorithms.isEmpty {
                 return KeySelection(keyType: keyType, decryptionAlgorithm: nil)
             }
@@ -1584,20 +1714,22 @@ public class BiometricSignaturePlugin: NSObject, FlutterPlugin, BiometricSignatu
 
     /// What `createKeys` reports when nothing in its preference lists can be
     /// created here.
-    fileprivate static func unsupportedRequestMessage(
+    static func unsupportedRequestMessage(
         keyTypes: [KeyType],
-        decryptionAlgorithms: [DecryptionAlgorithm]
+        decryptionAlgorithms: [DecryptionAlgorithm],
+        requireHardwareBacked: Bool = false
     ) -> String {
         let types = keyTypes.map { "\($0)" }.joined(separator: ", ")
+        let hardwareQualifier = requireHardwareBacked ? "hardware-backed " : ""
         if decryptionAlgorithms.isEmpty {
             // One type: say why, as before.
-            if keyTypes.count == 1, let only = keyTypes.first {
+            if !requireHardwareBacked, keyTypes.count == 1, let only = keyTypes.first {
                 return unsupportedMessage(only)
             }
-            return "None of the requested key types (\(types)) is supported on this device"
+            return "None of the requested \(hardwareQualifier)key types (\(types)) is supported on this device"
         }
         let algorithms = decryptionAlgorithms.map { "\($0)" }.joined(separator: ", ")
-        return "No requested key type (\(types)) is supported on this device together with a requested decryption algorithm (\(algorithms))"
+        return "No requested \(hardwareQualifier)key type (\(types)) is supported on this device together with a requested decryption algorithm (\(algorithms))"
     }
 
     /// The `KeyType` of an ML-DSA parameter set.
@@ -1762,7 +1894,8 @@ public class BiometricSignaturePlugin: NSObject, FlutterPlugin, BiometricSignatu
         [
             kSecClass as String: kSecClassKey,
             kSecAttrApplicationTag as String: Constants.biometricKeyAlias(nil).data(using: .utf8)!,
-            kSecAttrKeyType as String: kSecAttrKeyTypeRSA
+            kSecAttrKeyType as String: kSecAttrKeyTypeRSA,
+            kSecAttrKeyClass as String: kSecAttrKeyClassPrivate
         ]
     }
 
@@ -1777,10 +1910,12 @@ public class BiometricSignaturePlugin: NSObject, FlutterPlugin, BiometricSignatu
         keyAlias: String?,
         useDeviceCredentials: Bool,
         biometryCurrentSet: Bool,
+        enrollment: Data?,
         keyType: KeyType,
         keyFormat: KeyFormat,
         authenticationType: AuthenticationType? = nil,
         requireAuthentication: Bool = true,
+        unlockedDeviceRequired: Bool = false,
         completion: (Result<KeyCreationResult, Error>) -> Void
     ) {
         // Access Control.
@@ -1788,10 +1923,16 @@ public class BiometricSignaturePlugin: NSObject, FlutterPlugin, BiometricSignatu
         // When `requireAuthentication` is false we deliberately omit any
         // user-presence/biometry flag so the Secure Enclave key can be used to
         // sign/decrypt without a prompt, and relax accessibility to
-        // `AfterFirstUnlock` so it does not require a device passcode to be set.
-        let secAccessible: CFString = requireAuthentication
-            ? kSecAttrAccessibleWhenPasscodeSetThisDeviceOnly
-            : kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+        // `AfterFirstUnlock` (or `WhenUnlocked` when `unlockedDeviceRequired` is
+        // requested) so it does not require a device passcode to be set.
+        let secAccessible: CFString
+        if requireAuthentication {
+            secAccessible = kSecAttrAccessibleWhenPasscodeSetThisDeviceOnly
+        } else if unlockedDeviceRequired {
+            secAccessible = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
+        } else {
+            secAccessible = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+        }
         let flags: SecAccessControlCreateFlags = requireAuthentication
             ? [.privateKeyUsage, useDeviceCredentials ? .userPresence : (biometryCurrentSet ? .biometryCurrentSet : .biometryAny)]
             : [.privateKeyUsage]
@@ -1812,6 +1953,7 @@ public class BiometricSignaturePlugin: NSObject, FlutterPlugin, BiometricSignatu
                 secAccessible: secAccessible,
                 useDeviceCredentials: useDeviceCredentials,
                 biometryCurrentSet: biometryCurrentSet,
+                enrollment: enrollment,
                 keyFormat: keyFormat,
                 authenticationType: authenticationType,
                 requireAuthentication: requireAuthentication,
@@ -1839,15 +1981,21 @@ public class BiometricSignaturePlugin: NSObject, FlutterPlugin, BiometricSignatu
 
         var error: Unmanaged<CFError>?
         guard let ecPrivateKey = SecKeyCreateRandomKey(ecAttributes as CFDictionary, &error) else {
+             #if DEBUG
              let msg = error?.takeRetainedValue().localizedDescription ?? "Unknown"
-             completion(.success(KeyCreationResult(publicKey: nil, publicKeyBytes: nil, error: "EC Key Gen Error: \(msg)", code: .unknown)))
+             let message = "EC Key Gen Error: \(msg)"
+             #else
+             _ = error?.takeRetainedValue()
+             let message = "EC Key Gen Error"
+             #endif
+             completion(.success(KeyCreationResult(publicKey: nil, publicKeyBytes: nil, error: message, code: .unknown)))
              return
         }
 
         // Save metadata
-        if biometryCurrentSet { DomainState.saveCurrent(keyAlias) }
-        InvalidationSetting.save(biometryCurrentSet, userAlias: keyAlias)
-        guard DeviceCredentialsSetting.save(keyAlias, allowsDeviceCredentials: useDeviceCredentials),
+        guard (!biometryCurrentSet || DomainState.save(enrollment, for: keyAlias)),
+              InvalidationSetting.save(biometryCurrentSet, userAlias: keyAlias),
+              DeviceCredentialsSetting.save(keyAlias, allowsDeviceCredentials: useDeviceCredentials),
               RequireAuthenticationSetting.save(keyAlias, requiresAuthentication: requireAuthentication) else {
             completion(.success(KeyCreationResult(error: "Failed to record key policy", code: .unknown)))
             return
@@ -1901,11 +2049,12 @@ public class BiometricSignaturePlugin: NSObject, FlutterPlugin, BiometricSignatu
         }
 
         // Wrap RSA Private Key
-        guard var rsaPrivateData = SecKeyCopyExternalRepresentation(rsaPrivateKey, &error) as Data? else {
+        guard let rawRsaPrivateData = SecKeyCopyExternalRepresentation(rsaPrivateKey, &error) as Data? else {
              completion(.success(KeyCreationResult(publicKey: nil, publicKeyBytes: nil, error: "RSA Wrapping Error", code: .unknown)))
              return
         }
-        defer { rsaPrivateData.resetBytes(in: 0..<rsaPrivateData.count) }
+        var rsaPrivateData = SecureMemory.ownedCopy(of: rawRsaPrivateData)
+        defer { SecureMemory.zero(&rsaPrivateData) }
         guard let encryptedRsa = SecKeyCreateEncryptedData(ecPublicKey, .eciesEncryptionStandardX963SHA256AESGCM, rsaPrivateData as CFData, &error) as Data? else {
              completion(.success(KeyCreationResult(publicKey: nil, publicKeyBytes: nil, error: "RSA Wrapping Error", code: .unknown)))
              return
@@ -1915,6 +2064,7 @@ public class BiometricSignaturePlugin: NSObject, FlutterPlugin, BiometricSignatu
         var saveQuery = wrappedRsaQuery(keyAlias, dataProtection: Constants.useDataProtectionOnMac)
         saveQuery[kSecValueData as String] = encryptedRsa
         saveQuery[kSecAttrAccessible as String] = secAccessible
+        saveQuery[kSecAttrSynchronizable as String] = kCFBooleanFalse
         guard SecItemAdd(saveQuery as CFDictionary, nil) == errSecSuccess else {
             completion(.success(KeyCreationResult(error: "Failed to store wrapped RSA key", code: .unknown)))
             return
@@ -1966,6 +2116,7 @@ public class BiometricSignaturePlugin: NSObject, FlutterPlugin, BiometricSignatu
         secAccessible: CFString,
         useDeviceCredentials: Bool,
         biometryCurrentSet: Bool,
+        enrollment: Data?,
         keyFormat: KeyFormat,
         authenticationType: AuthenticationType?,
         requireAuthentication: Bool,
@@ -1989,9 +2140,9 @@ public class BiometricSignaturePlugin: NSObject, FlutterPlugin, BiometricSignatu
         }
 
         // Save metadata
-        if biometryCurrentSet { DomainState.saveCurrent(keyAlias) }
-        InvalidationSetting.save(biometryCurrentSet, userAlias: keyAlias)
-        guard DeviceCredentialsSetting.save(keyAlias, allowsDeviceCredentials: useDeviceCredentials),
+        guard (!biometryCurrentSet || DomainState.save(enrollment, for: keyAlias)),
+              InvalidationSetting.save(biometryCurrentSet, userAlias: keyAlias),
+              DeviceCredentialsSetting.save(keyAlias, allowsDeviceCredentials: useDeviceCredentials),
               RequireAuthenticationSetting.save(keyAlias, requiresAuthentication: requireAuthentication) else {
             completion(.success(KeyCreationResult(error: "Failed to record key policy", code: .unknown)))
             return
@@ -2036,11 +2187,11 @@ public class BiometricSignaturePlugin: NSObject, FlutterPlugin, BiometricSignatu
         return first
     }
 
-    /// Renders a `SecKey` failure as a self-diagnosing string: the localized
-    /// description followed by the full `domain:code` underlying-error chain
-    /// (e.g. `... [CryptoTokenKit:-4 -> com.apple.LocalAuthentication:-2]`). This
-    /// keeps a still-unmapped failure diagnosable from logs without a device.
+    /// Renders a `SecKey` failure as a self-diagnosing string in DEBUG builds.
+    /// Release builds return a generic message to avoid exposing internal
+    /// framework domains and error codes.
     private func describeSigningError(_ nsError: NSError?) -> String {
+        #if DEBUG
         guard let nsError = nsError else { return "Unknown" }
         var chain: [String] = []
         var current: NSError? = nsError
@@ -2049,6 +2200,9 @@ public class BiometricSignaturePlugin: NSObject, FlutterPlugin, BiometricSignatu
             current = err.userInfo[NSUnderlyingErrorKey] as? NSError
         }
         return "\(nsError.localizedDescription) [\(chain.joined(separator: " -> "))]"
+        #else
+        return "Operation failed"
+        #endif
     }
 
     private func performRsaSigning(keyAlias: String?, dataToSign: Data, prompt: String, buttons: PromptButtons, signatureFormat: SignatureFormat, keyFormat: KeyFormat, authenticationType: AuthenticationType, completion: @escaping (Result<SignatureResult, Error>) -> Void) {
@@ -2145,7 +2299,7 @@ public class BiometricSignaturePlugin: NSObject, FlutterPlugin, BiometricSignatu
         )))
     }
 
-    private func performRsaDecryption(keyAlias: String?, ciphertext: Data, prompt: String, buttons: PromptButtons, authenticationType: AuthenticationType, asText: Bool, completion: @escaping (Result<DecryptResult, Error>) -> Void) {
+    private func performRsaDecryption(keyAlias: String?, ciphertext: Data, prompt: String, buttons: PromptButtons, authenticationType: AuthenticationType, allowLegacyRsaPkcs1: Bool, asText: Bool, completion: @escaping (Result<DecryptResult, Error>) -> Void) {
         let keyResult = unwrapRsaKey(keyAlias: keyAlias, prompt: prompt, buttons: buttons)
         guard let rsaPrivateKey = keyResult.key else {
                let failure = refineFailure(buttons.outcome(keyResult.error), "Failed to access/unwrap RSA key", keyAlias: keyAlias)
@@ -2153,8 +2307,10 @@ public class BiometricSignaturePlugin: NSObject, FlutterPlugin, BiometricSignatu
                return
         }
 
-        let decryptedData: Data
-        if let oaepResult = SecKeyCreateDecryptedData(rsaPrivateKey, .rsaEncryptionOAEPSHA256, ciphertext as CFData, nil) as Data? {
+        var decryptedData = Data()
+        defer { SecureMemory.zero(&decryptedData) }
+        var oaepError: Unmanaged<CFError>?
+        if let oaepResult = SecKeyCreateDecryptedData(rsaPrivateKey, .rsaEncryptionOAEPSHA256, ciphertext as CFData, &oaepError) as Data? {
             guard AppleKeyPolicy.pinOaep(
                 hasPadding: { try KeyMetadata.rsaPadding.exists(keyAlias) },
                 save: { RsaPaddingSetting.saveOaepOnly(keyAlias) }
@@ -2162,9 +2318,19 @@ public class BiometricSignaturePlugin: NSObject, FlutterPlugin, BiometricSignatu
                 completion(.success(DecryptResult(error: "RSA padding policy unavailable", code: .notAvailable)))
                 return
             }
-            decryptedData = oaepResult
+            decryptedData = SecureMemory.ownedCopy(of: oaepResult)
         } else {
-            guard mayHoldPkcs1Ciphertext(keyAlias),
+            let oaepNsError = (oaepError?.takeRetainedValue()).map { $0 as Error as NSError }
+            let oaepCode = buttons.outcome(classifyKeyError(oaepNsError))
+            let refined = refineFailure(oaepCode, "Decryption failed", keyAlias: keyAlias)
+            // Never fall through to PKCS#1 v1.5 if OAEP failed due to user
+            // cancellation, auth failure, lockout, key invalidation, or
+            // availability errors.
+            guard refined.code == .unknown else {
+                completion(.success(DecryptResult(decryptedData: nil, error: refined.message, code: refined.code)))
+                return
+            }
+            guard mayHoldPkcs1Ciphertext(keyAlias, allowLegacyRsaPkcs1: allowLegacyRsaPkcs1),
                   let pkcs1Result = Self.decryptPkcs1v15(rsaPrivateKey, ciphertext) else {
                 completion(.success(DecryptResult(decryptedData: nil, error: "Decryption failed", code: .unknown)))
                 return
@@ -2197,12 +2363,22 @@ public class BiometricSignaturePlugin: NSObject, FlutterPlugin, BiometricSignatu
         }
 
         var error: Unmanaged<CFError>?
-        guard let decrypted = SecKeyCreateDecryptedData(ecKey, .eciesEncryptionStandardX963SHA256AESGCM, ciphertext as CFData, &error) as Data?,
-              let result = Self.decryptedResult(decrypted, asText: asText, authenticationType: authenticationType) else {
+        guard let rawDecrypted = SecKeyCreateDecryptedData(ecKey, .eciesEncryptionStandardX963SHA256AESGCM, ciphertext as CFData, &error) as Data? else {
              let nsError = (error?.takeRetainedValue()).map { $0 as Error as NSError }
+             #if DEBUG
              let msg = nsError?.localizedDescription ?? "Unknown"
-             let failure = refineFailure(buttons.outcome(classifyKeyError(nsError)), "Decryption Error: \(msg)", keyAlias: keyAlias)
+             let message = "Decryption Error: \(msg)"
+             #else
+             let message = "Decryption Error"
+             #endif
+             let failure = refineFailure(buttons.outcome(classifyKeyError(nsError)), message, keyAlias: keyAlias)
              completion(.success(DecryptResult(decryptedData: nil, error: failure.message, code: failure.code)))
+             return
+        }
+        var decrypted = SecureMemory.ownedCopy(of: rawDecrypted)
+        defer { SecureMemory.zero(&decrypted) }
+        guard let result = Self.decryptedResult(decrypted, asText: asText, authenticationType: authenticationType) else {
+             completion(.success(DecryptResult(decryptedData: nil, error: "Decryption Error", code: .unknown)))
              return
         }
         completion(.success(result))
@@ -2248,8 +2424,9 @@ public class BiometricSignaturePlugin: NSObject, FlutterPlugin, BiometricSignatu
     /// record written with every key since then. Any other key (created before
     /// 11.1.0, or migrated from v2.x) keeps the PKCS#1 v1.5 fallback, so its
     /// existing ciphertext still decrypts.
-    private func mayHoldPkcs1Ciphertext(_ keyAlias: String?) -> Bool {
+    private func mayHoldPkcs1Ciphertext(_ keyAlias: String?, allowLegacyRsaPkcs1: Bool = true) -> Bool {
         AppleKeyPolicy.mayHoldPkcs1Ciphertext(
+            allowLegacyRsaPkcs1: allowLegacyRsaPkcs1,
             hasPadding: { try KeyMetadata.rsaPadding.exists(keyAlias) },
             hasCredentials: { try KeyMetadata.deviceCredentials.exists(keyAlias) },
             ambiguous: {
@@ -2318,9 +2495,13 @@ public class BiometricSignaturePlugin: NSObject, FlutterPlugin, BiometricSignatu
         // accepts it: some encoders drop a ciphertext's leading zero octets.
         guard k >= 11, ciphertext.count <= k else { return nil }
         let block = Data(count: k - ciphertext.count) + ciphertext
-        guard let em = SecKeyCreateDecryptedData(key, .rsaEncryptionRaw, block as CFData, nil) as Data?,
-              em.count == k else { return nil }
-        return decodePkcs1v15EncryptionBlock([UInt8](em))
+        guard let rawEm = SecKeyCreateDecryptedData(key, .rsaEncryptionRaw, block as CFData, nil) as Data?,
+              rawEm.count == k else { return nil }
+        var em = SecureMemory.ownedCopy(of: rawEm)
+        defer { SecureMemory.zero(&em) }
+        var emBytes = [UInt8](em)
+        defer { SecureMemory.zero(&emBytes) }
+        return decodePkcs1v15EncryptionBlock(emBytes)
     }
 
     /// EME-PKCS1-v1_5 decoding: EM = 0x00 || 0x02 || PS || 0x00 || M, where PS
@@ -2407,7 +2588,8 @@ public class BiometricSignaturePlugin: NSObject, FlutterPlugin, BiometricSignatu
         [
             kSecClass as String: kSecClassKey,
             kSecAttrApplicationTag as String: Constants.ecKeyAlias(keyAlias),
-            kSecAttrKeyType as String: kSecAttrKeyTypeECSECPrimeRandom
+            kSecAttrKeyType as String: kSecAttrKeyTypeECSECPrimeRandom,
+            kSecAttrKeyClass as String: kSecAttrKeyClassPrivate
         ]
     }
 
@@ -2474,8 +2656,9 @@ public class BiometricSignaturePlugin: NSObject, FlutterPlugin, BiometricSignatu
 #endif
         let keys = try AppleKeychain.attributes([
             kSecClass as String: kSecClassKey,
-            kSecAttrKeyType as String: kSecAttrKeyTypeECSECPrimeRandom
-        ])
+            kSecAttrKeyType as String: kSecAttrKeyTypeECSECPrimeRandom,
+            kSecAttrKeyClass as String: kSecAttrKeyClassPrivate
+        ], skippingProtected: true)
         func addTag(_ tag: String, prefix: String) {
             if tag == prefix { aliases.insert(nil) }
             if tag.hasPrefix(prefix + "_") { aliases.insert(String(tag.dropFirst(prefix.count + 1))) }
@@ -2518,7 +2701,13 @@ public class BiometricSignaturePlugin: NSObject, FlutterPlugin, BiometricSignatu
                 name.hasPrefix(Constants.invalidationSettingPrefix + "_") ||
                 KeyMetadata.allCases.contains { name.hasPrefix($0.prefix + ".") || name.hasPrefix($0.prefix + ":") }
             )
-            if domain || setting {
+            #if os(macOS)
+            let mldsaMarker = !dataProtection && name == MLDSAKeyStore.markerServiceName &&
+                (account == "default" || account.hasPrefix("alias:"))
+            #else
+            let mldsaMarker = false
+            #endif
+            if domain || setting || mldsaMarker {
                 var deleteQuery = AppleKeychain.password(service: name, account: account)
                 if dataProtection {
                     deleteQuery[kSecUseDataProtectionKeychain as String] = true
@@ -2584,6 +2773,7 @@ public class BiometricSignaturePlugin: NSObject, FlutterPlugin, BiometricSignatu
             kSecClass as String: kSecClassKey,
             kSecAttrApplicationTag as String: tag,
             kSecAttrKeyType as String: kSecAttrKeyTypeECSECPrimeRandom,
+            kSecAttrKeyClass as String: kSecAttrKeyClassPrivate,
             kSecReturnRef as String: true,
             kSecUseAuthenticationContext as String: context
         ]
@@ -2611,14 +2801,15 @@ public class BiometricSignaturePlugin: NSObject, FlutterPlugin, BiometricSignatu
 
         // 3. Unwrap
         var error: Unmanaged<CFError>?
-        guard var rsaData = SecKeyCreateDecryptedData(ecKey, .eciesEncryptionStandardX963SHA256AESGCM, wrappedData as CFData, &error) as Data? else {
+        guard let rawRsaData = SecKeyCreateDecryptedData(ecKey, .eciesEncryptionStandardX963SHA256AESGCM, wrappedData as CFData, &error) as Data? else {
             if let cfError = error?.takeRetainedValue() {
                 let nsError = cfError as Error as NSError
                 return (nil, classifyKeyError(nsError))
             }
             return (nil, .unknown)
         }
-        defer { rsaData.resetBytes(in: 0..<rsaData.count) }
+        var rsaData = SecureMemory.ownedCopy(of: rawRsaData)
+        defer { SecureMemory.zero(&rsaData) }
 
         // 4. Restore Key
         // The key size comes from the key data itself (2048 or 3072 bits).
@@ -2738,7 +2929,7 @@ public class BiometricSignaturePlugin: NSObject, FlutterPlugin, BiometricSignatu
         case .base64, .raw:
             return decodeBase64(payload)
         case .hex:
-            return parseHex(payload)
+            return Self.parseHex(payload)
         }
     }
 
@@ -2751,17 +2942,27 @@ public class BiometricSignaturePlugin: NSObject, FlutterPlugin, BiometricSignatu
         return Data(base64Encoded: compact)
     }
 
-    private func parseHex(_ hex: String) -> Data? {
+    /// Decode in one pass over ASCII pairs. Integer parsing also accepts
+    /// signs, and indexing each pair from the start of a String is quadratic.
+    static func parseHex(_ hex: String) -> Data? {
+        func nibble(_ byte: UInt8) -> UInt8? {
+            switch byte {
+            case 0x30...0x39: return byte - 0x30
+            case 0x41...0x46: return byte - 0x41 + 10
+            case 0x61...0x66: return byte - 0x61 + 10
+            default: return nil
+            }
+        }
+        let count = hex.utf8.count
+        guard count > 0, count.isMultiple(of: 2), count / 2 <= maxPayloadBytes else { return nil }
         var data = Data()
-        var hexStr = hex
-         if hexStr.count % 2 != 0 { hexStr = "0" + hexStr }
-         for i in stride(from: 0, to: hexStr.count, by: 2) {
-             let start = hexStr.index(hexStr.startIndex, offsetBy: i)
-             let end = hexStr.index(start, offsetBy: 2)
-             guard let byte = UInt8(hexStr[start..<end], radix: 16) else { return nil }
-             data.append(byte)
-         }
-         return data
+        data.reserveCapacity(count / 2)
+        var bytes = hex.utf8.makeIterator()
+        while let first = bytes.next() {
+            guard let high = nibble(first), let second = bytes.next(), let low = nibble(second) else { return nil }
+            data.append((high << 4) | low)
+        }
+        return data
     }
 }
 
@@ -2778,6 +2979,10 @@ extension BiometricSignaturePlugin {
         let ciphertext = payload.data
         guard !ciphertext.isEmpty else {
             completion(.success(DecryptResult(error: "Payload is required", code: .invalidInput)))
+            return
+        }
+        guard ciphertext.count <= Self.maxPayloadBytes else {
+            completion(.success(DecryptResult(error: "Payload exceeds maximum size of \(Self.maxPayloadBytes) bytes", code: .invalidInput)))
             return
         }
         decryptCiphertext(ciphertext, keyAlias: keyAlias, config: config, promptMessage: promptMessage, asText: false, completion: completion)
@@ -2806,6 +3011,9 @@ extension BiometricSignaturePlugin {
 // MARK: - Decryption algorithms
 
 extension BiometricSignaturePlugin {
+    /// The maximum payload size accepted for signing and decryption (16 MiB).
+    fileprivate static let maxPayloadBytes = 16 * 1024 * 1024
+
     /// The longest HPKE `info` value `decrypt` accepts (`DecryptConfig.info`).
     /// HPKE itself allows far more; this keeps a caller's mistake from being
     /// hashed megabyte by megabyte.
@@ -2926,13 +3134,20 @@ extension BiometricSignaturePlugin {
         seed: Data,
         requireAuthentication: Bool,
         useDeviceCredentials: Bool,
-        biometryCurrentSet: Bool
+        biometryCurrentSet: Bool,
+        unlockedDeviceRequired: Bool = false
     ) throws -> (publicKey: Data, protection: XWingSeedStore.Protection) {
         // As for the signing key: a key that needs the user needs a passcode
-        // on the device; one that doesn't is usable after the first unlock.
-        let secAccessible: CFString = requireAuthentication
-            ? kSecAttrAccessibleWhenPasscodeSetThisDeviceOnly
-            : kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+        // on the device; one that doesn't is usable after the first unlock (or
+        // only while unlocked when `unlockedDeviceRequired` is requested).
+        let secAccessible: CFString
+        if requireAuthentication {
+            secAccessible = kSecAttrAccessibleWhenPasscodeSetThisDeviceOnly
+        } else if unlockedDeviceRequired {
+            secAccessible = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
+        } else {
+            secAccessible = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+        }
         let protection: XWingSeedStore.Protection
         if requireAuthentication {
             let flags: SecAccessControlCreateFlags = useDeviceCredentials
@@ -2982,16 +3197,25 @@ extension BiometricSignaturePlugin {
         let context = LAContext()
         context.localizedReason = prompt
         // The Keychain read below only returns an OSStatus, which can't report a
-        // fallback tap, so this prompt never shows the custom fallback label.
+        // fallback tap, so never show a custom fallback label. For known
+        // biometric-only keys, hide the system fallback button as well.
+        if DeviceCredentialsSetting.read(keyAlias) == false {
+            context.localizedFallbackTitle = ""
+        }
         Self.applyCancelTitle(cancelTitle, to: context)
-        let plaintext: Data
+        var plaintext = Data()
+        defer { SecureMemory.zero(&plaintext) }
         do {
             plaintext = try XWingSeedStore.withSeed(keyAlias, context: context) { seed in
                 try XWingEngine.open(seed: seed, expectedPublicKey: publicKey, payload: payload, info: info)
             }
         } catch let error as AppleKeychain.Failure {
             var code = mapSecError(error.status)
+            #if DEBUG
             var message = "Failed to access the X-Wing key (\(error.status))"
+            #else
+            var message = "Failed to access the X-Wing key"
+            #endif
             if (code == .keyNotFound || code == .unknown || code == .authenticationFailed)
                 && isInvalidatedByEnrollmentChange(keyAlias) {
                 code = .keyInvalidated
@@ -3006,7 +3230,12 @@ extension BiometricSignaturePlugin {
             completion(.success(DecryptResult(error: "\(XWingError.keyMismatch)", code: .keyInvalidated)))
             return
         } catch {
-            completion(.success(DecryptResult(error: "Decryption Error: \(error)", code: .unknown)))
+            #if DEBUG
+            let message = "Decryption Error: \(error)"
+            #else
+            let message = "Decryption Error"
+            #endif
+            completion(.success(DecryptResult(error: message, code: .unknown)))
             return
         }
 
