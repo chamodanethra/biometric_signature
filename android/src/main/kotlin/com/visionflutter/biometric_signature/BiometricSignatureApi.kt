@@ -867,9 +867,9 @@ data class KeyInfo (
    */
   val requiresAuthentication: Boolean? = null,
   /**
-   * Whether the key is bound to biometric enrollment. Android API 23
-   * always binds biometric-only keys. Accepting device credentials on
-   * Android API 30+ or Apple allows the key to survive enrollment changes.
+   * Whether the key is bound to biometric enrollment. Accepting device
+   * credentials on Android API 30+ or Apple allows the key to survive
+   * enrollment changes.
    *
    * Null when [requiresAuthentication] is `false`, on Windows, and on
    * iOS/macOS for keys whose setting wasn't recorded.
@@ -979,7 +979,6 @@ data class CreateKeysConfig (
    * authentication and when the key accepts device credentials.
    *
    * - Android invalidates on new enrollment or removal of all biometrics.
-   *   API 23 always binds biometric-only keys. API 24+ allows opting out.
    *   Device credential fallback for these keys requires API 30+.
    * - Apple uses `.biometryCurrentSet` when enabled and `.biometryAny`
    *   otherwise. Allowing the passcode selects `.userPresence`. A
@@ -1085,8 +1084,8 @@ data class CreateKeysConfig (
    * returning an unattested key ([attestationMode] can allow falling back):
    * - [BiometricError.invalidInput]: the challenge is empty or longer than
    *   128 bytes.
-   * - [BiometricError.notSupported]: Android 6 (API 23), or the device's
-   *   keystore cannot attest the key.
+   * - [BiometricError.notSupported]: the device's keystore cannot attest
+   *   the key.
    * - [BiometricError.notAvailable]: the keystore reported a transient
    *   failure (e.g. attestation keys are not provisioned yet). Retry later
    *   with a fresh challenge. Detected on Android 13+; older versions report

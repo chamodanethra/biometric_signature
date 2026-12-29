@@ -164,7 +164,7 @@ if (attested.code == BiometricError.success) {
   // that the attested key equals attested.publicKey, and revocation.
   await sendChainToServer(attested.attestationCertificateChain!);
 } else if (attested.attestationErrorCode == BiometricError.notSupported) {
-  // iOS, macOS, Windows, Android 6, or a keystore that cannot attest.
+  // iOS, macOS, Windows, or a keystore that cannot attest.
 } else if (attested.attestationErrorCode == BiometricError.notAvailable) {
   // Transient: retry later with a fresh challenge.
 } else {

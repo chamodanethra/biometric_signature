@@ -74,9 +74,9 @@ class ErrorsScreen extends StatelessWidget {
                         'challenge on a platform without key attestation. '
                         'Existing keys are not touched.',
                     disabledReason: android
-                        ? 'Android 7+ supports attestation (it reports '
-                            'notSupported on Android 6 or keystores that '
-                            'cannot attest). Try it on iOS, macOS or Windows.'
+                        ? 'Android supports attestation (it reports '
+                            'notSupported on keystores that cannot attest). '
+                            'Try it on iOS, macOS or Windows.'
                         : null,
                   ),
                   _TriggerTile(
@@ -410,7 +410,7 @@ class _CodeTile extends StatelessWidget {
             'reports a known sensor vulnerability. Not triggerable on '
             'purpose.',
         BiometricError.notSupported => 'Request key attestation outside '
-            'Android (one-tap trigger above), or on Android 6.',
+            'Android (one-tap trigger above).',
         BiometricError.systemCanceled => 'On iOS, start a prompt, then '
             'send the app to the background. Android usually reports that as '
             'userCanceled.',

@@ -54,7 +54,7 @@ The Explorer depends on the plugin and on the shared example helpers
 - Key attestation needs Android 7+. Emulators attest with a software root, so the local
   inspection reports the chain as untrusted — use a physical device to see a TEE or StrongBox
   result.
-- See the plugin README for the `compileSdk` / NDK settings Flutter 3.24.5 needs.
+- See the plugin README for the Android build settings Flutter 3.24.5 needs.
 
 ### iOS
 

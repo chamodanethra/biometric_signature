@@ -182,7 +182,7 @@ class KeysScreen extends StatelessWidget {
                     value: c.setInvalidatedByBiometricEnrollment,
                     description: 'Bind biometric-only keys to enrollment. '
                         'Android invalidates on new enrollment or removal of '
-                        'all biometrics. Android 6 always applies this policy.',
+                        'all biometrics.',
                     onChanged: busy
                         ? null
                         : (v) => c.update(

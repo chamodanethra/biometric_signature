@@ -252,9 +252,9 @@ class KeySetup {
     String? note;
     if (result.code == BiometricError.notSupported &&
         result.attestationErrorCode != null) {
-      // This keystore cannot attest keys (Android 6, or no attestation
-      // support). Attestation never silently degrades, so create the key
-      // again without a challenge and tell the bank it is unattested.
+      // This keystore cannot attest keys. Attestation never silently
+      // degrades, so create the key again without a challenge and tell the
+      // bank it is unattested.
       note = 'This device\'s keystore cannot attest keys (notSupported), so '
           'the key was registered without attestation.';
       result = await api.createKeys(
