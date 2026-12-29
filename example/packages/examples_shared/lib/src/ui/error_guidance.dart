@@ -222,8 +222,8 @@ ErrorGuidance guidanceFor(BiometricError? code) {
         code: c,
         title: 'Not supported',
         message: 'This device or OS version cannot do this — for example '
-            'key attestation on iOS, macOS, Windows or Android 6, or a '
-            'keystore that cannot attest keys.',
+            'key attestation on iOS, macOS or Windows, or a keystore that '
+            'cannot attest keys.',
         action: RecoveryAction.unsupportedOnDevice,
         isTransient: false,
         emittedOn: _all,

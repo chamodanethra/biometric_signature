@@ -10,7 +10,7 @@ buildscript {
     }
 
     dependencies {
-        classpath("com.android.tools.build:gradle:8.6.0")
+        classpath("com.android.tools.build:gradle:8.9.1")
         classpath("org.jetbrains.kotlin:kotlin-gradle-plugin:$kotlin_version")
     }
 }
@@ -65,10 +65,19 @@ android {
         buildConfig true
     }
 
-    // Deliberately left at 35. A library's compileSdk is a *floor* for its consumers (AGP fails an
-    // app whose compileSdk is lower than a dependency's), not a ceiling: an app on compileSdk 37
-    // builds fine against this. Raising it here would force every consuming app to raise theirs.
-    compileSdk = 35
+    // The lowest API level androidx.biometric 1.4.0 accepts. A library's compileSdk is a *floor* for
+    // its consumers (AGP fails an app whose compileSdk is lower than a dependency's), not a ceiling:
+    // an app on compileSdk 37 builds fine against this. Raising it further would force every
+    // consuming app to raise theirs.
+    compileSdk = 36
+
+    // androidx.biometric 1.4.0 really asks for API 36.1. AGP 9.2 and later check the minor version
+    // too, here (in release builds) as well as in the app. Earlier versions don't, and AGP 8.9 can't
+    // even set it, so apps on those only need API 36.
+    def agp = androidComponents.pluginVersion
+    if (agp.major > 9 || (agp.major == 9 && agp.minor >= 2)) {
+        compileSdkMinor = 1
+    }
 
     if (buildXWing) {
         externalNativeBuild {
@@ -89,7 +98,7 @@ android {
     }
 
     defaultConfig {
-        minSdk = 23
+        minSdk = 24
         consumerProguardFiles 'proguard-rules.pro'
         if (buildXWing) {
             externalNativeBuild {
@@ -118,9 +127,9 @@ kotlin {
 }
 
 dependencies {
-    implementation("androidx.biometric:biometric:1.4.0-alpha05")
+    implementation("androidx.biometric:biometric:1.4.0")
     implementation("androidx.appcompat:appcompat:1.6.1")
-    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.10.2")
+    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.11.0")
 
     testImplementation("junit:junit:4.13.2")
 }

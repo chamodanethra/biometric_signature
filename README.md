@@ -448,53 +448,93 @@ dependencies:
 
 |             | Android | iOS   | macOS  | Windows |
 |-------------|---------|-------|--------|--------|
-| **Support** | SDK 23+ | 13.0+ | 10.15+ | 10+    |
+| **Support** | SDK 24+ | 13.0+ | 10.15+ | 10+    |
 
 Minimum Flutter SDK: `3.24.5` (Dart `3.5.0`).
 
-ML-DSA keys need Android 17, iOS 26 or macOS 26 (see [Key Types](#key-types)). The minimum versions above are unchanged: on older systems those key types are simply reported as unsupported. For X-Wing, see [Enabling X-Wing](#enabling-x-wing).
+ML-DSA keys need Android 17, iOS 26 or macOS 26 (see [Key Types](#key-types)). Older systems report those key types as unsupported. For X-Wing, see [Enabling X-Wing](#enabling-x-wing).
 
-Before updating an existing app, read [Upgrading to 14.3](#upgrading-to-143).
-For 13.x, see [Migrating from v13 to v14](#migrating-from-v13-to-v14).
+Before updating an existing app, read [Upgrading to 14.3](#upgrading-to-143): Android apps need
+newer SDK and build tool versions. For 13.x, see [Migrating from v13 to v14](#migrating-from-v13-to-v14).
 
 #### Required Android build configuration
 
-The plugin transitively depends on `androidx.biometric:1.4.0-alpha05`, whose AAR
-metadata enforces `minCompileSdk = 35`. Flutter 3.24.5 ships with
-`flutter.compileSdkVersion = 34` and `flutter.ndkVersion = "23.1.7779620"` by
-default, which are below what this plugin (and other modern AndroidX libraries)
-need. Your app's `android/app/build.gradle.kts` therefore needs to override
-those values explicitly:
+The plugin uses `androidx.biometric:1.4.0`, which sets these minimums for your app:
+
+| Setting | Minimum | Set in |
+| --- | --- | --- |
+| `minSdk` | 24 (Android 7.0) | `android/app/build.gradle.kts` |
+| `compileSdk` | 36, or 36.1 with Android Gradle Plugin 9.2 and later | `android/app/build.gradle.kts` |
+| Android Gradle Plugin | 8.9.1, which needs Gradle 8.11.1 | `android/settings.gradle.kts`, `android/gradle/wrapper/gradle-wrapper.properties` |
+| Kotlin | 2.1.0 | `android/settings.gradle.kts` |
+
+Apps created with Flutter 3.35 or later already meet them, except with Android
+Gradle Plugin 9.2 and later (see below). Apps created with an older Flutter don't,
+and updating Flutter doesn't change the versions in `settings.gradle` and
+`gradle-wrapper.properties`. Flutter 3.24.5 creates apps with `compileSdk` 34,
+`minSdk` 21, Android Gradle Plugin 8.1.0, Gradle 8.3 and Kotlin 1.8.22, so there
+you need to raise all of them. Older apps have Groovy files (`build.gradle`,
+`settings.gradle`), where these lines work too.
+
+`android/app/build.gradle.kts`:
 
 ```kts
 android {
-    // androidx.biometric:1.4.0-alpha05 requires compileSdk >= 35.
-    compileSdk = 35
+    // androidx.biometric:1.4.0 requires compileSdk >= 36.
+    compileSdk = 36
 
     // Many recent plugins (shared_preferences_android, etc.) require NDK 27.
     ndkVersion = "27.0.12077973"
 
     defaultConfig {
-        // Floor for androidx.biometric BiometricPrompt.
-        minSdk = 23
+        // Floor for androidx.biometric:1.4.0.
+        minSdk = 24
         // ...
     }
 }
 ```
 
-If you skip those, Gradle fails with:
+`android/settings.gradle.kts`:
 
-> `Dependency 'androidx.biometric:biometric:1.4.0-alpha05' requires libraries`
-> `and applications that depend on it to compile against version 35 or later`
-> `of the Android APIs.`
+```kts
+plugins {
+    id("dev.flutter.flutter-plugin-loader") version "1.0.0"
+    id("com.android.application") version "8.9.1" apply false
+    id("org.jetbrains.kotlin.android") version "2.1.0" apply false
+}
+```
 
-The plugin itself compiles against `compileSdk = 35` and ships a buildscript
-pinned to AGP `8.6.0`. AGP `8.6.0` is one minor above Flutter 3.24.5's
-`maxKnownAndSupportedAgpVersion` (`8.4.0`), which produces a verbose-only trace
-log — the build succeeds normally on default Flutter 3.24.5 tooling.
+`android/gradle/wrapper/gradle-wrapper.properties`:
 
-`compileSdk = 35` is a *floor* for consumers, not a ceiling — your app can
-compile and target SDK 36 or 37 against this plugin without changes.
+```properties
+distributionUrl=https\://services.gradle.org/distributions/gradle-8.12-all.zip
+```
+
+**Android Gradle Plugin 9.2 and later** also check the minor API level, and
+`androidx.biometric:1.4.0` asks for API 36.1. Flutter's default is still 36 (as of
+3.47.9), so set it yourself:
+
+```kts
+android {
+    compileSdk {
+        version = release(36) { minorApiLevel = 1 }
+    }
+}
+```
+
+If a version is too low, the build stops with one of these errors:
+
+| Error | Raise |
+| --- | --- |
+| `uses-sdk:minSdkVersion 23 cannot be smaller than version 24 declared in library [:biometric_signature]` | `minSdk` |
+| `Dependency 'androidx.biometric:biometric:1.4.0' requires libraries and applications that depend on it to compile against version 36 or later of the Android APIs` (or `36.1`) | `compileSdk` |
+| `Dependency 'androidx.biometric:biometric:1.4.0' requires Android Gradle plugin 8.9.1 or higher` | Android Gradle Plugin |
+| `Minimum supported Gradle version is 8.11.1` | Gradle |
+| `Module was compiled with an incompatible version of Kotlin. The binary version of its metadata is 2.2.0, expected version is 2.0.0` | Kotlin |
+
+These are *floors*, not ceilings. The plugin itself compiles against API 36 (36.1
+with Android Gradle Plugin 9.2 and later), and your app can compile and target SDK
+37 without changes.
 
 #### Enabling X-Wing
 
@@ -553,6 +593,8 @@ configuration time and is verified on:
 | AGP 8.9.1 / Gradle 8.12 / Flutter 3.24.5 | ✅ |
 | AGP 9.1.0 / Gradle 9.3.1 / Flutter 3.47.9, `android.builtInKotlin=false` (what Flutter's app template writes) | ✅ |
 | AGP 9.1.0 / Gradle 9.3.1 / Flutter 3.47.9, `android.builtInKotlin=true` (AGP 9 default) | ✅ |
+| AGP 9.2.0 / Gradle 9.6.1 / Flutter 3.47.9, `android.builtInKotlin=false`, `compileSdk` 36.1 | ✅ |
+| AGP 9.5.3 / Gradle 9.6.1 / Flutter 3.47.9, `android.builtInKotlin=true`, `compileSdk` 36.1 | ✅ |
 
 Flutter doesn't list this plugin in its "plugins that apply Kotlin Gradle Plugin
 (KGP)" warning. The plugin applies `kotlin-android` itself, and only where AGP
@@ -1074,7 +1116,6 @@ relax this):
 | Code | Cause | Existing key under the alias |
 |------|-------|------------------------------|
 | `invalidInput` | The challenge is empty or longer than 128 bytes | Untouched |
-| `notSupported` | Android 6 (API 23) | Untouched |
 | `notSupported` | The device's keystore can't attest the key | Deleted, because only generating the new key shows this |
 | `notAvailable` | A transient keystore failure, e.g. attestation keys not provisioned yet. Retry later with a fresh challenge. Detected on Android 13+; older versions report `notSupported`. | Deleted |
 | `notSupported` | iOS, macOS or Windows | Untouched |
@@ -1228,10 +1269,9 @@ Generates a new key pair (RSA, ECDSA or ML-DSA; see [Key Types](#key-types)) for
 biometric-only keys. Plan for recovery and re-registration after invalidation.
 
 - [Android](https://developer.android.com/reference/android/security/keystore/KeyGenParameterSpec.Builder#setUserAuthenticationRequired(boolean))
-  invalidates these keys when a biometric is added or all are removed. API 23 always
-  uses that policy. API 24+ allows opting out. Android ignores device credential fallback
-  for these keys through API 29. On API 30+, a key accepting the device credential can
-  survive enrollment changes.
+  invalidates these keys when a biometric is added or all are removed. Android ignores
+  device credential fallback for these keys through API 29. On API 30+, a key accepting
+  the device credential can survive enrollment changes.
   A biometric-only key can only be created while a strong biometric is enrolled, and
   every key that needs authentication requires a screen lock. Otherwise `createKeys`
   returns the cause (`passcodeNotSet`, `notEnrolled` or `notAvailable`) and keeps the
@@ -1662,7 +1702,7 @@ retiring its predecessor.
 The other three fields report the key's **effective** policy, which can differ from what `CreateKeysConfig` asked for:
 
 - `requiresAuthentication`: `false` for keys created with `requireAuthentication: false`. Always `true` on Windows.
-- `invalidatedByBiometricEnrollment` indicates whether the key is tied to biometric enrollment. This is always true for authenticated Android API 23 keys and false when Android API 30+ or Apple keys accept device credentials.
+- `invalidatedByBiometricEnrollment` indicates whether the key is tied to biometric enrollment. It is false when Android API 30+ or Apple keys accept device credentials.
 - `allowsDeviceCredentials`: whether the device PIN, pattern or passcode can unlock the key. Android 10 and older can't bind a key to both a biometric and the device credential, so `useDeviceCredentials` is ignored there and this is `false`.
 
 The last two are `null` when the key needs no authentication and on Windows. On iOS/macOS they can also be `null` for keys created by older plugin versions that didn't record them. If a legacy Apple key's authentication policy cannot be verified, `requiresAuthentication` is `null` and a successful signature or decryption can report `authenticationType: unknown`.
@@ -2338,6 +2378,23 @@ key itself, as in [Backend Verification](#backend-verification).
 - A blank `promptMessage` now shows the default text. `simplePrompt` with an empty message used to crash on iOS and macOS, and to return `unknown` without a prompt on Android.
 
 #### Upgrading to 14.3
+
+**On Android, raise your SDK and build tool versions first**, or the build fails. 14.3.0 replaces the
+pre-release `androidx.biometric:1.4.0-alpha05` with the stable `1.4.0`, which needs newer versions:
+
+| Setting | 14.2 | 14.3 |
+|---------|------|------|
+| `minSdk` | 23 | 24, which drops Android 6 |
+| `compileSdk` | 35 | 36, or 36.1 with Android Gradle Plugin 9.2 and later |
+| Android Gradle Plugin | 8.6.0 | 8.9.1, which needs Gradle 8.11.1 |
+| Kotlin | 2.0 | 2.1.0 |
+
+[Required Android build configuration](#required-android-build-configuration) shows where to set them.
+`^14.2.0` also accepts 14.3.0, so `flutter pub upgrade` can bring it into your app. If you have to
+support Android 6 or can't raise these versions yet, set `biometric_signature: 14.2.0`, without the
+caret. That version [no longer gets security fixes](SECURITY.md).
+
+Then check these changes:
 
 - Rebuild the app so Dart and native code agree on the new `CreateKeysConfig`
   and `DecryptConfig` fields. The new policy options are opt-in.

@@ -1,6 +1,23 @@
 ## [14.3.0] - 2026-12-29
 
-This minor release adds opt-in key protection policies and helpers for clearing decrypted bytes. It also tightens input checks, updates native key storage and error handling, and fixes a way to lose a key on Android.
+This minor release adds opt-in key protection policies and helpers for clearing decrypted bytes. It also tightens input checks, updates native key storage and error handling, and fixes a way to lose a key on Android. Android now uses the stable `androidx.biometric` 1.4.0, which needs newer SDK and build tool versions.
+
+### Android: raise your SDK and build tool versions first
+
+**Android builds fail until your app meets these minimums.** They come from `androidx.biometric` 1.4.0, which replaces the pre-release `1.4.0-alpha05`.
+
+| Setting | 14.2.0 | 14.3.0 |
+| --- | --- | --- |
+| `minSdk` | 23 | **24** (Android 7.0) |
+| `compileSdk` | 35 | **36**, or **36.1** with Android Gradle Plugin 9.2 and later |
+| Android Gradle Plugin | 8.6.0 | **8.9.1**, which needs Gradle 8.11.1 |
+| Kotlin | 2.0 | **2.1.0** |
+
+* **Android 6 is no longer supported.**
+* **`^14.2.0` also accepts 14.3.0**, so `flutter pub upgrade` can bring it into your app. If you have to support Android 6 or can't raise these versions yet, set `biometric_signature: 14.2.0`, without the caret. That version [no longer gets security fixes](https://github.com/chamodanethra/biometric_signature/blob/main/SECURITY.md).
+* Apps created with Flutter 3.35 or later already meet the minimums. The exception is Android Gradle Plugin 9.2 and later, where you have to set `compileSdk` to 36.1 yourself. Flutter 3.24.5 still works once your app sets the versions above.
+* The [README](https://github.com/chamodanethra/biometric_signature#required-android-build-configuration) shows the lines to change and the build error for each version that is too low.
+* The minimum versions for iOS, macOS and Windows are unchanged.
 
 ### Upgrade notes
 
@@ -14,14 +31,20 @@ This minor release adds opt-in key protection policies and helpers for clearing 
 ### Added
 
 * `CreateKeysConfig.requireHardwareBacked` checks signing keys and Android wrapping keys. Apple skips software RSA, so include P-256 or a supported ML-DSA type. Windows returns `notSupported` because the plugin cannot confirm TPM backing. **Use a fresh alias with `failIfExists: true`** when rotating keys. Android can only check hardware backing after generating the key, when a previous key under the same alias may already be gone.
-* `CreateKeysConfig.unlockedDeviceRequired` requires an unlocked device on Android API 28+ and restricts non-interactive keys on iOS and macOS. Android API 23–27 returns `notSupported` when this option is enabled, and Android 12 to 14 return `passcodeNotSet` without a screen lock. Android recommends the option from Android 15. The [README](https://github.com/chamodanethra/biometric_signature#createkeysconfig-options) lists its limits on Android 12 to 14.
+* `CreateKeysConfig.unlockedDeviceRequired` requires an unlocked device on Android API 28+ and restricts non-interactive keys on iOS and macOS. Android API 24–27 returns `notSupported` when this option is enabled, and Android 12 to 14 return `passcodeNotSet` without a screen lock. Android recommends the option from Android 15. The [README](https://github.com/chamodanethra/biometric_signature#createkeysconfig-options) lists its limits on Android 12 to 14.
 * `DecryptConfig.allowLegacyRsaPkcs1: false` disables PKCS#1 v1.5 decryption for eligible legacy RSA keys. Existing fallback rules still apply when omitted.
 * `withDecryptedBytes` overwrites the decrypted bytes after the callback completes or throws. `decryptBytes` now returns a writable copy, which you can clear with `zeroizeBytes`. Clearing is best effort and cannot erase other copies, such as the platform channel's read-only reply.
+
+### Changed
+
+* `androidx.biometric:biometric` goes from the pre-release `1.4.0-alpha05` to the stable `1.4.0`. Prompt buttons and error codes work as before.
+* `kotlinx-coroutines-android` goes from 1.10.2 to 1.11.0, which also needs Kotlin 2.1.
 
 ### Fixed
 
 * Android no longer loses the existing key when `createKeys` can't create its replacement because there is no screen lock or, for a biometric-only key, no enrolled biometric. It used to delete the old key first and then fail, even with default options.
 * Android stores new wrapped EC keys and public keys outside app backups, still reads older files and limits bulk cleanup to plugin key files.
+* Android release builds of apps with `compileSdk` 37 keep the callbacks that receive fingerprint results on Android 8.1 and older, and on Samsung devices with Android 9 for signing and decryption. R8 removed them, so prompts there couldn't react to a finger. `androidx.biometric` 1.4.0 comes with the missing R8 rule.
 * iOS and macOS read the enrolled biometrics before replacing a key that depends on them, and roll back key creation if required enrollment metadata cannot be saved. Authentication errors during RSA decryption no longer trigger a legacy padding retry.
 * Windows checks the result of opening a Windows Hello credential before continuing a prompt and retries registry enumeration when the alias index changes during a read.
 

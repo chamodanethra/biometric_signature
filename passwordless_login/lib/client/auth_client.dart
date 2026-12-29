@@ -620,7 +620,7 @@ class AuthClient {
     );
     if (result.code == BiometricError.notSupported &&
         result.attestationErrorCode != null) {
-      // This keystore cannot attest (Android 6, some emulators). Nothing was
+      // This keystore cannot attest (some emulators). Nothing was
       // lost: failIfExists is checked before anything is deleted.
       if (attestationRequired) {
         return Rejected(

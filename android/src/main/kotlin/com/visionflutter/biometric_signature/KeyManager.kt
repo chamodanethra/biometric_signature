@@ -209,7 +209,7 @@ data class KeyDescription(
  * `KeyProperties.SECURITY_LEVEL_*` value). Earlier versions only report
  * whether the key is [insideSecureHardware], which on API 28–30 can be
  * StrongBox or the TEE when the device has StrongBox, so that case is
- * [KeySecurityLevel.SECURE_HARDWARE]. API 23–27 predate StrongBox.
+ * [KeySecurityLevel.SECURE_HARDWARE]. API 24–27 predate StrongBox.
  */
 internal fun keySecurityLevelFor(
     sdkInt: Int,

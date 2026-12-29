@@ -265,7 +265,7 @@ class SoftwareBiometricPlatform extends BiometricSignaturePlatform {
   bool xWingSupported;
 
   /// Whether the simulated Android device supports `unlockedDeviceRequired`
-  /// (API 28+). Set to `false` to mirror API 23–27 devices.
+  /// (API 28+). Set to `false` to mirror API 24–27 devices.
   bool androidSupportsUnlockedDeviceRequired = true;
 
   /// Whether the simulated Android device can only create keys with

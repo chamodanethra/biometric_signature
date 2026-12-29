@@ -10,7 +10,7 @@ import java.security.interfaces.RSAKey
 
 /**
  * ML-DSA names as the keystore spells them. `KeyProperties` has constants for
- * them from API 37 on; the plugin compiles against API 35, so they are spelled
+ * them from API 37 on; the plugin compiles against API 36, so they are spelled
  * out here.
  */
 internal const val ML_DSA_FAMILY = "ML-DSA"
@@ -47,7 +47,7 @@ internal data class KeyAlgorithmSpec(
     val digest: String? = null,
     val strongBoxEligible: Boolean = false,
     val supportsDecryption: Boolean = false,
-    val minSdk: Int = 23
+    val minSdk: Int = 24
 ) {
     val isRsa: Boolean get() = keystoreAlgorithm == KeyProperties.KEY_ALGORITHM_RSA
     val isMlDsa: Boolean get() = keystoreAlgorithm.startsWith(ML_DSA_FAMILY)

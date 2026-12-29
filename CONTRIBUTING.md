@@ -65,7 +65,7 @@ keys, seeds, PINs or sensitive payloads to an issue.
   -d <device> --dart-define=EXPECT_XWING=true --dart-define=BIOMETRIC=true`.
   Repeat with `--dart-define=DEVICE_CREDENTIAL=true`. Check cancellation, lockout,
   enrollment changes, effective policy and the number of prompts. Exercise Android
-  biometric-only keys on API 23 and 24–29, credentials on API 30+, and an Android
+  biometric-only keys on API 24–29, credentials on API 30+, and an Android
   device reporting ML-DSA support. Test both Apple providers on supported OS versions.
 * Run `integration_test/apple_key_lifecycle_test.dart` with `BIOMETRIC=true` on
   iOS and an entitled, signed Mac. Set `ISOLATED_KEYCHAIN=true` only in a fresh
