@@ -193,7 +193,8 @@ class BiometricSignature {
     return info.exists == true ? info : null;
   }
 
-  // Signing and decryption report store errors in their result objects.
+  // Key creation, signing and decryption report store errors in their result
+  // objects.
   static Future<({BiometricError code, String message})?> _legacyAliasError(
     String alias,
     String validationError,
@@ -257,7 +258,7 @@ class BiometricSignature {
       var failure = (code: BiometricError.invalidInput, message: aliasError);
       // An app that creates its key only if there is none must still find out
       // that there is one, whatever an earlier release allowed as its name.
-      if (config?.failIfExists == true && _validateKeyAlias(keyAlias) == null) {
+      if (config?.failIfExists == true) {
         failure = await _legacyAliasError(keyAlias!, aliasError) ??
             (
               code: BiometricError.keyAlreadyExists,

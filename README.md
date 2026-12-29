@@ -2344,7 +2344,9 @@ key itself, as in [Backend Verification](#backend-verification).
 - Check any alias generator against the [creation rules](#biometricsignature-api).
   For example, replace dots in **new** aliases. Keep using the original name
   to access an existing key. Every call except `createKeys` accepts the same
-  names as before.
+  names as before. With `failIfExists: true`, `createKeys` returns
+  `keyAlreadyExists` if such a key exists. 14.1 and 14.2 returned `invalidInput`
+  for an existing key with an empty name or one over 128 UTF-8 bytes.
 - Keep each prompt field, including button labels, to 512 UTF-16 code units.
   Remove line breaks, control characters and bidirectional overrides, embeddings
   and isolates. The direction marks U+200E, U+200F and U+061C are allowed:

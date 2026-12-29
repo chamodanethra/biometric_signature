@@ -1846,6 +1846,12 @@ void main() {
       await expectLater(
           biometricSignature.deleteKeys(keyAlias: ''), throwsArgumentError);
       expect(fakePlatform.inventoryRequests, 1);
+      final created = await biometricSignature.createKeys(
+        keyAlias: '',
+        config: CreateKeysConfig(failIfExists: true),
+      );
+      expect(created.code, BiometricError.invalidInput);
+      expect(fakePlatform.inventoryRequests, 2);
       expect(fakePlatform.keyInfoRequests, isEmpty);
       expect(fakePlatform.deletedAliases, isEmpty);
     });
@@ -1856,6 +1862,12 @@ void main() {
       fakePlatform.addCreatedAlias(alias);
       await expectLater(
           biometricSignature.deleteKeys(keyAlias: alias), throwsArgumentError);
+      final created = await biometricSignature.createKeys(
+        keyAlias: alias,
+        config: CreateKeysConfig(failIfExists: true),
+      );
+      expect(created.code, BiometricError.invalidInput);
+      expect(created.error, 'keyAlias must not contain NUL characters');
       expect(fakePlatform.inventoryRequests, 0);
       expect(fakePlatform.keyInfoRequests, isEmpty);
       expect(fakePlatform.deletedAliases, isEmpty);
@@ -1876,6 +1888,11 @@ void main() {
       );
       expect(decrypted.code, BiometricError.notAvailable);
       expect(fakePlatform.lastDecryptBytesPayload, isNull);
+      final created = await biometricSignature.createKeys(
+        keyAlias: alias,
+        config: CreateKeysConfig(failIfExists: true),
+      );
+      expect(created.code, BiometricError.notAvailable);
       await expectLater(
         biometricSignature.getKeyInfo(keyAlias: alias),
         throwsA(isA<PlatformException>()
@@ -2045,6 +2062,36 @@ void main() {
       expect(unknown.code, BiometricError.notAvailable);
 
       // None of these calls reached the platform's createKeys.
+      expect(fakePlatform.lastCreateKeysConfig, isNull);
+    });
+
+    test('failIfExists finds a key under an empty name or one over 128 bytes',
+        () async {
+      final ifNone = CreateKeysConfig(failIfExists: true);
+      for (final (alias, reason) in [
+        ('', 'keyAlias must not be empty; pass null for the default alias'),
+        ('a' * 129, 'keyAlias must be at most 128 UTF-8 bytes'),
+        (invalid129Utf8Alias, 'keyAlias must be at most 128 UTF-8 bytes'),
+      ]) {
+        // Without such a key, the name is refused as before.
+        final refused = await biometricSignature.createKeys(
+            keyAlias: alias, config: ifNone);
+        expect(refused.code, BiometricError.invalidInput);
+        expect(refused.error, reason);
+
+        fakePlatform.addCreatedAlias(alias);
+        final existing = await biometricSignature.createKeys(
+            keyAlias: alias, config: ifNone);
+        expect(existing.code, BiometricError.keyAlreadyExists, reason: reason);
+        expect(existing.error, 'A key with this alias already exists');
+
+        // It still can't be replaced under that name.
+        final replaced = await biometricSignature.createKeys(keyAlias: alias);
+        expect(replaced.code, BiometricError.invalidInput);
+        expect(replaced.error, reason);
+        expect(await biometricSignature.biometricKeyExists(keyAlias: alias),
+            isTrue);
+      }
       expect(fakePlatform.lastCreateKeysConfig, isNull);
     });
   });

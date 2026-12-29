@@ -40,6 +40,12 @@ void main() {
       expect(await plugin.listKeyAliases(), contains(alias));
       expect((await plugin.createKeys(keyAlias: alias)).code,
           BiometricError.invalidInput);
+      final existing = await plugin.createKeys(
+        keyAlias: alias,
+        config: CreateKeysConfig(failIfExists: true),
+      );
+      expect(existing.code, BiometricError.keyAlreadyExists,
+          reason: existing.error);
       final info = await plugin.getKeyInfo(keyAlias: alias);
       expect(info.publicKey, isNotEmpty);
       final signed =
