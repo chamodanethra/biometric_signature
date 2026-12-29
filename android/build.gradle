@@ -3,7 +3,7 @@ version = "1.0-SNAPSHOT"
 
 buildscript {
     // https://github.com/juliansteenbakker/mobile_scanner/issues/729#issuecomment-1758610026
-    ext.kotlin_version = "2.1.0"
+    ext.kotlin_version = "2.5.0"
     repositories {
         google()
         mavenCentral()
