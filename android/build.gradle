@@ -118,7 +118,7 @@ kotlin {
 }
 
 dependencies {
-    implementation("androidx.biometric:biometric:1.4.0-alpha05")
+    implementation("androidx.biometric:biometric:1.4.0")
     implementation("androidx.appcompat:appcompat:1.6.1")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.10.2")
 
