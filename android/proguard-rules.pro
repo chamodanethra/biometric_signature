@@ -27,3 +27,11 @@
     *** getPromptMessage(...);
     *** getSettingButtonLabel(...);
 }
+
+# Keep the callbacks that receive fingerprint results on Android 8.1 and older, and on Samsung
+# devices with Android 9 for signing and decryption. API 37 no longer contains their parent class,
+# FingerprintManager.AuthenticationCallback, so R8 treats them as unused in apps that compile
+# against it. androidx.biometric 1.4.0 ships the same rule itself.
+-keepclassmembers class androidx.biometric.internal.FingerprintManagerCompat$Api23Impl$1 {
+    <methods>;
+}

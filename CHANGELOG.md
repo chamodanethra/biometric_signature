@@ -22,6 +22,7 @@ This minor release adds opt-in key protection policies and helpers for clearing 
 
 * Android no longer loses the existing key when `createKeys` can't create its replacement because there is no screen lock or, for a biometric-only key, no enrolled biometric. It used to delete the old key first and then fail, even with default options.
 * Android stores new wrapped EC keys and public keys outside app backups, still reads older files and limits bulk cleanup to plugin key files.
+* Android release builds of apps with `compileSdk` 37 keep the callbacks that receive fingerprint results on Android 8.1 and older, and on Samsung devices with Android 9 for signing and decryption. R8 removed them, so prompts there couldn't react to a finger. Apps with a lower `compileSdk` aren't affected.
 * iOS and macOS read the enrolled biometrics before replacing a key that depends on them, and roll back key creation if required enrollment metadata cannot be saved. Authentication errors during RSA decryption no longer trigger a legacy padding retry.
 * Windows checks the result of opening a Windows Hello credential before continuing a prompt and retries registry enumeration when the alias index changes during a read.
 
