@@ -298,6 +298,28 @@ private fun rsaEncryptionPaddings(privateKey: PrivateKey): Array<String>? = try 
     null
 }
 
+internal fun KeyUseRequirements.accepts(key: KeyDescription, requiresUnlock: Boolean?): Boolean =
+    (!authentication || key.requiresAuthentication == true) &&
+    (!hardware || isHardwareBackedSecurityLevel(key.securityLevel)) &&
+    (!unlocked || requiresUnlock == true) &&
+    (!enrollment || (key.invalidatedByBiometricEnrollment == true && key.allowsDeviceCredentials == false)) &&
+    (!biometricOnly || key.allowsDeviceCredentials == false)
+
+// The plugin also builds with the 36.0 SDK. Read only the documented
+// 36.1+ public accessor, leaving unknown metadata unknown on older devices.
+private fun hasUnlockAccessor(): Boolean =
+    Build.VERSION.SDK_INT > 36 ||
+        (Build.VERSION.SDK_INT == 36 && Build.getMinorSdkVersion(Build.VERSION.SDK_INT_FULL) >= 1)
+
+private fun KeyInfo.requiresUnlock(): Boolean? {
+    if (!hasUnlockAccessor()) return null
+    return try {
+        KeyInfo::class.java.getMethod("isUnlockedDeviceRequired").invoke(this) as Boolean
+    } catch (_: ReflectiveOperationException) {
+        null
+    }
+}
+
 /**
  * Opens the cipher used to decrypt an RSA payload, preferring OAEP with both digests pinned.
  *
@@ -352,6 +374,7 @@ internal fun openRsaDecryptCipher(
 }
 
 class KeyManager(private val appContext: Context, private val fileIO: FileIOHelper) {
+    private val unlockReceipts by lazy { UnlockReceipts(appContext.noBackupFilesDir) }
 
     /**
      * Generates the signing key for [keyAlias] in the keystore as [spec]
@@ -415,7 +438,18 @@ class KeyManager(private val appContext: Context, private val fileIO: FileIOHelp
 
         return generateKeyPairWithOptionalAttestation(
             spec.keystoreAlgorithm, alias, attestationChallenge, attestationMode, ::specFor
-        )
+        ).also { generated ->
+            if (unlockedDeviceRequired && Build.VERSION.SDK_INT >= Build.VERSION_CODES.P &&
+                !hasUnlockAccessor()) {
+                // Recording evidence for future policy upgrades must not cause
+                // legacy provisioning to lose a successfully generated key.
+                try {
+                    unlockReceipts.record(keyAlias, generated.keyPair.public.encoded)
+                } catch (_: Exception) {
+                    // No matching receipt means strict use will fail closed.
+                }
+            }
+        }
     }
 
     /**
@@ -710,6 +744,7 @@ class KeyManager(private val appContext: Context, private val fileIO: FileIOHelp
         keyStore.deleteSigner(keyAlias)
         keyStore.deleteIfPresent(Constants.masterKeyAlias(keyAlias))
 
+        unlockReceipts.delete(keyAlias)
         fileIO.deleteEcFilesForAlias(keyAlias)
 
         // An X-Wing decryption key belongs to the alias as well.
@@ -735,6 +770,7 @@ class KeyManager(private val appContext: Context, private val fileIO: FileIOHelp
         fileIO.deleteAllEcFiles()
 
         XWingKeyStore(fileIO).deleteAll()
+        unlockReceipts.deleteAll()
     }
 
     /**
@@ -756,17 +792,67 @@ class KeyManager(private val appContext: Context, private val fileIO: FileIOHelp
         }
     }
 
+    private fun signingInfo(key: PrivateKey): KeyInfo =
+        KeyFactory.getInstance(key.algorithm, Constants.KEYSTORE_PROVIDER)
+            .getKeySpec(key, KeyInfo::class.java) as KeyInfo
+
+    internal fun requiresUnlock(alias: String?, entry: KeyStore.PrivateKeyEntry): Boolean? =
+        try {
+            if (hasUnlockAccessor()) {
+                signingInfo(entry.privateKey).requiresUnlock()
+            } else {
+                true.takeIf { unlockReceipts.matches(alias, entry.certificate.publicKey.encoded) }
+            }
+        } catch (_: Exception) {
+            null
+        }
+
+    // Called inside launchKeyOperation, before any prompt or silent use.
+    // Hybrid decryption uses the wrapping key, so check both entries.
+    internal fun enforceKeyUse(
+        alias: String?, requirements: KeyUseRequirements,
+        xWing: StoredXWingKey?, mode: KeyMode
+    ) {
+        val store = KeyStore.getInstance(Constants.KEYSTORE_PROVIDER).apply { load(null) }
+        val entry = store.getEntry(Constants.biometricKeyAlias(alias), null) as? KeyStore.PrivateKeyEntry
+            ?: throw KeyNotFoundException("Signing key not found")
+        val unlocked = if (requirements.unlocked) requiresUnlock(alias, entry) else null
+        if (!requirements.accepts(describeKey(entry.privateKey), unlocked)) {
+            throw KeyPolicyUnsupportedException("Stored key does not meet the active policy")
+        }
+        val wrap = xWing?.wrapKey ?: if (mode == KeyMode.HYBRID_EC) {
+            store.getKey(Constants.masterKeyAlias(alias), null) as? SecretKey
+                ?: throw KeyPolicyUnsupportedException("Wrapping key metadata unavailable")
+        } else return
+        val accepted = try {
+            val info = SecretKeyFactory.getInstance(wrap.algorithm, Constants.KEYSTORE_PROVIDER)
+                .getKeySpec(wrap, KeyInfo::class.java) as KeyInfo
+            // Older versions provision both keys with the same setting. Never
+            // substitute a receipt for a failed or negative 36.1+ query.
+            val wrapUnlocked = if (requirements.unlocked && hasUnlockAccessor()) info.requiresUnlock() else unlocked
+            requirements.accepts(describeInfo(info), wrapUnlocked)
+        } catch (_: Exception) {
+            false
+        }
+        if (!accepted) {
+            throw KeyPolicyUnsupportedException("Wrapping key does not meet the active policy")
+        }
+    }
+
     /**
      * Describes [privateKey], a key from this plugin's keystore. Never throws:
      * metadata that can't be read is reported as [KeyDescription.UNKNOWN].
      */
     fun describeKey(privateKey: PrivateKey): KeyDescription {
         val info = try {
-            val factory = KeyFactory.getInstance(privateKey.algorithm, Constants.KEYSTORE_PROVIDER)
-            factory.getKeySpec(privateKey, android.security.keystore.KeyInfo::class.java)
+            signingInfo(privateKey)
         } catch (_: Exception) {
             return KeyDescription.UNKNOWN
         }
+        return describeInfo(info)
+    }
+
+    private fun describeInfo(info: KeyInfo): KeyDescription {
         // Deprecated in API 31 in favour of securityLevel, which is used there.
         @Suppress("DEPRECATION")
         val insideSecureHardware = Build.VERSION.SDK_INT < Build.VERSION_CODES.S && info.isInsideSecureHardware

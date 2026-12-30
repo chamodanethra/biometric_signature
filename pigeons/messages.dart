@@ -14,7 +14,10 @@ import 'package:pigeon/pigeon.dart';
     swiftOptions: SwiftOptions(),
     cppSourceOut: 'windows/messages.g.cpp',
     cppHeaderOut: 'windows/messages.g.h',
-    cppOptions: CppOptions(namespace: 'biometric_signature'),
+    cppOptions: CppOptions(
+      namespace: 'biometric_signature',
+      headerIncludePath: 'messages.h',
+    ),
   ),
 )
 
@@ -403,6 +406,10 @@ class KeyInfo {
   /// iOS/macOS for keys created before version 11.1.0, which didn't record
   /// the setting.
   bool? allowsDeviceCredentials;
+
+  /// Whether the platform can confirm the key requires an unlocked device.
+  /// Null when the setting is unknown.
+  bool? unlockedDeviceRequired;
 }
 
 /// The type of a signing key: its algorithm and size in one value.
@@ -801,6 +808,9 @@ class CreateSignatureConfig {
   /// Apple requires a known biometric-only key and ignores this label during
   /// legacy RSA migration.
   String? fallbackButtonText;
+
+  /// Set by the compliance layer for checks inside the native key operation.
+  KeyUseRequirements? keyUseRequirements;
 }
 
 /// Configuration for decryption (all platforms).
@@ -856,6 +866,9 @@ class DecryptConfig {
   /// to `false`, RSAES-PKCS1-v1_5 decryption fallback is strictly disabled even
   /// for legacy keys, reducing exposure to padding-oracle attacks.
   bool? allowLegacyRsaPkcs1;
+
+  /// Set by the compliance layer for checks inside the native key operation.
+  KeyUseRequirements? keyUseRequirements;
 }
 
 /// Output format for public keys.
@@ -1178,4 +1191,15 @@ class SimplePromptResult {
   /// See [AuthenticationType] for how inference is performed when the
   /// platform does not report the method directly.
   AuthenticationType? authenticationType;
+}
+
+// Keep new message types at the end to preserve existing codec tags.
+/// Opt-in checks on the stored key before signing or decrypting.
+/// A missing requirement object preserves the original native behavior.
+class KeyUseRequirements {
+  late bool authentication;
+  late bool hardware;
+  late bool unlocked;
+  late bool enrollment;
+  late bool biometricOnly;
 }

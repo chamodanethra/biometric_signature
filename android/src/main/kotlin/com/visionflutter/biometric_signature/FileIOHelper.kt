@@ -7,6 +7,7 @@ import android.system.OsConstants
 import java.io.File
 import java.io.IOException
 import java.io.RandomAccessFile
+import java.security.MessageDigest
 
 // Older versions allowed backslashes and non-NUL controls in aliases. These
 // are ordinary filename characters on Android. Keep those single-component
@@ -80,11 +81,66 @@ internal fun deleteAllEcFiles(directory: File) {
     }
 }
 
+internal fun deleteAllXWingFiles(directory: File) {
+    val base = directory.canonicalFile
+    val files = base.listFiles()?.filter {
+        isXWingRecordFile(it.name) || isXWingIndexFile(it.name.removeSuffix(".tmp"))
+    } ?: throw IOException("Could not list X-Wing records")
+    // Delete records before index files so a partial failure remains enumerable.
+    // Never overwrite a symlink target.
+    val records = files.filter { isXWingRecordFile(it.name) }
+    val indexes = files.filter { isXWingIndexFile(it.name.removeSuffix(".tmp")) }
+    for (file in records + indexes) {
+        if (file.isFile && file.canonicalFile == file) {
+            file.wipeAndDeleteIfPresent()
+        }
+    }
+}
+
 private fun setOwnerReadWriteOnly(file: File) {
     try {
         Os.chmod(file.path, 0x180) // 0600
     } catch (_: Exception) {
     } catch (_: LinkageError) {
+    }
+}
+
+// Before Android 36.1 KeyInfo cannot report setUnlockedDeviceRequired.
+// Keep a creation receipt bound to this generation, never just the alias.
+// This is local provisioning metadata, not hardware attestation.
+internal class UnlockReceipts(private val directory: File) {
+    private fun name(alias: String?) = "biometric_unlock.${storedAliasId(alias)}.sha256"
+
+    private fun digest(publicKey: ByteArray) =
+        MessageDigest.getInstance("SHA-256").digest(publicKey)
+
+    fun record(alias: String?, publicKey: ByteArray, sync: (File) -> Unit = ::syncXWingDirectory) {
+        resolveSafeFile(directory, name(alias)).writeDurably(sync) { it.write(digest(publicKey)) }
+    }
+
+    fun matches(alias: String?, publicKey: ByteArray): Boolean {
+        val file = resolveSafeFile(directory, name(alias))
+        if (file.length() != 32L) return false
+        return file.inputStream().use { input ->
+            val stored = ByteArray(32)
+            java.io.DataInputStream(input).readFully(stored)
+            stored.contentEquals(digest(publicKey))
+        }
+    }
+
+    fun delete(alias: String?) {
+        resolveSafeFile(directory, name(alias)).wipeAndDeleteIfPresent()
+        resolveSafeFile(directory, name(alias), temporary = true).wipeAndDeleteIfPresent()
+    }
+
+    fun deleteAll() {
+        val pattern = Regex("""biometric_unlock\.[0-9a-f]{64}\.sha256(\.tmp)?""")
+        val files = directory.listFiles() ?: throw IOException("Could not list unlock receipts")
+        for (file in files) {
+            if (pattern.matches(file.name)) {
+                resolveSafeFile(directory, file.name).wipeAndDeleteIfPresent()
+            }
+        }
     }
 }
 
@@ -171,9 +227,9 @@ class FileIOHelper(private val appContext: Context) {
     internal fun deleteNoBackupFile(fileName: String, includeTemporary: Boolean = true) {
         if (!safeStoredKeyFilename(fileName)) return
         val directory = appContext.noBackupFilesDir
-        resolveSafeFile(directory, fileName).deleteIfPresent()
+        resolveSafeFile(directory, fileName).wipeAndDeleteIfPresent()
         if (includeTemporary) {
-            resolveSafeFile(directory, fileName, temporary = true).deleteIfPresent()
+            resolveSafeFile(directory, fileName, temporary = true).wipeAndDeleteIfPresent()
         }
     }
 
@@ -182,9 +238,7 @@ class FileIOHelper(private val appContext: Context) {
         ?: throw IOException("Could not list X-Wing records")
 
     internal fun deleteXWingFiles() {
-        val files = xWingFiles()
-        files.filter { isXWingRecordFile(it.name) }.forEach { it.deleteIfPresent() }
-        files.filter { isXWingIndexFile(it.name.removeSuffix(".tmp")) }.forEach { it.deleteIfPresent() }
+        deleteAllXWingFiles(appContext.noBackupFilesDir)
     }
 }
 
@@ -225,7 +279,7 @@ private fun File.writeDurably(
         setOwnerReadWriteOnly(this)
         syncDirectory(directory)
     } finally {
-        tmp.delete()
+        runCatching { tmp.wipeAndDeleteIfPresent() }
     }
 }
 

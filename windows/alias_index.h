@@ -12,6 +12,7 @@
 #include <string>
 #include <string_view>
 #include <utility>
+#include <vector>
 
 namespace biometric_signature {
 
@@ -183,6 +184,32 @@ inline std::string AliasFromMarker(const std::wstring& marker) {
 }
 
 using AliasMarkers = std::set<std::wstring>;
+
+struct KeyDeleteTarget {
+  std::wstring key_name;
+  std::optional<std::wstring> alias_marker;
+  std::wstring mutation_key;
+};
+
+// Enumerates every credential owned by the plugin for bulk erasure: the
+// default key, any leftover temporary SimplePrompt credential, and all tracked
+// named aliases (each under its non-colliding mutation lock key).
+inline std::vector<KeyDeleteTarget> BuildDeleteAllTargets(
+    const AliasMarkers& markers) {
+  std::vector<KeyDeleteTarget> targets;
+  targets.reserve(markers.size() + 2U);
+  targets.push_back(
+      {kDefaultKeyName, std::nullopt, AliasMutationKeyFor(std::nullopt)});
+  targets.push_back(
+      {kTempPromptKeyName, std::nullopt, kTempPromptMutationKey});
+  for (const auto& marker : markers) {
+    // Reject invalid/corrupt markers before deleting anything.
+    (void)AliasFromMarker(marker);
+    targets.push_back(
+        {KeyNameFromAliasMarker(marker), marker, AliasMutationKeyFor(marker)});
+  }
+  return targets;
+}
 
 inline const std::wstring kAliasMarkerPrefix = L"BiometricSignatureAlias::";
 

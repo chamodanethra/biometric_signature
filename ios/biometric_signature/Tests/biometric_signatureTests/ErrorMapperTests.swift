@@ -6,6 +6,33 @@ import XCTest
 final class ErrorMapperTests: XCTestCase {
     typealias Buttons = BiometricSignaturePlugin.PromptButtons
 
+    func testStoredKeyChecksRejectSilentLegacyAndSoftwareKeys() {
+        let requirements = KeyUseRequirements(authentication: true, hardware: true,
+                                              unlocked: true, enrollment: true, biometricOnly: true)
+        let valid = KeyInfo(exists: true, securityLevel: .secureEnclave, requiresAuthentication: true,
+                            invalidatedByBiometricEnrollment: true, allowsDeviceCredentials: false,
+                            unlockedDeviceRequired: true)
+        let check = BiometricSignaturePlugin.checkStoredKey
+        XCTAssertNil(check(valid, requirements))
+        XCTAssertEqual(check(KeyInfo(exists: false), requirements), .keyNotFound)
+        XCTAssertEqual(check(KeyInfo(exists: true), requirements), .notSupported)
+        var key = valid
+        key.requiresAuthentication = false
+        XCTAssertEqual(check(key, requirements), .notSupported)
+        key = valid
+        key.securityLevel = .software
+        XCTAssertEqual(check(key, requirements), .notSupported)
+        key = valid
+        key.invalidatedByBiometricEnrollment = nil
+        XCTAssertEqual(check(key, requirements), .notSupported)
+        key = valid
+        key.allowsDeviceCredentials = true
+        XCTAssertEqual(check(key, requirements), .notSupported)
+        key = valid
+        key.unlockedDeviceRequired = nil
+        XCTAssertEqual(check(key, requirements), .notSupported)
+    }
+
     /// A context that answers the way a device in a given state would.
     private final class StubContext: LAContext {
         var failure: LAError.Code?

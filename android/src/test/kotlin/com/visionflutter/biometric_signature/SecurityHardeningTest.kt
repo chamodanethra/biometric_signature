@@ -18,6 +18,56 @@ class SecurityHardeningTest {
     @get:Rule val scratch = TemporaryFolder()
 
     @Test
+    fun `stored key guard rejects missing or incompatible properties before use`() {
+        val requirements = KeyUseRequirements(
+            authentication = true, hardware = true, unlocked = true,
+            enrollment = true, biometricOnly = true
+        )
+        val valid = KeyDescription(KeySecurityLevel.TRUSTED_ENVIRONMENT, true, true, false)
+        assertTrue(requirements.accepts(valid, true))
+        assertFalse(requirements.accepts(valid, null))
+        assertFalse(requirements.accepts(valid, false))
+        for (key in listOf(
+            KeyDescription.UNKNOWN,
+            valid.copy(requiresAuthentication = false),
+            valid.copy(invalidatedByBiometricEnrollment = false),
+            valid.copy(allowsDeviceCredentials = true),
+            valid.copy(allowsDeviceCredentials = null),
+            valid.copy(securityLevel = KeySecurityLevel.SOFTWARE),
+            valid.copy(securityLevel = null)
+        )) {
+            assertFalse(requirements.accepts(key, true))
+        }
+        val baseline = requirements.copy(hardware = false, unlocked = false, biometricOnly = false)
+        assertTrue(baseline.accepts(valid.copy(securityLevel = KeySecurityLevel.SOFTWARE), null))
+        assertFalse(baseline.accepts(valid.copy(allowsDeviceCredentials = true), null))
+    }
+
+    @Test
+    fun `unlock receipts are generation specific and removed during single and bulk erasure`() {
+        val dir = scratch.newFolder("receipts")
+        val receipts = UnlockReceipts(dir)
+        val first = byteArrayOf(1, 2)
+        val replacement = byteArrayOf(3, 4)
+        assertFalse(receipts.matches(null, first))
+        receipts.record(null, first) {}
+        receipts.record("named", replacement) {}
+        assertTrue(receipts.matches(null, first))
+        assertFalse(receipts.matches(null, replacement))
+        assertFalse(receipts.matches("named", first))
+        receipts.delete(null)
+        assertFalse(receipts.matches(null, first))
+        assertTrue(receipts.matches("named", replacement))
+        val marker = dir.listFiles()!!.single()
+        marker.copyTo(File(dir, marker.name + ".tmp"))
+        marker.writeBytes(byteArrayOf(1))
+        assertFalse(receipts.matches("named", replacement))
+        val unrelated = File(dir, "biometric_unlock.notes").apply { writeText("keep") }
+        receipts.deleteAll()
+        assertEquals(listOf(unrelated), dir.listFiles()!!.toList())
+    }
+
+    @Test
     fun `validateNewKeyAlias accepts default and safe aliases`() {
         assertNull(Constants.validateNewKeyAlias(null))
         assertNull(Constants.validateNewKeyAlias("payment_key"))
@@ -106,6 +156,43 @@ class SecurityHardeningTest {
         assertEquals(setOf(unrelated, other), dir.listFiles()!!.toSet())
         assertEquals("keep", unrelated.readText())
         assertEquals("notes", other.readText())
+    }
+
+    @Test
+    fun `bulk X-Wing cleanup wipes managed records, indexes, and temp files without following symlinks`() {
+        val dir = scratch.newFolder("xwing")
+        val record = File(dir, xWingRecordFilename("alice")).apply { writeBytes(ByteArray(64) { 0x42 }) }
+        val recordTmp = File(dir, "${record.name}.tmp").apply { writeBytes(ByteArray(64) { 0x43 }) }
+        val legacyDefault = File(dir, legacyXWingRecordFilename(null)!!).apply { writeText("legacy-default") }
+        val legacyNamed = File(dir, legacyXWingRecordFilename("bob")!!).apply { writeText("legacy-bob") }
+        val index = File(dir, xWingIndexFilename("alice")).apply { writeText("biometric_key_alice") }
+        val indexTmp = File(dir, "${index.name}.tmp").apply { writeText("biometric_key_alice") }
+        val unrelated = File(dir, "biometric_xwing_notes.txt").apply { writeText("keep") }
+
+        val target = if (File.separatorChar == '/') {
+            File(dir, "other").apply { writeText("keep-target") }
+        } else null
+        val link = if (target != null) {
+            File(dir, xWingRecordFilename("link")).also {
+                Files.createSymbolicLink(it.toPath(), target.toPath())
+            }
+        } else null
+
+        deleteAllXWingFiles(dir)
+
+        val expected = listOfNotNull(unrelated, target, link).toSet()
+        assertEquals(expected, dir.listFiles()!!.toSet())
+        assertFalse(record.exists())
+        assertFalse(recordTmp.exists())
+        assertFalse(legacyDefault.exists())
+        assertFalse(legacyNamed.exists())
+        assertFalse(index.exists())
+        assertFalse(indexTmp.exists())
+        assertEquals("keep", unrelated.readText())
+        if (target != null && link != null) {
+            assertTrue(Files.isSymbolicLink(link.toPath()))
+            assertEquals("keep-target", target.readText())
+        }
     }
 
     @Test

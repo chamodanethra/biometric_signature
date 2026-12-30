@@ -245,6 +245,7 @@ private enum InvalidationSetting {
 private enum KeyMetadata: String, CaseIterable {
     case deviceCredentials
     case requireAuthentication
+    case unlockedDevice
     case rsaPublicKey
     case rsaPadding
 
@@ -940,6 +941,30 @@ public class BiometricSignaturePlugin: NSObject, FlutterPlugin, BiometricSignatu
         }
     }
 
+    // Run on the same AppleKeyOperations queue as the subsequent use. Do
+    // not re-submit getKeyInfo to the queue or prompt to inspect a key.
+    private func keyUseFailure(_ alias: String?, _ requirements: KeyUseRequirements) -> BiometricError? {
+        var failure: BiometricError? = .notAvailable
+        runGetKeyInfo(keyAlias: alias, checkValidity: false, keyFormat: .base64) { result in
+            if case .success(let info) = result {
+                failure = Self.checkStoredKey(info, requirements)
+            }
+        }
+        return failure
+    }
+
+    static func checkStoredKey(_ info: KeyInfo, _ requirements: KeyUseRequirements) -> BiometricError? {
+        guard info.exists == true else { return .keyNotFound }
+        guard !requirements.authentication || info.requiresAuthentication == true,
+              !requirements.hardware || info.securityLevel == .secureEnclave,
+              !requirements.unlocked || info.unlockedDeviceRequired == true,
+              !requirements.enrollment || (info.invalidatedByBiometricEnrollment == true &&
+                                           info.allowsDeviceCredentials == false),
+              !requirements.biometricOnly || info.allowsDeviceCredentials == false
+        else { return .notSupported }
+        return nil
+    }
+
     private func runCreateSignatureInternal(
         dataToSign: Data,
         keyAlias: String?,
@@ -953,6 +978,11 @@ public class BiometricSignaturePlugin: NSObject, FlutterPlugin, BiometricSignatu
             try separateLegacyMetadata(keyAlias)
         } catch {
             completion(.success(SignatureResult(error: "Key metadata unavailable", code: .notAvailable)))
+            return
+        }
+        if let requirements = config?.keyUseRequirements,
+           let code = keyUseFailure(keyAlias, requirements) {
+            completion(.success(SignatureResult(error: "Required key properties could not be verified", code: code)))
             return
         }
         let state = xWingState(keyAlias)
@@ -1261,6 +1291,11 @@ public class BiometricSignaturePlugin: NSObject, FlutterPlugin, BiometricSignatu
             completion(.success(DecryptResult(error: "Key metadata unavailable", code: .notAvailable)))
             return
         }
+        if let requirements = config?.keyUseRequirements,
+           let code = keyUseFailure(keyAlias, requirements) {
+            completion(.success(DecryptResult(error: "Required key properties could not be verified", code: code)))
+            return
+        }
         let state = xWingState(keyAlias)
         if let failure = state.failure {
             completion(.success(DecryptResult(error: failure.message, code: failure.code)))
@@ -1435,7 +1470,8 @@ public class BiometricSignaturePlugin: NSObject, FlutterPlugin, BiometricSignatu
                 securityLevel: .secureEnclave,
                 requiresAuthentication: policy.requiresAuthentication,
                 invalidatedByBiometricEnrollment: policy.invalidatedByBiometricEnrollment,
-                allowsDeviceCredentials: policy.allowsDeviceCredentials
+                allowsDeviceCredentials: policy.allowsDeviceCredentials,
+                unlockedDeviceRequired: policy.unlockedDeviceRequired
             )))
             return
         }
@@ -1475,7 +1511,8 @@ public class BiometricSignaturePlugin: NSObject, FlutterPlugin, BiometricSignatu
                     securityLevel: .secureEnclave,
                     requiresAuthentication: policy.requiresAuthentication,
                     invalidatedByBiometricEnrollment: policy.invalidatedByBiometricEnrollment,
-                    allowsDeviceCredentials: policy.allowsDeviceCredentials
+                    allowsDeviceCredentials: policy.allowsDeviceCredentials,
+                    unlockedDeviceRequired: policy.unlockedDeviceRequired
                 )))
                 return
             }
@@ -1494,7 +1531,8 @@ public class BiometricSignaturePlugin: NSObject, FlutterPlugin, BiometricSignatu
                 securityLevel: .secureEnclave,
                 requiresAuthentication: policy.requiresAuthentication,
                 invalidatedByBiometricEnrollment: policy.invalidatedByBiometricEnrollment,
-                allowsDeviceCredentials: policy.allowsDeviceCredentials
+                allowsDeviceCredentials: policy.allowsDeviceCredentials,
+                unlockedDeviceRequired: policy.unlockedDeviceRequired
             )))
             return
         }
@@ -1516,7 +1554,8 @@ public class BiometricSignaturePlugin: NSObject, FlutterPlugin, BiometricSignatu
             securityLevel: .software,
             requiresAuthentication: policy.requiresAuthentication,
             invalidatedByBiometricEnrollment: policy.invalidatedByBiometricEnrollment,
-            allowsDeviceCredentials: policy.allowsDeviceCredentials
+            allowsDeviceCredentials: policy.allowsDeviceCredentials,
+            unlockedDeviceRequired: policy.unlockedDeviceRequired
         )))
     }
 
@@ -1526,14 +1565,18 @@ public class BiometricSignaturePlugin: NSObject, FlutterPlugin, BiometricSignatu
     private func keyPolicy(_ keyAlias: String?) -> (
         requiresAuthentication: Bool?,
         invalidatedByBiometricEnrollment: Bool?,
-        allowsDeviceCredentials: Bool?
+        allowsDeviceCredentials: Bool?,
+        unlockedDeviceRequired: Bool?
     ) {
         // Before 13.0 the explicit flag was absent. A Secure Enclave key
         // created with an access control can return the same accessibility
         // attribute for both interactive and silent keys. Preserve unknown.
         let required = RequireAuthenticationSetting.read(keyAlias)
-        guard required == true else { return (required, nil, nil) }
-        return (true, InvalidationSetting.load(keyAlias), DeviceCredentialsSetting.read(keyAlias))
+        guard required == true else {
+            let unlocked = try? AppleKeyPolicy.flag(KeyMetadata.unlockedDevice.read(keyAlias))
+            return (required, nil, nil, required == false ? unlocked : nil)
+        }
+        return (true, InvalidationSetting.load(keyAlias), DeviceCredentialsSetting.read(keyAlias), true)
     }
 
     func listKeyAliases(completion: @escaping (Result<[String?], Error>) -> Void) {
@@ -1996,7 +2039,9 @@ public class BiometricSignaturePlugin: NSObject, FlutterPlugin, BiometricSignatu
         guard (!biometryCurrentSet || DomainState.save(enrollment, for: keyAlias)),
               InvalidationSetting.save(biometryCurrentSet, userAlias: keyAlias),
               DeviceCredentialsSetting.save(keyAlias, allowsDeviceCredentials: useDeviceCredentials),
-              RequireAuthenticationSetting.save(keyAlias, requiresAuthentication: requireAuthentication) else {
+              RequireAuthenticationSetting.save(keyAlias, requiresAuthentication: requireAuthentication),
+              (requireAuthentication || secAccessible != kSecAttrAccessibleWhenUnlockedThisDeviceOnly ||
+               KeyMetadata.unlockedDevice.save(Data([1]), for: keyAlias)) else {
             completion(.success(KeyCreationResult(error: "Failed to record key policy", code: .unknown)))
             return
         }
@@ -2143,7 +2188,9 @@ public class BiometricSignaturePlugin: NSObject, FlutterPlugin, BiometricSignatu
         guard (!biometryCurrentSet || DomainState.save(enrollment, for: keyAlias)),
               InvalidationSetting.save(biometryCurrentSet, userAlias: keyAlias),
               DeviceCredentialsSetting.save(keyAlias, allowsDeviceCredentials: useDeviceCredentials),
-              RequireAuthenticationSetting.save(keyAlias, requiresAuthentication: requireAuthentication) else {
+              RequireAuthenticationSetting.save(keyAlias, requiresAuthentication: requireAuthentication),
+              (requireAuthentication || secAccessible != kSecAttrAccessibleWhenUnlockedThisDeviceOnly ||
+               KeyMetadata.unlockedDevice.save(Data([1]), for: keyAlias)) else {
             completion(.success(KeyCreationResult(error: "Failed to record key policy", code: .unknown)))
             return
         }

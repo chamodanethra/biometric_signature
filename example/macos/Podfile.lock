@@ -1,5 +1,5 @@
 PODS:
-  - biometric_signature (14.3.0):
+  - biometric_signature (14.4.0):
     - FlutterMacOS
   - FlutterMacOS (1.0.0)
 
@@ -14,7 +14,7 @@ EXTERNAL SOURCES:
     :path: Flutter/ephemeral
 
 SPEC CHECKSUMS:
-  biometric_signature: f73cb01a7aacf4c37494db5c5dd1a81ae6628d3e
+  biometric_signature: f569f0f9eb42076b44ca8167f3411724a86108c9
   FlutterMacOS: 8f6f14fa908a6fb3fba0cd85dbd81ec4b251fb24
 
 PODFILE CHECKSUM: 63c9c90cafd030c1e301ed8ecb1ebafa84e9c397

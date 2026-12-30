@@ -200,6 +200,7 @@ the key status screen, and see what the server then refuses. [More](secure_vault
 | Prompt texts (`promptSubtitle`, `promptDescription`, `cancelButtonText`) | ✓ | ✓ | ✓ | ✓ |
 | `keyInvalidated` / `keyNotFound` recovery | ✓ | ✓ | ✓ | ✓ |
 | `authenticationType` | ✓ | ✓ | ✓ | ✓ |
+| Regional policies, consent, `exportKeyInventory`, `eraseAllUserData` | ✓ | | | |
 
 The Explorer also covers every `KeyFormat`, `SignatureFormat` and `PayloadFormat`, and every
 `BiometricError`.

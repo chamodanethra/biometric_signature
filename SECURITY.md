@@ -12,8 +12,8 @@ upgrading to the latest patch/minor version is the recommended remediation path.
 
 | Version | Supported |
 | ------- | --------- |
-| `14.3.x` | Yes |
-| `< 14.3.0` | No (upgrade to the latest `14.3.x` release) |
+| `14.4.x` | Yes |
+| `< 14.4.0` | No (upgrade to the latest `14.4.x` release) |
 
 > **X-Wing post-quantum preview:** `DecryptionAlgorithm.xWing` implements
 > `draft-connolly-cfrg-xwing-kem-11` (an IETF Internet-Draft, not yet a
@@ -110,10 +110,19 @@ bash tool/check_security_supply_chain.sh --sbom sbom.cdx.json
 ```
 
 Note that `biometric_signature` is a Flutter client plugin library, not a
-standalone certified Cardholder Data Environment (CDE) or validated payment
-application. See [doc/PCI_DSS_COMPLIANCE.md](doc/PCI_DSS_COMPLIANCE.md) for
-the PCI DSS v4.0.1 requirement mapping, cryptographic inventory, shared
-responsibility matrix, known limitations, and hardened integration checklist.
+standalone certified Cardholder Data Environment (CDE), data controller, or
+data processor. See:
+
+- [doc/PCI_DSS_COMPLIANCE.md](doc/PCI_DSS_COMPLIANCE.md) — PCI DSS v4.0.1
+  requirement mapping, cryptographic inventory, shared responsibility matrix,
+  known limitations, and hardened integration checklist.
+- [doc/GDPR_COMPLIANCE.md](doc/GDPR_COMPLIANCE.md) — GDPR alignment mapping,
+  Art. 9 hardware isolation analysis, shared responsibility matrix, DPIA
+  inputs, and consent/inventory/erasure helper guidance.
+- [doc/REGIONAL_COMPLIANCE.md](doc/REGIONAL_COMPLIANCE.md) — worldwide region
+  mappings, composable framework overlays, and custom policy composition.
+
 Downstream integrators remain responsible for committing lockfiles, generating
 full application SBOMs, performing server-side verification, and satisfying
-applicable PCI DSS v4.0.1 / PCI SSF assessment requirements.
+applicable PCI DSS v4.0.1 / PCI SSF, GDPR, and regional regulatory
+requirements.

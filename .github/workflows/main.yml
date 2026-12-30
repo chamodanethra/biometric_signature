@@ -44,6 +44,23 @@ jobs:
           c++ -std=c++17 -Wall -Wextra -Werror -pedantic -pthread tool/windows_alias_index_tests.cpp -o "$RUNNER_TEMP/alias_tests"
           "$RUNNER_TEMP/alias_tests"
 
+  windows:
+    name: Windows plugin and Explorer (MSVC and WinRT)
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: subosito/flutter-action@v2
+        with:
+          # Flutter 3.35 selects the VS 2019 generator for Visual Studio 2026.
+          flutter-version: '3.41.8'
+          channel: 'stable'
+      - name: Compile the native plugin in a Windows host app
+        working-directory: example
+        run: flutter build windows --debug
+
   examples:
     name: examples (${{ matrix.package }})
     runs-on: ubuntu-latest

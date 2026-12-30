@@ -118,6 +118,7 @@ List<ResultField> resultFields(Object? result) {
       add('decryptionAlgorithm', r.decryptionAlgorithm);
       add('securityLevel', r.securityLevel);
       add('requiresAuthentication', r.requiresAuthentication);
+      add('unlockedDeviceRequired', r.unlockedDeviceRequired);
       add('invalidatedByBiometricEnrollment',
           r.invalidatedByBiometricEnrollment);
       add('allowsDeviceCredentials', r.allowsDeviceCredentials);
@@ -133,6 +134,21 @@ List<ResultField> resultFields(Object? result) {
       add('code', r.code);
       add('error', r.error);
       add('authenticationType', r.authenticationType);
+    case final ComplianceKeyInventory r:
+      add('region', r.region.code);
+      add('biometricDataStoredByPlugin', r.biometricDataStoredByPlugin);
+      add('keyCount', r.keys.length);
+      if (r.maxKeyRetentionAdvisory != null) {
+        add('maxKeyRetentionAdvisoryDays', r.maxKeyRetentionAdvisory!.inDays);
+      }
+    case final DataErasureReceipt r:
+      add('region', r.region.code);
+      add('scope', r.scope);
+      add('deleteSucceeded', r.deleteSucceeded);
+      add('verifiedRemoved', r.verifiedRemoved);
+      add('priorKeyCount', r.priorKeyCount);
+      add('remainingKeyCount', r.remainingKeyCount);
+      add('consentRevoked', r.consentRevoked);
     case final List<String?> r:
       fields.add(ResultField(
         'aliases',

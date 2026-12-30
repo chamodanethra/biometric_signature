@@ -214,6 +214,68 @@ switch (signed.code) {
 `getKeyInfo(keyAlias: ..., checkValidity: true)` reports missing (`exists: false`) and
 invalidated (`isValid: false`) keys without a prompt — call it on launch.
 
+## 8. Regional compliance & GDPR
+
+These APIs need 14.4.0 or later. Configure the regional policy in each isolate
+that uses the plugin. This single-account example uses in-memory grants.
+
+```dart
+import 'package:biometric_signature/biometric_signature.dart';
+
+void main() {
+  WidgetsFlutterBinding.ensureInitialized();
+  const regionCode = String.fromEnvironment(
+    'COMPLIANCE_REGION',
+    defaultValue: 'EU',
+  );
+  BiometricSignature.initialize(
+    ComplianceConfig.forRegionCode(
+      regionCode,
+      additionalFrameworks: const {ComplianceFramework.pciDss},
+      consentScope: ConsentScope(
+        purpose: 'biometric_authentication',
+        consentVersion: 'v1',
+      ),
+      auditSink: (event) {
+        // Zero-PII audit event (never contains raw aliases, keys, or payloads).
+        debugPrint(event.toJson().toString());
+      },
+    ),
+  );
+  runApp(const MyApp());
+}
+```
+
+Call this only after the user accepts the matching notice. For production use a
+durable verifier and propagate withdrawal to all isolates.
+
+```dart
+void onUserAccepted() {
+  BiometricSignature.recordConsent(
+    BiometricConsentRecord(
+      consentVersion: 'v1',
+      purpose: 'biometric_authentication',
+      region: BiometricSignature.complianceConfig.region,
+    ),
+  );
+}
+```
+
+Inspection and deletion are separate user actions. Inventory covers all aliases.
+For account removal, revoke the affected consent and remove only the account's
+keys. Reserve `eraseAllUserData` for a confirmed reset across **all** accounts.
+
+```dart
+Future<ComplianceKeyInventory> inspectKeys() =>
+    BiometricSignature().exportKeyInventory();
+
+Future<void> removeKey(String alias, {required bool confirmed}) async {
+  if (!confirmed) return;
+  final receipt = await BiometricSignature().eraseKeyData(keyAlias: alias);
+  if (!receipt.verifiedRemoved) throw StateError('Key removal incomplete');
+}
+```
+
 ## Scenario apps
 
 Each runs a mock server in-process so you can watch (and tamper with) what a backend checks.

@@ -59,17 +59,17 @@ private val INDEX_NAME = Regex("""biometric_xwing\.[0-9a-f]{64}\.alias""")
 
 // A dot before the digest keeps new names disjoint from *every* old user
 // alias. Include the signing key's namespace to distinguish null from "".
-private fun xWingAliasId(userAlias: String?): String =
+internal fun storedAliasId(userAlias: String?): String =
     MessageDigest.getInstance("SHA-256")
         .digest(Constants.biometricKeyAlias(userAlias).toByteArray(Charsets.UTF_8))
         .joinToString("") { (it.toInt() and 0xff).toString(16).padStart(2, '0') }
 
-internal fun xWingWrapKeyAlias(userAlias: String?) = WRAP_PREFIX + xWingAliasId(userAlias)
-internal fun xWingBindingAlias(userAlias: String?) = BINDING_PREFIX + xWingAliasId(userAlias)
+internal fun xWingWrapKeyAlias(userAlias: String?) = WRAP_PREFIX + storedAliasId(userAlias)
+internal fun xWingBindingAlias(userAlias: String?) = BINDING_PREFIX + storedAliasId(userAlias)
 internal fun xWingRecordFilename(userAlias: String?) =
-    "$X_WING_RECORD_FILE_PREFIX.${xWingAliasId(userAlias)}.bin"
+    "$X_WING_RECORD_FILE_PREFIX.${storedAliasId(userAlias)}.bin"
 internal fun xWingIndexFilename(userAlias: String?) =
-    "$X_WING_RECORD_FILE_PREFIX.${xWingAliasId(userAlias)}.alias"
+    "$X_WING_RECORD_FILE_PREFIX.${storedAliasId(userAlias)}.alias"
 
 internal fun isXWingIndexFile(name: String): Boolean = INDEX_NAME.matches(name)
 

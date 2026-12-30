@@ -760,6 +760,7 @@ class KeyInfo {
     this.requiresAuthentication,
     this.invalidatedByBiometricEnrollment,
     this.allowsDeviceCredentials,
+    this.unlockedDeviceRequired,
   });
 
   /// Whether any biometric key exists on the device.
@@ -849,6 +850,10 @@ class KeyInfo {
   /// the setting.
   bool? allowsDeviceCredentials;
 
+  /// Whether the platform can confirm the key requires an unlocked device.
+  /// Null when the setting is unknown.
+  bool? unlockedDeviceRequired;
+
   List<Object?> _toList() {
     return <Object?>[
       exists,
@@ -863,6 +868,7 @@ class KeyInfo {
       requiresAuthentication,
       invalidatedByBiometricEnrollment,
       allowsDeviceCredentials,
+      unlockedDeviceRequired,
     ];
   }
 
@@ -886,6 +892,7 @@ class KeyInfo {
       requiresAuthentication: result[9] as bool?,
       invalidatedByBiometricEnrollment: result[10] as bool?,
       allowsDeviceCredentials: result[11] as bool?,
+      unlockedDeviceRequired: result[12] as bool?,
     );
   }
 
@@ -1211,6 +1218,7 @@ class CreateSignatureConfig {
     this.cancelButtonText,
     this.allowDeviceCredentials,
     this.fallbackButtonText,
+    this.keyUseRequirements,
   });
 
   /// [Android] Subtitle text for the biometric prompt.
@@ -1238,6 +1246,9 @@ class CreateSignatureConfig {
   /// legacy RSA migration.
   String? fallbackButtonText;
 
+  /// Set by the compliance layer for checks inside the native key operation.
+  KeyUseRequirements? keyUseRequirements;
+
   List<Object?> _toList() {
     return <Object?>[
       promptSubtitle,
@@ -1245,6 +1256,7 @@ class CreateSignatureConfig {
       cancelButtonText,
       allowDeviceCredentials,
       fallbackButtonText,
+      keyUseRequirements,
     ];
   }
 
@@ -1260,6 +1272,7 @@ class CreateSignatureConfig {
       cancelButtonText: result[2] as String?,
       allowDeviceCredentials: result[3] as bool?,
       fallbackButtonText: result[4] as String?,
+      keyUseRequirements: result[5] as KeyUseRequirements?,
     );
   }
 
@@ -1293,6 +1306,7 @@ class DecryptConfig {
     this.info,
     this.fallbackButtonText,
     this.allowLegacyRsaPkcs1,
+    this.keyUseRequirements,
   });
 
   /// [Android] Subtitle text for the biometric prompt.
@@ -1340,6 +1354,9 @@ class DecryptConfig {
   /// for legacy keys, reducing exposure to padding-oracle attacks.
   bool? allowLegacyRsaPkcs1;
 
+  /// Set by the compliance layer for checks inside the native key operation.
+  KeyUseRequirements? keyUseRequirements;
+
   List<Object?> _toList() {
     return <Object?>[
       promptSubtitle,
@@ -1349,6 +1366,7 @@ class DecryptConfig {
       info,
       fallbackButtonText,
       allowLegacyRsaPkcs1,
+      keyUseRequirements,
     ];
   }
 
@@ -1366,6 +1384,7 @@ class DecryptConfig {
       info: result[4] as Uint8List?,
       fallbackButtonText: result[5] as String?,
       allowLegacyRsaPkcs1: result[6] as bool?,
+      keyUseRequirements: result[7] as KeyUseRequirements?,
     );
   }
 
@@ -1552,6 +1571,69 @@ class SimplePromptResult {
   int get hashCode => Object.hashAll(_toList());
 }
 
+/// Opt-in checks on the stored key before signing or decrypting.
+/// A missing requirement object preserves the original native behavior.
+class KeyUseRequirements {
+  KeyUseRequirements({
+    required this.authentication,
+    required this.hardware,
+    required this.unlocked,
+    required this.enrollment,
+    required this.biometricOnly,
+  });
+
+  bool authentication;
+
+  bool hardware;
+
+  bool unlocked;
+
+  bool enrollment;
+
+  bool biometricOnly;
+
+  List<Object?> _toList() {
+    return <Object?>[
+      authentication,
+      hardware,
+      unlocked,
+      enrollment,
+      biometricOnly,
+    ];
+  }
+
+  Object encode() {
+    return _toList();
+  }
+
+  static KeyUseRequirements decode(Object result) {
+    result as List<Object?>;
+    return KeyUseRequirements(
+      authentication: result[0]! as bool,
+      hardware: result[1]! as bool,
+      unlocked: result[2]! as bool,
+      enrollment: result[3]! as bool,
+      biometricOnly: result[4]! as bool,
+    );
+  }
+
+  @override
+  // ignore: avoid_equals_and_hash_code_on_mutable_classes
+  bool operator ==(Object other) {
+    if (other is! KeyUseRequirements || other.runtimeType != runtimeType) {
+      return false;
+    }
+    if (identical(this, other)) {
+      return true;
+    }
+    return _deepEquals(encode(), other.encode());
+  }
+
+  @override
+  // ignore: avoid_equals_and_hash_code_on_mutable_classes
+  int get hashCode => Object.hashAll(_toList());
+}
+
 class _PigeonCodec extends StandardMessageCodec {
   const _PigeonCodec();
   @override
@@ -1622,6 +1704,9 @@ class _PigeonCodec extends StandardMessageCodec {
     } else if (value is SimplePromptResult) {
       buffer.putUint8(149);
       writeValue(buffer, value.encode());
+    } else if (value is KeyUseRequirements) {
+      buffer.putUint8(150);
+      writeValue(buffer, value.encode());
     } else {
       super.writeValue(buffer, value);
     }
@@ -1683,6 +1768,8 @@ class _PigeonCodec extends StandardMessageCodec {
         return SimplePromptConfig.decode(readValue(buffer)!);
       case 149:
         return SimplePromptResult.decode(readValue(buffer)!);
+      case 150:
+        return KeyUseRequirements.decode(readValue(buffer)!);
       default:
         return super.readValueOfType(type, buffer);
     }

@@ -28,6 +28,7 @@ Key protection depends on the platform and algorithm. See [Key security level an
 - **Key Overwrite Protection:** Prevent accidental key replacement with `failIfExists` option.
 - **Key Invalidation:** Keys can be bound to biometric enrollment state (fingerprint/Face ID changes).
 - **Device Credentials:** Optional PIN/Pattern/Password fallback on Android.
+- **Regional Policies (optional):** Presets for 23 regions and overlays such as PCI DSS and PSD2 set stricter key defaults, check consent and report audit events. They are technical guardrails and don't certify compliance. See [Regional policies](#regional-policies).
 - **Simple Prompt (No Crypto):** Verify user presence without key operations. Supports device-credential fallback and Android biometric strength selection.
 
 
@@ -182,14 +183,53 @@ Any of these can have an **X-Wing decryption key** beside it (created with `Decr
 
     Verification **must not** be performed on the client.
 
-### PCI DSS v4.0.1 and security guidance
+### Compliance and security guidance
 
 `biometric_signature` is a client-side Flutter plugin. Using it does not
-establish PCI compliance for an application or its operating environment.
+establish PCI DSS, GDPR, or other regulatory compliance for an application or
+its operating environment.
+
+Regional policies are optional and need 14.4.0 or later. Existing clients keep
+their defaults until they opt in. Initialize each isolate that uses the plugin,
+or route calls through one configured isolate. [Regional policies](#regional-policies)
+lists the API.
+
+```dart
+void configurePayments(String subjectId, ConsentVerifier verifyGrant) {
+  BiometricSignature.initialize(
+    ComplianceConfig.forRegionCode(
+      'EU',
+      additionalFrameworks: const {ComplianceFramework.pciDss},
+      consentScope: ConsentScope(
+        purpose: 'payments',
+        consentVersion: 'v1',
+        pseudonymousSubjectId: subjectId,
+      ),
+      consentVerifier: verifyGrant,
+    ),
+  );
+}
+```
+
+Obtain and persist consent before enrollment. The verifier must return a current
+record for the matching region, purpose, account and notice. Without a verifier,
+`recordConsent` stores a grant in the current isolate only. Existing keys must
+meet the active policy before signing or decryption. Plan for key rotation and
+check [platform limits](doc/REGIONAL_COMPLIANCE.md#deploying-a-stricter-policy)
+before enabling a preset.
 
 - **[`doc/PCI_DSS_COMPLIANCE.md`](doc/PCI_DSS_COMPLIANCE.md)** — PCI DSS
   v4.0.1 requirement mapping, cryptographic and software inventories,
   shared responsibilities, known limitations and an integration checklist.
+- **[`doc/GDPR_COMPLIANCE.md`](doc/GDPR_COMPLIANCE.md)** — non-controller /
+  non-processor scope disclaimer, Art. 9 hardware isolation analysis,
+  article-by-article mapping (incl. consent, `exportKeyInventory`, and
+  verified `eraseKeyData` / `eraseAllUserData`), DPIA inputs, and integration
+  guide.
+- **[`doc/REGIONAL_COMPLIANCE.md`](doc/REGIONAL_COMPLIANCE.md)** — global
+  jurisdiction matrix, ISO-3166 code mappings, composable framework overlays
+  (`pciDss`, `psd2Sca`, `hipaa`, `nist80063Aal3`, and regional presets),
+  strictest-wins composition, and custom policy guide.
 - **[`SECURITY.md`](SECURITY.md)** — private vulnerability disclosure policy,
   supported versions, target SLAs, X-Wing preview scope, and supply-chain
   verification instructions (`bash tool/check_security_supply_chain.sh --sbom sbom.cdx.json`).
@@ -443,7 +483,7 @@ To get started with Biometric Signature, follow these steps:
 
 ```yaml
 dependencies:
-  biometric_signature: ^14.3.0
+  biometric_signature: ^14.4.0
 ```
 
 |             | Android | iOS   | macOS  | Windows |
@@ -454,8 +494,9 @@ Minimum Flutter SDK: `3.24.5` (Dart `3.5.0`).
 
 ML-DSA keys need Android 17, iOS 26 or macOS 26 (see [Key Types](#key-types)). Older systems report those key types as unsupported. For X-Wing, see [Enabling X-Wing](#enabling-x-wing).
 
-Before updating an existing app, read [Upgrading to 14.3](#upgrading-to-143): Android apps need
-newer SDK and build tool versions. For 13.x, see [Migrating from v13 to v14](#migrating-from-v13-to-v14).
+Before updating an existing app, read [Upgrading to 14.4](#upgrading-to-144). From 14.2 or earlier,
+start with [Upgrading to 14.3](#upgrading-to-143): Android apps need newer SDK and build tool
+versions. For 13.x, see [Migrating from v13 to v14](#migrating-from-v13-to-v14).
 
 #### Required Android build configuration
 
@@ -1661,7 +1702,7 @@ If an Android build lacks the X-Wing provider, an intact pair still reports `dec
   - `publicKey`: The signing public key.
   - `decryptingPublicKey`: The separate decryption key, when there is one.
   - `attestationCertificateChain`: Attestation chain of a key created with `attestationChallenge` (Android only; `null` for unattested keys).
-  - `securityLevel`, `requiresAuthentication`, `invalidatedByBiometricEnrollment`, `allowsDeviceCredentials`: where the key lives and what it takes to use it; see below.
+  - `securityLevel`, `requiresAuthentication`, `invalidatedByBiometricEnrollment`, `allowsDeviceCredentials`, `unlockedDeviceRequired`: where the key lives and what it takes to use it; see below.
 
 ```dart
 final info = await biometricSignature.getKeyInfo(
@@ -1699,13 +1740,14 @@ check during replacement can therefore leave the alias without a key. Rotate
 under a fresh alias with `failIfExists: true` and verify the new key before
 retiring its predecessor.
 
-The other three fields report the key's **effective** policy, which can differ from what `CreateKeysConfig` asked for:
+The other fields report the key's **effective** policy, which can differ from what `CreateKeysConfig` asked for:
 
 - `requiresAuthentication`: `false` for keys created with `requireAuthentication: false`. Always `true` on Windows.
 - `invalidatedByBiometricEnrollment` indicates whether the key is tied to biometric enrollment. It is false when Android API 30+ or Apple keys accept device credentials.
 - `allowsDeviceCredentials`: whether the device PIN, pattern or passcode can unlock the key. Android 10 and older can't bind a key to both a biometric and the device credential, so `useDeviceCredentials` is ignored there and this is `false`.
+- `unlockedDeviceRequired`: whether the key works only while the device is unlocked, or `null` if the platform can't tell. Android reports it from 36.1. On older versions it is `true` for keys created with the option by 14.4.0 or later, and `null` for all others. On iOS and macOS it is `true` for every key that needs authentication, and on Windows it is always `true`.
 
-The last two are `null` when the key needs no authentication and on Windows. On iOS/macOS they can also be `null` for keys created by older plugin versions that didn't record them. If a legacy Apple key's authentication policy cannot be verified, `requiresAuthentication` is `null` and a successful signature or decryption can report `authenticationType: unknown`.
+`invalidatedByBiometricEnrollment` and `allowsDeviceCredentials` are `null` when the key needs no authentication and on Windows. On iOS/macOS they can also be `null` for keys created by older plugin versions that didn't record them. If a legacy Apple key's authentication policy cannot be verified, `requiresAuthentication` is `null` and a successful signature or decryption can report `authenticationType: unknown`.
 
 A server that requires StrongBox or the TEE should not rely on `securityLevel` alone: a modified client can report anything. Use [Hardware Key Attestation](#hardware-key-attestation) for proof.
 
@@ -1777,6 +1819,24 @@ if (result.success == true) {
   print('Failed: ${result.code} - ${result.error}');
 }
 ```
+
+### Regional policies
+
+Optional, from 14.4.0. Without a configuration every call behaves as described above.
+The [regional guide](doc/REGIONAL_COMPLIANCE.md) lists the presets, overlays and limits.
+
+| API | What it does |
+|-----|--------------|
+| `ComplianceConfig.forRegionCode(code)`, `.forRegion(region)`, `.custom(...)` | Selects a policy. Add overlays with `additionalFrameworks`, such as `ComplianceFramework.pciDss`. Unknown codes throw `FormatException` |
+| `BiometricSignature.initialize(config)` | Sets the default policy for this isolate |
+| `BiometricSignature(complianceConfig: config)` | Sets the policy for one client, for example one per account |
+| `BiometricSignature.recordConsent(record, config: ...)`, `.revokeConsent(...)`, `.activeConsent(...)` | Manage consent kept in memory. Use a `consentVerifier` in the configuration to read it from your own records |
+| `validateCreateKeys(...)` | Checks key options against the policy without creating a key |
+| `exportKeyInventory(...)` | Describes the stored keys without their aliases |
+| `eraseKeyData(...)`, `eraseAllUserData(...)` | Delete one key, or every key and recorded consent on the device, and confirm the result |
+
+Under a policy, a request that breaks a rule or lacks consent returns `invalidInput`, and an
+existing key without the required properties returns `notSupported`. Neither shows a prompt.
 
 ---
 
@@ -2423,3 +2483,29 @@ Then check these changes:
   from `0–9`, `A–F` and `a–f`. Use at most 65,535 bytes for `DecryptConfig.info`.
 - Invalid input returns `invalidInput` before a prompt. Handle failures by
   error code because native error messages now omit more internal details.
+
+#### Upgrading to 14.4
+
+From 14.2 or earlier, make the [14.3 changes](#upgrading-to-143) first.
+
+- Rebuild the app so the Dart and native message definitions match. Existing
+  keys, aliases, storage formats and defaults stay the same.
+- Classes that `implements BiometricSignature` need `validateCreateKeys`,
+  `exportKeyInventory`, `eraseKeyData` and `eraseAllUserData`.
+
+[Regional policies](#regional-policies) are off until you configure one. Before
+you enable a preset:
+
+- Decide which isolates and accounts it covers, and where consent is stored.
+- Check your existing keys with `getKeyInfo`. A policy never changes a key. One
+  that doesn't meet it returns `notSupported` without a prompt. Create the
+  replacement under a new alias with `failIfExists: true`, verify it and migrate
+  any data before you delete the old key.
+- Prepare your server for ML-DSA-65 and ECDSA P-256 keys, or set `keyTypes`. A
+  preset prefers these types over the usual RSA-2048 default.
+- Plan a fallback for Windows, whose keys can't meet a regional preset, and for
+  regions without one. `forRegionCode` throws `FormatException` for those.
+
+See the [regional guide](doc/REGIONAL_COMPLIANCE.md#deploying-a-stricter-policy) for
+platform limits and the [GDPR example](doc/GDPR_COMPLIANCE.md#6-hardened-gdpr-integration-guide)
+for separate enrollment and removal actions.

@@ -38,6 +38,12 @@ add_library(${PLUGIN_NAME} SHARED
 # Instead, apply settings manually with exceptions enabled.
 target_compile_features(${PLUGIN_NAME} PUBLIC cxx_std_17)
 if(MSVC)
+  # With MSVC 14.50+ use standard coroutines for C++/WinRT. The experimental
+  # coroutine header in C++17 mode triggers STL1011 on newer toolsets.
+  # Keep the public requirement and older compilers on C++17.
+  if(MSVC_VERSION GREATER_EQUAL 1950)
+    target_compile_features(${PLUGIN_NAME} PRIVATE cxx_std_20)
+  endif()
   target_compile_options(${PLUGIN_NAME} PRIVATE
     /W4 /WX /wd"4100"
     /EHsc

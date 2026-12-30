@@ -1110,6 +1110,46 @@ void main() {
     const channelPrefix =
         'dev.flutter.pigeon.biometric_signature.BiometricSignatureApi';
 
+    test('14.3.0 channel message tags remain stable', () {
+      final messages = <Object, int>{
+        CreateKeysConfig(): 145,
+        CreateSignatureConfig(): 146,
+        DecryptConfig(): 147,
+        SimplePromptConfig(): 148,
+        SimplePromptResult(): 149,
+      };
+      for (final entry in messages.entries) {
+        expect(codec.encodeMessage(entry.key)!.getUint8(0), entry.value,
+            reason: entry.key.runtimeType.toString());
+      }
+    });
+
+    test('stored key requirements are optional and survive the channel codec',
+        () {
+      T roundTrip<T>(T value) =>
+          codec.decodeMessage(codec.encodeMessage(value)) as T;
+      final requirements = KeyUseRequirements(
+          authentication: true,
+          hardware: true,
+          unlocked: false,
+          enrollment: true,
+          biometricOnly: false);
+      expect(roundTrip(CreateSignatureConfig()).keyUseRequirements, isNull);
+      expect(roundTrip(DecryptConfig()).keyUseRequirements, isNull);
+      expect(
+          roundTrip(CreateSignatureConfig(keyUseRequirements: requirements))
+              .keyUseRequirements,
+          requirements);
+      expect(
+          roundTrip(DecryptConfig(keyUseRequirements: requirements))
+              .keyUseRequirements,
+          requirements);
+      expect(
+          roundTrip(KeyInfo(exists: true, unlockedDeviceRequired: true))
+              .unlockedDeviceRequired,
+          isTrue);
+    });
+
     test('fallback labels round-trip for every prompt configuration', () {
       T roundTrip<T>(T config) =>
           codec.decodeMessage(codec.encodeMessage(config)) as T;
@@ -1187,6 +1227,8 @@ void main() {
     tearDown(() {
       for (final method in [
         'createKeys',
+        'createSignature',
+        'createSignatureFromBytes',
         'getKeyInfo',
         'biometricAuthAvailable',
         'listKeyAliases',
@@ -1197,6 +1239,61 @@ void main() {
       ]) {
         messenger().setMockMessageHandler('$channelPrefix.$method', null);
       }
+    });
+
+    test('only opted-in clients send stored key checks on all four methods',
+        () async {
+      final received = <KeyUseRequirements?>[];
+      for (final method in [
+        'createSignature',
+        'createSignatureFromBytes',
+        'decrypt',
+        'decryptBytes',
+      ]) {
+        messenger().setMockMessageHandler('$channelPrefix.$method',
+            (message) async {
+          final args = codec.decodeMessage(message)! as List<Object?>;
+          final signing = method.startsWith('createSignature');
+          final config = args[method == 'decrypt' ? 3 : 2];
+          received.add(signing
+              ? (config as CreateSignatureConfig?)?.keyUseRequirements
+              : (config as DecryptConfig?)?.keyUseRequirements);
+          return codec.encodeMessage(<Object?>[
+            if (signing)
+              SignatureResult(code: BiometricError.success)
+            else
+              DecryptResult(code: BiometricError.success),
+          ]);
+        });
+      }
+      Future<void> exercise(BiometricSignature client) async {
+        final bytes = Uint8List.fromList([1]);
+        await client.createSignature(payload: 'text');
+        await client.createSignatureFromBytes(payload: bytes);
+        await client.decrypt(
+            payload: 'YQ==', payloadFormat: PayloadFormat.base64);
+        await client.decryptBytes(payload: bytes);
+      }
+
+      await exercise(BiometricSignature());
+      expect(received, [null, null, null, null]);
+      received.clear();
+      await exercise(BiometricSignature(
+        complianceConfig: ComplianceConfig.forRegion(
+          ComplianceRegion.unrestricted,
+          additionalFrameworks: {ComplianceFramework.nist80063Aal3},
+        ),
+      ));
+      expect(received, hasLength(4));
+      expect(
+          received,
+          everyElement(KeyUseRequirements(
+            authentication: true,
+            hardware: true,
+            unlocked: true,
+            enrollment: true,
+            biometricOnly: true,
+          )));
     });
 
     test('createKeys sends attestationChallenge and decodes the chain',

@@ -128,6 +128,7 @@ class ExplorerState extends ChangeNotifier {
     this.api = TracedApi(api ?? BiometricSignature(), log,
         onKeysChanged: _noteKeysChanged);
     probeAliasText.addListener(_onProbeChanged);
+    compliance = ComplianceController(this);
     device = DeviceController(this);
     keys = KeysController(this);
     sign = SignController(this);
@@ -145,6 +146,9 @@ class ExplorerState extends ChangeNotifier {
 
   /// Verifies attestation chains for display.
   final AttestationInspector inspectAttestation;
+
+  /// Regional compliance, consent, audit log, inventory export and erasure.
+  late final ComplianceController compliance;
 
   /// Device screen.
   late final DeviceController device;
@@ -299,6 +303,7 @@ class ExplorerState extends ChangeNotifier {
   @override
   void dispose() {
     for (final c in <ChangeNotifier>[
+      compliance,
       device,
       keys,
       sign,
