@@ -1,0 +1,213 @@
+# Regional Compliance & Policy Composition Guide
+
+> This guide documents the regional presets, ISO-3166 region mappings,
+> composable framework overlays, and custom policy API in
+> `biometric_signature` **14.3.0**. These controls provide technical guardrails
+> aligned to regional privacy and security standards; they do **not**
+> constitute legal advice or certify compliance in any jurisdiction.
+
+See [`GDPR_COMPLIANCE.md`](GDPR_COMPLIANCE.md) for the GDPR article-by-article
+mapping and DPIA inputs, [`PCI_DSS_COMPLIANCE.md`](PCI_DSS_COMPLIANCE.md) for
+the PCI DSS v4.0.1 requirement mapping and cryptographic inventory, and
+[`../SECURITY.md`](../SECURITY.md) for disclosure and supply-chain checks.
+
+---
+
+## 1. Worldwide Region Matrix (`ComplianceRegion`)
+
+`ComplianceRegion.fromCode(code)` trims and upper-cases input and **throws
+`FormatException` on unknown codes** (fail-closed).
+`ComplianceRegion.tryFromCode(code)` returns `null` for unknown codes.
+
+| `ComplianceRegion` | Canonical `.code` | Accepted Input Codes (`fromCode` / `forRegionCode`) | Default `ComplianceFramework` | Baseline Enforcement Flags | Retention Advisory |
+| --- | --- | --- | --- | --- | --- |
+| `unrestricted` | `UNRESTRICTED` | `UNRESTRICTED`, `GLOBAL`, `NONE` | *(none)* | All `false` (100% legacy behavior; fast path when `auditSink == null`) | `null` |
+| `eu` | `EU` | **EU-27:** `AT`, `BE`, `BG`, `HR`, `CY`, `CZ`, `DK`, `EE`, `FI`, `FR`, `DE`, `GR`, `HU`, `IE`, `IT`, `LV`, `LT`, `LU`, `MT`, `NL`, `PL`, `PT`, `RO`, `SK`, `SI`, `ES`, `SE`<br>**EEA (non-EU):** `IS`, `LI`, `NO`<br>**Aliases:** `EU`, `EEA` | `gdpr` | Privacy baseline\* | `null` |
+| `uk` | `GB` | `GB`, `UK` | `ukGdpr` | Privacy baseline\* | `null` |
+| `switzerland` | `CH` | `CH` | `fadp` (FADP / revDSG) | Privacy baseline\* | `null` |
+| `us` | `US` | `US` + 50 states (`US-AL`, `US-AK`, `US-AZ`, `US-AR`, `US-CA`, `US-CO`, `US-CT`, `US-DE`, `US-FL`, `US-GA`, `US-HI`, `US-ID`, `US-IL`, `US-IN`, `US-IA`, `US-KS`, `US-KY`, `US-LA`, `US-ME`, `US-MD`, `US-MA`, `US-MI`, `US-MN`, `US-MS`, `US-MO`, `US-MT`, `US-NE`, `US-NV`, `US-NH`, `US-NJ`, `US-NM`, `US-NY`, `US-NC`, `US-ND`, `US-OH`, `US-OK`, `US-OR`, `US-PA`, `US-RI`, `US-SC`, `US-SD`, `US-TN`, `US-TX`, `US-UT`, `US-VT`, `US-VA`, `US-WA`, `US-WV`, `US-WI`, `US-WY`) + `US-DC`, `US-AS`, `US-GU`, `US-MP`, `US-PR`, `US-VI` | `ccpaCpra`, `bipa` *(see subdivision notes below)* | Privacy baseline\* | **1095 days** (3 years) for `US` / `US-IL` / most states; `null` for `US-CA` |
+| `canada` | `CA` | `CA`, `CA-QC` | `pipeda` | Privacy baseline\* | `null` |
+| `brazil` | `BR` | `BR` | `lgpd` | Privacy baseline\* | `null` |
+| `india` | `IN` | `IN` | `dpdp` | Privacy baseline\* | `null` |
+| `singapore` | `SG` | `SG` | `pdpa` | Privacy baseline\* | `null` |
+| `japan` | `JP` | `JP` | `appi` | Privacy baseline\* | `null` |
+| `southKorea` | `KR` | `KR` | `pipa` | Privacy baseline\* | `null` |
+| `australia` | `AU` | `AU` | `australiaPrivacyAct` | Privacy baseline\* | `null` |
+
+\* **Privacy baseline** sets:
+- `requireAuthentication: true`
+- `requireBiometricEnrollmentBinding: true`
+- `forbidLegacyRsaPkcs1: true`
+- `forbidPiiInMetadata: true`
+- `requireExplicitConsent: true`
+- `preferHardwareKeyTypes: true` (supplies `[KeyType.mlDsa65, KeyType.ecdsaP256, KeyType.rsa3072, KeyType.rsa2048]` when `CreateKeysConfig.keyTypes` is `null`)
+- Leaves `requireHardwareBacked: false`, `requireUnlockedDevice: false`, `forbidDeviceCredentialsFallback: false`, and `forbidImmutableStringDecrypt: false` so baseline regional privacy policies work cleanly on Windows Hello and Android 12–14 without unintended breakage. Compose security overlays (`pciDss`, `psd2Sca`, `nist80063Aal3`, `hipaa`) or `policyOverrides` when stricter device guarantees are required.
+
+### Notable Subdivision & National Nuances
+
+- **US (`ComplianceConfig.forRegionCode`):**
+  - `US-CA` applies `CompliancePolicy.forFramework(ComplianceFramework.ccpaCpra)` only (`{ccpaCpra}`, no 1095-day advisory).
+  - `US-IL` applies `CompliancePolicy.forFramework(ComplianceFramework.bipa)` only (`{bipa}`, 1095-day / 3-year retention advisory aligned to Illinois BIPA § 15(a) retention limits).
+  - `US` and all other supported `US-*` codes apply `CompliancePolicy.forRegion(ComplianceRegion.us)` (`{ccpaCpra, bipa}`, 1095-day advisory) as a conservative cross-state baseline covering California CCPA/CPRA, Illinois BIPA, and other state biometric privacy statutes (e.g., Texas CUBI, Washington). For US federal/high-assurance authentication, compose `ComplianceFramework.nist80063Aal3`.
+- **Canada (`CA-QC`):** Maps to `ComplianceRegion.canada` (`{pipeda}`). Quebec Law 25 imposes additional obligations (e.g., biometric database notice/registration with the CAI, privacy impact assessments, and stricter consent rules) that host apps must evaluate separately with counsel alongside the plugin's privacy baseline.
+- **EU/EEA:** All 27 EU member states, the 3 EEA states (`IS`, `LI`, `NO`), and aggregate aliases (`EU`, `EEA`) map to `ComplianceRegion.eu` (`{gdpr}`). Note that EU payment services also require Strong Customer Authentication — compose `ComplianceFramework.psd2Sca`.
+- **India (DPDP Act 2023), Brazil (LGPD), Singapore (PDPA), Japan (APPI), South Korea (PIPA), Australia (Privacy Act 1988 / APPs), Switzerland (FADP / revDSG), UK (UK GDPR):** All map to the privacy baseline with their respective `ComplianceFramework` tag so audit events, inventories, and erasure receipts record the active regime accurately. Verify local rules on explicit vs. deemed consent, data localization, retention, and regulatory notification independently with legal counsel.
+
+---
+
+## 2. Composable Framework Overlays (`ComplianceFramework`)
+
+All 16 values of `ComplianceFramework` and their `CompliancePolicy.forFramework(...)` flags:
+
+| `ComplianceFramework` | Auth Req. | Hardware Backed | Unlocked Device | Enrollment Binding | No Device Cred. Fallback | No Legacy PKCS#1 | No String Decrypt | No PII in Metadata | Explicit Consent | Prefer HW KeyTypes | Retention Advisory |
+| --- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| `gdpr` | Yes | — | — | Yes | — | Yes | — | Yes | Yes | Yes | — |
+| `ukGdpr` | Yes | — | — | Yes | — | Yes | — | Yes | Yes | Yes | — |
+| `fadp` | Yes | — | — | Yes | — | Yes | — | Yes | Yes | Yes | — |
+| `ccpaCpra` | Yes | — | — | Yes | — | Yes | — | Yes | Yes | Yes | — |
+| `bipa` | Yes | — | — | Yes | — | Yes | — | Yes | Yes | Yes | 1095 days |
+| `pipeda` | Yes | — | — | Yes | — | Yes | — | Yes | Yes | Yes | — |
+| `lgpd` | Yes | — | — | Yes | — | Yes | — | Yes | Yes | Yes | — |
+| `dpdp` | Yes | — | — | Yes | — | Yes | — | Yes | Yes | Yes | — |
+| `pdpa` | Yes | — | — | Yes | — | Yes | — | Yes | Yes | Yes | — |
+| `appi` | Yes | — | — | Yes | — | Yes | — | Yes | Yes | Yes | — |
+| `pipa` | Yes | — | — | Yes | — | Yes | — | Yes | Yes | Yes | — |
+| `australiaPrivacyAct` | Yes | — | — | Yes | — | Yes | — | Yes | Yes | Yes | — |
+| **`pciDss`** | **Yes** | **Yes** | **Yes** | **Yes** | — | **Yes** | — | **Yes** | — | **Yes** | — |
+| **`psd2Sca`** | **Yes** | **Yes** | — | **Yes** | **Yes** | **Yes** | — | — | — | **Yes** | — |
+| **`nist80063Aal3`** | **Yes** | **Yes** | **Yes** | **Yes** | **Yes** | **Yes** | — | — | — | **Yes** | — |
+| **`hipaa`** | **Yes** | — | **Yes** | **Yes** | — | **Yes** | — | **Yes** | — | **Yes** | — |
+
+*(Note: `forbidImmutableStringDecrypt` defaults to `false` in all presets and overlays. Enable it explicitly via `policyOverrides` or `copyWith` when you want to reject `decrypt()` and require `decryptBytes()` / `withDecryptedBytes()`.)*
+
+> **Platform trade-off:** Overlays that set `requireHardwareBacked: true`
+> (`pciDss`, `psd2Sca`, `nist80063Aal3`) fail closed on Windows Hello
+> (`BiometricError.notSupported`, because Windows Hello does not expose TPM
+> backing) and on Apple RSA keys (software keys wrapped by Secure Enclave).
+> Overlays that set `requireUnlockedDevice: true` (`pciDss`, `nist80063Aal3`,
+> `hipaa`) fail closed on Android API < 28 and inherit Android 12–14 Keystore
+> caveats documented in
+> [`PCI_DSS_COMPLIANCE.md`](PCI_DSS_COMPLIANCE.md#5-known-limitations).
+
+---
+
+## 3. Strictest-Wins Composition Semantics
+
+`CompliancePolicy.merge(CompliancePolicy other)` combines policies deterministically so adding a framework or override can **never weaken** an existing safeguard:
+
+1. **Boolean flags:** Logical **OR** (`this.flag || other.flag`).
+2. **`frameworks`:** Set **union** (`{...this.frameworks, ...other.frameworks}`).
+3. **`maxKeyRetentionAdvisory`:** **Shortest non-null `Duration`** (`a <= b ? a : b`; if one is `null`, keeps the non-null one).
+
+`ComplianceConfig.forRegion(...)` and `ComplianceConfig.forRegionCode(...)` apply merges in order:
+1. Base policy for the region (or `ccpaCpra` / `bipa` for `US-CA` / `US-IL`).
+2. Each entry in `additionalFrameworks`.
+3. Optional `policyOverrides`.
+
+Because merging is strictest-wins, passing `policyOverrides: CompliancePolicy(requireAuthentication: false)` **cannot** turn off a flag that the region or framework requires. Use `ComplianceConfig.custom(...)` with `copyWith(...)` only when you intentionally define a standalone policy (and document the risk decision with counsel/assessors).
+
+### Example: EU Payments (`eu` + `pciDss` + `psd2Sca`)
+
+Composing `ComplianceRegion.eu` with `{ComplianceFramework.pciDss, ComplianceFramework.psd2Sca}` yields:
+- `frameworks`: `{gdpr, pciDss, psd2Sca}`
+- `requireAuthentication`: `true`
+- `requireHardwareBacked`: `true` (from `pciDss` / `psd2Sca`)
+- `requireUnlockedDevice`: `true` (from `pciDss`)
+- `requireBiometricEnrollmentBinding`: `true`
+- `forbidDeviceCredentialsFallback`: `true` (from `psd2Sca`)
+- `forbidLegacyRsaPkcs1`: `true`
+- `forbidPiiInMetadata`: `true` (from `gdpr` / `pciDss`)
+- `requireExplicitConsent`: `true` (from `gdpr`)
+- `preferHardwareKeyTypes`: `true`
+
+---
+
+## 4. Global & Per-Instance Configuration
+
+### Global Initialization (Recommended)
+
+Call `BiometricSignature.initialize(...)` once during app startup before creating or using keys:
+
+```dart
+import 'package:biometric_signature/biometric_signature.dart';
+
+void initCompliance(String isoRegionCode) {
+  BiometricSignature.initialize(
+    ComplianceConfig.forRegionCode(
+      isoRegionCode, // e.g. 'FR', 'GB', 'US-IL', 'CA-QC', 'BR', 'IN', 'SG', 'JP', 'KR', 'AU'
+      additionalFrameworks: const <ComplianceFramework>{
+        ComplianceFramework.pciDss,
+        ComplianceFramework.psd2Sca,
+      },
+      policyOverrides: const CompliancePolicy(
+        forbidImmutableStringDecrypt: true,
+        maxKeyRetentionAdvisory: Duration(days: 365),
+      ),
+      auditSink: (event) {
+        // Zero-PII structured event: safe for operational telemetry.
+        // Never contains raw key aliases, payloads, signatures, or plaintext.
+        final json = event.toJson();
+        reportAuditEvent(json);
+      },
+    ),
+  );
+}
+```
+
+### Per-Instance Override
+
+```dart
+final strictClient = BiometricSignature(
+  complianceConfig: ComplianceConfig.forRegion(
+    ComplianceRegion.us,
+    additionalFrameworks: const <ComplianceFramework>{
+      ComplianceFramework.hipaa,
+      ComplianceFramework.nist80063Aal3,
+    },
+  ),
+);
+```
+
+When `complianceConfig` is omitted (`BiometricSignature()`), the instance dynamically reads `BiometricSignature.complianceConfig`. Use `BiometricSignature.resetCompliance()` in tests (`addTearDown`) to restore `ComplianceConfig.unrestricted` and clear in-memory consents.
+
+---
+
+## 5. Custom `CompliancePolicy` Extensibility Guide
+
+Build a custom policy when your organization operates under an internal security standard, a stricter national interpretation, or a region not yet listed as a dedicated enum value:
+
+```dart
+final customPolicy = CompliancePolicy.forRegion(ComplianceRegion.singapore)
+    .merge(CompliancePolicy.forFramework(ComplianceFramework.pciDss))
+    .copyWith(
+      forbidDeviceCredentialsFallback: true,
+      forbidImmutableStringDecrypt: true,
+      maxKeyRetentionAdvisory: const Duration(days: 180),
+    );
+
+BiometricSignature.initialize(
+  ComplianceConfig.custom(
+    region: ComplianceRegion.singapore,
+    policy: customPolicy,
+    consentVerifier: (request) async {
+      // Look up durable consent matching request.region / request.frameworks / request.operation.
+      return loadValidConsentFromStore(request);
+    },
+    auditSink: (event) {
+      // Exceptions inside auditSink are caught and ignored by the plugin.
+      recordEvent(event.toJson());
+    },
+  ),
+);
+```
+
+### Runtime Enforcement Behavior
+
+When the active configuration is not on the `unrestricted` fast path (`region == unrestricted && policy == unrestricted && auditSink == null`):
+
+1. **Defaults applied non-mutatingly:** Omitted (`null`) fields on `CreateKeysConfig`, `CreateSignatureConfig`, `DecryptConfig`, and `SimplePromptConfig` are populated on a **new copy** according to the active policy. Caller-owned config instances are never mutated.
+2. **Explicit downgrades fail closed:** Passing `false` for a required flag (e.g., `requireHardwareBacked: false` under `pciDss`), `true` for a forbidden flag (e.g., `useDeviceCredentials: true` under `psd2Sca`, `allowLegacyRsaPkcs1: true` under any privacy/security preset), or calling `decrypt()` when `forbidImmutableStringDecrypt: true` returns `BiometricError.invalidInput` before prompting and emits `ComplianceAuditOutcome.policyBlocked` with the matching `policyRule`.
+3. **Metadata PII blocking:** When `forbidPiiInMetadata: true`, email addresses and Luhn-valid 13–19 digit PAN-like sequences (bounded away from adjacent ASCII letters/digits) in `keyAlias` or prompt strings fail closed with `BiometricError.invalidInput` (`policyRule: 'forbidPiiInMetadata'`).
+4. **Consent gating:** When `requireExplicitConsent: true`, operations check `consentVerifier` (if provided) or `BiometricSignature.activeConsent()`, rejecting missing or expired records with `BiometricError.invalidInput` (`ComplianceAuditOutcome.consentRequired`, `policyRule: 'requireExplicitConsent'`).
+5. **Pre-flight validation:** Call `biometricSignature.validateCreateKeys(...)` to inspect `ComplianceValidationResult` (`isCompliant`, `violations`, `resolvedConfig`) without prompting or invoking native code.
+6. **Zero-PII audit events:** Every gated operation plus `deleteKeys`, `deleteAllKeys`, `eraseKeyData`, `eraseAllData`, `exportInventory`, `recordConsent`, and `revokeConsent` emits a `ComplianceAuditEvent` containing `timestampUtc`, `operation`, `region`, `frameworks`, `outcome`, optional `errorCode`, optional `aliasScope` (`'default'` or `'named'`), optional `policyRule`, and optional `securityLevel`.

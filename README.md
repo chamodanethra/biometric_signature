@@ -182,14 +182,38 @@ Any of these can have an **X-Wing decryption key** beside it (created with `Decr
 
     Verification **must not** be performed on the client.
 
-### PCI DSS v4.0.1 and security guidance
+### Compliance and security guidance
 
 `biometric_signature` is a client-side Flutter plugin. Using it does not
-establish PCI compliance for an application or its operating environment.
+establish PCI DSS, GDPR, or other regulatory compliance for an application or
+its operating environment.
+
+Opt in to process-wide regional presets and composable security overlays at
+startup (behavior is unchanged when uninitialized):
+
+```dart
+BiometricSignature.initialize(
+  ComplianceConfig.forRegionCode(
+    'EU', // EU-27/EEA, GB, CH, US/US-*, CA/CA-QC, BR, IN, SG, JP, KR, AU
+    additionalFrameworks: const <ComplianceFramework>{
+      ComplianceFramework.pciDss,
+    },
+  ),
+);
+```
 
 - **[`doc/PCI_DSS_COMPLIANCE.md`](doc/PCI_DSS_COMPLIANCE.md)** — PCI DSS
   v4.0.1 requirement mapping, cryptographic and software inventories,
   shared responsibilities, known limitations and an integration checklist.
+- **[`doc/GDPR_COMPLIANCE.md`](doc/GDPR_COMPLIANCE.md)** — non-controller /
+  non-processor scope disclaimer, Art. 9 hardware isolation analysis,
+  article-by-article mapping (incl. consent, `exportKeyInventory`, and
+  verified `eraseKeyData` / `eraseAllUserData`), DPIA inputs, and integration
+  guide.
+- **[`doc/REGIONAL_COMPLIANCE.md`](doc/REGIONAL_COMPLIANCE.md)** — global
+  jurisdiction matrix, ISO-3166 code mappings, composable framework overlays
+  (`pciDss`, `psd2Sca`, `hipaa`, `nist80063Aal3`, and regional presets),
+  strictest-wins composition, and custom policy guide.
 - **[`SECURITY.md`](SECURITY.md)** — private vulnerability disclosure policy,
   supported versions, target SLAs, X-Wing preview scope, and supply-chain
   verification instructions (`bash tool/check_security_supply_chain.sh --sbom sbom.cdx.json`).

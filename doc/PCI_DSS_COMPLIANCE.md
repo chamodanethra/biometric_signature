@@ -6,7 +6,10 @@
 > backend or operating environment.
 
 Review the [known limitations](#5-known-limitations) before choosing a key
-policy. The [security policy](../SECURITY.md) covers disclosure and support.
+policy. For privacy regulations and composable policy enforcement across
+jurisdictions, see [`GDPR_COMPLIANCE.md`](GDPR_COMPLIANCE.md) and
+[`REGIONAL_COMPLIANCE.md`](REGIONAL_COMPLIANCE.md). The
+[security policy](../SECURITY.md) covers disclosure and support.
 
 ---
 
@@ -108,6 +111,17 @@ Include these constraints in your review of the deployment and applicable contro
 
 Use this checklist before shipping a PCI-scoped integration:
 
+- [ ] **Req 3.5 / 3.6 / 6.2 / 8.3 — Global regional & PCI policy enforcement:** Initialize the composable compliance engine at app startup so omitted config fields default safely and explicit downgrades fail closed (see [`REGIONAL_COMPLIANCE.md`](REGIONAL_COMPLIANCE.md)):
+  ```dart
+  BiometricSignature.initialize(
+    ComplianceConfig.forRegionCode(
+      'EU', // or any supported ISO-3166 code (e.g. 'US-IL', 'GB', 'SG')
+      additionalFrameworks: const <ComplianceFramework>{
+        ComplianceFramework.pciDss,
+      },
+    ),
+  );
+  ```
 - [ ] **Req 3.5 / 3.6 / 8.3 — Hardened key creation:** Request strong key types in preference order and fail closed when hardware backing or unlocked-device enforcement cannot be met:
   ```dart
   // Import dart:io for Platform. Choose an unused alias for each rotation.
