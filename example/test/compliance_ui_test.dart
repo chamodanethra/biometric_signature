@@ -144,6 +144,25 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
+  testWidgets('UAE region option updates config and badge', (tester) async {
+    await _pumpExplorer(tester);
+
+    await _selectRegion(tester, 'UAE (PDPL / DIFC / ADGM)');
+    expect(BiometricSignature.complianceConfig.region, ComplianceRegion.uae);
+    expect(
+      BiometricSignature.complianceConfig.policy.frameworks,
+      {ComplianceFramework.uaePdpl},
+    );
+    expect(
+      find.descendant(
+        of: find.byKey(const ValueKey('appbar.complianceRegionBadge')),
+        matching: find.text('AE'),
+      ),
+      findsOneWidget,
+    );
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('Art. 7 consent grant and withdraw gate regulated operations',
       (tester) async {
     await _pumpExplorer(tester);

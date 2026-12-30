@@ -250,9 +250,9 @@ void main() {
   });
 
   group('ComplianceRegion', () {
-    test('exposes all 13 regions with codes, names, and default frameworks',
+    test('exposes all 14 regions with codes, names, and default frameworks',
         () {
-      expect(ComplianceRegion.values, hasLength(13));
+      expect(ComplianceRegion.values, hasLength(14));
       for (final region in ComplianceRegion.values) {
         expect(region.code, isNotEmpty);
         expect(region.displayName, isNotEmpty);
@@ -308,6 +308,12 @@ void main() {
       expect(
         ComplianceRegion.china.defaultFrameworks,
         {ComplianceFramework.pipl},
+      );
+      expect(ComplianceRegion.uae.code, 'AE');
+      expect(ComplianceRegion.uae.displayName, 'United Arab Emirates');
+      expect(
+        ComplianceRegion.uae.defaultFrameworks,
+        {ComplianceFramework.uaePdpl},
       );
     });
 
@@ -378,6 +384,12 @@ void main() {
         'AU': ComplianceRegion.australia,
         'CN': ComplianceRegion.china,
         ' cn ': ComplianceRegion.china,
+        'AE': ComplianceRegion.uae,
+        ' ae ': ComplianceRegion.uae,
+        'AE-DIFC': ComplianceRegion.uae,
+        ' ae-difc ': ComplianceRegion.uae,
+        'AE-ADGM': ComplianceRegion.uae,
+        ' ae-adgm ': ComplianceRegion.uae,
         'UNRESTRICTED': ComplianceRegion.unrestricted,
         'global': ComplianceRegion.unrestricted,
         'NONE': ComplianceRegion.unrestricted,
@@ -418,8 +430,8 @@ void main() {
   });
 
   group('CompliancePolicy and ComplianceConfig', () {
-    test('defines all 17 compliance frameworks', () {
-      expect(ComplianceFramework.values, hasLength(17));
+    test('defines all 20 compliance frameworks', () {
+      expect(ComplianceFramework.values, hasLength(20));
     });
 
     test(
@@ -465,6 +477,21 @@ void main() {
       expect(il.region, ComplianceRegion.us);
       expect(il.policy.frameworks, {ComplianceFramework.bipa});
       expect(il.policy.maxKeyRetentionAdvisory, const Duration(days: 1095));
+
+      final ae = ComplianceConfig.forRegionCode(' ae ');
+      expect(ae.region, ComplianceRegion.uae);
+      expect(ae.policy.frameworks, {ComplianceFramework.uaePdpl});
+      expect(ae.policy.maxKeyRetentionAdvisory, isNull);
+
+      final difc = ComplianceConfig.forRegionCode(' ae-difc ');
+      expect(difc.region, ComplianceRegion.uae);
+      expect(difc.policy.frameworks, {ComplianceFramework.difcDpl});
+      expect(difc.policy.maxKeyRetentionAdvisory, isNull);
+
+      final adgm = ComplianceConfig.forRegionCode('AE-ADGM');
+      expect(adgm.region, ComplianceRegion.uae);
+      expect(adgm.policy.frameworks, {ComplianceFramework.adgmDpr});
+      expect(adgm.policy.maxKeyRetentionAdvisory, isNull);
     });
 
     test('merges eu + pciDss + psd2Sca with strictest-wins semantics', () {
@@ -577,6 +604,48 @@ void main() {
       expect(cnPci.policy.forbidLegacyRsaPkcs1, isTrue);
       expect(cnPci.policy.forbidPiiInMetadata, isTrue);
       expect(cnPci.policy.forbidDeviceCredentialsFallback, isFalse);
+
+      for (final fw in const <ComplianceFramework>[
+        ComplianceFramework.uaePdpl,
+        ComplianceFramework.difcDpl,
+        ComplianceFramework.adgmDpr,
+      ]) {
+        final preset = CompliancePolicy.forFramework(fw);
+        expect(preset.requireAuthentication, isTrue, reason: fw.name);
+        expect(preset.requireBiometricEnrollmentBinding, isTrue,
+            reason: fw.name);
+        expect(preset.forbidLegacyRsaPkcs1, isTrue, reason: fw.name);
+        expect(preset.forbidPiiInMetadata, isTrue, reason: fw.name);
+        expect(preset.requireExplicitConsent, isTrue, reason: fw.name);
+        expect(preset.preferHardwareKeyTypes, isTrue, reason: fw.name);
+        expect(preset.requireHardwareBacked, isFalse, reason: fw.name);
+        expect(preset.requireUnlockedDevice, isFalse, reason: fw.name);
+        expect(preset.forbidDeviceCredentialsFallback, isFalse,
+            reason: fw.name);
+        expect(preset.forbidImmutableStringDecrypt, isFalse, reason: fw.name);
+        expect(preset.maxKeyRetentionAdvisory, isNull, reason: fw.name);
+        expect(preset.frameworks, {fw});
+      }
+
+      final aePci = ComplianceConfig.forRegion(
+        ComplianceRegion.uae,
+        additionalFrameworks: const <ComplianceFramework>{
+          ComplianceFramework.pciDss,
+        },
+      );
+      expect(aePci.region, ComplianceRegion.uae);
+      expect(aePci.policy.frameworks, {
+        ComplianceFramework.uaePdpl,
+        ComplianceFramework.pciDss,
+      });
+      expect(aePci.policy.requireExplicitConsent, isTrue);
+      expect(aePci.policy.requireHardwareBacked, isTrue);
+      expect(aePci.policy.requireUnlockedDevice, isTrue);
+      expect(aePci.policy.requireAuthentication, isTrue);
+      expect(aePci.policy.requireBiometricEnrollmentBinding, isTrue);
+      expect(aePci.policy.forbidLegacyRsaPkcs1, isTrue);
+      expect(aePci.policy.forbidPiiInMetadata, isTrue);
+      expect(aePci.policy.forbidDeviceCredentialsFallback, isFalse);
     });
 
     test('copyWith and clearMaxKeyRetentionAdvisory work immutably', () {

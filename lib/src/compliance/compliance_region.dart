@@ -53,6 +53,15 @@ enum ComplianceFramework {
 
   /// Personal Information Protection Law of the PRC (PIPL).
   pipl,
+
+  /// UAE Federal Decree-Law No. 45/2021 on Personal Data Protection (PDPL).
+  uaePdpl,
+
+  /// Dubai International Financial Centre (DIFC) Data Protection Law No. 5/2020.
+  difcDpl,
+
+  /// Abu Dhabi Global Market (ADGM) Data Protection Regulations 2021.
+  adgmDpr,
 }
 
 /// Supported compliance regions mapped from ISO-3166-1 alpha-2 and selected
@@ -95,7 +104,10 @@ enum ComplianceRegion {
   australia,
 
   /// China (mainland; distinct from Hong Kong and Taiwan).
-  china;
+  china,
+
+  /// United Arab Emirates (federal mainland plus `AE-DIFC` and `AE-ADGM`).
+  uae;
 
   static const Set<String> _euEeaCodes = <String>{
     // EU-27
@@ -150,6 +162,8 @@ enum ComplianceRegion {
         return 'AU';
       case ComplianceRegion.china:
         return 'CN';
+      case ComplianceRegion.uae:
+        return 'AE';
     }
   }
 
@@ -182,6 +196,8 @@ enum ComplianceRegion {
         return 'Australia';
       case ComplianceRegion.china:
         return 'China';
+      case ComplianceRegion.uae:
+        return 'United Arab Emirates';
     }
   }
 
@@ -219,6 +235,8 @@ enum ComplianceRegion {
         };
       case ComplianceRegion.china:
         return const <ComplianceFramework>{ComplianceFramework.pipl};
+      case ComplianceRegion.uae:
+        return const <ComplianceFramework>{ComplianceFramework.uaePdpl};
     }
   }
 
@@ -264,6 +282,11 @@ enum ComplianceRegion {
     }
     if (normalized == 'CN') {
       return ComplianceRegion.china;
+    }
+    if (normalized == 'AE' ||
+        normalized == 'AE-DIFC' ||
+        normalized == 'AE-ADGM') {
+      return ComplianceRegion.uae;
     }
     if (normalized == 'UNRESTRICTED' ||
         normalized == 'GLOBAL' ||

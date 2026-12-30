@@ -102,6 +102,7 @@ class CompliancePolicy {
       case ComplianceRegion.southKorea:
       case ComplianceRegion.australia:
       case ComplianceRegion.china:
+      case ComplianceRegion.uae:
         return _privacyBaseline(frameworks: region.defaultFrameworks);
     }
   }
@@ -176,6 +177,9 @@ class CompliancePolicy {
       case ComplianceFramework.pipa:
       case ComplianceFramework.australiaPrivacyAct:
       case ComplianceFramework.pipl:
+      case ComplianceFramework.uaePdpl:
+      case ComplianceFramework.difcDpl:
+      case ComplianceFramework.adgmDpr:
         return _privacyBaseline(frameworks: <ComplianceFramework>{framework});
     }
   }

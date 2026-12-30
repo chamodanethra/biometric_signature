@@ -64,6 +64,10 @@ class ComplianceConfig {
       policy = CompliancePolicy.forFramework(ComplianceFramework.ccpaCpra);
     } else if (normalized == 'US-IL') {
       policy = CompliancePolicy.forFramework(ComplianceFramework.bipa);
+    } else if (normalized == 'AE-DIFC') {
+      policy = CompliancePolicy.forFramework(ComplianceFramework.difcDpl);
+    } else if (normalized == 'AE-ADGM') {
+      policy = CompliancePolicy.forFramework(ComplianceFramework.adgmDpr);
     } else {
       policy = CompliancePolicy.forRegion(region);
     }

@@ -34,6 +34,7 @@ the PCI DSS v4.0.1 requirement mapping and cryptographic inventory, and
 | `southKorea` | `KR` | `KR` | `pipa` | Privacy baseline\* | `null` |
 | `australia` | `AU` | `AU` | `australiaPrivacyAct` | Privacy baseline\* | `null` |
 | `china` | `CN` | `CN` | `pipl` | Privacy baseline\* | `null` |
+| `uae` | `AE` | `AE`, `AE-DIFC`, `AE-ADGM` | `uaePdpl` *(see free-zone notes below)* | Privacy baseline\* | `null` |
 
 \* **Privacy baseline** sets:
 - `requireAuthentication: true`
@@ -53,13 +54,18 @@ the PCI DSS v4.0.1 requirement mapping and cryptographic inventory, and
 - **Canada (`CA-QC`):** Maps to `ComplianceRegion.canada` (`{pipeda}`). Quebec Law 25 imposes additional obligations (e.g., biometric database notice/registration with the CAI, privacy impact assessments, and stricter consent rules) that host apps must evaluate separately with counsel alongside the plugin's privacy baseline.
 - **EU/EEA:** All 27 EU member states, the 3 EEA states (`IS`, `LI`, `NO`), and aggregate aliases (`EU`, `EEA`) map to `ComplianceRegion.eu` (`{gdpr}`). Note that EU payment services also require Strong Customer Authentication — compose `ComplianceFramework.psd2Sca`.
 - **China (`CN` — PIPL):** Maps to `ComplianceRegion.china` (`{pipl}`), aligned to the Personal Information Protection Law of the PRC. Under PIPL, biometric data is sensitive personal information subject to specific-purpose/strict-necessity checks and separate consent (Arts. 28–30), erasure duties (Art. 47), and technical security measures (Art. 51). Host apps remain responsible for cross-border transfer assessments/mechanisms where applicable (Arts. 38–40); the plugin itself performs zero network I/O and stores keys and metadata locally on-device. Note that `CN` is distinct from `HK` and `TW`.
+- **UAE (`ComplianceConfig.forRegionCode`):**
+  - `AE` maps to `ComplianceRegion.uae` (`{uaePdpl}`, Federal Decree-Law No. 45 of 2021 on the Protection of Personal Data).
+  - `AE-DIFC` routes to `CompliancePolicy.forFramework(ComplianceFramework.difcDpl)` (`{difcDpl}`, DIFC Data Protection Law No. 5 of 2020).
+  - `AE-ADGM` routes to `CompliancePolicy.forFramework(ComplianceFramework.adgmDpr)` (`{adgmDpr}`, ADGM Data Protection Regulations 2021).
+  - All three regimes apply the privacy baseline covering sensitive biometric data safeguards, explicit consent, access/erasure support, and security controls. Because the financial free zones (`DIFC`, `ADGM`) operate distinct supervisory and cross-border transfer frameworks from the UAE federal mainland, host apps must select the matching code and verify local registration, DPO, retention, and transfer requirements independently with legal counsel.
 - **India (DPDP Act 2023), Brazil (LGPD), Singapore (PDPA), Japan (APPI), South Korea (PIPA), Australia (Privacy Act 1988 / APPs), Switzerland (FADP / revDSG), UK (UK GDPR):** All map to the privacy baseline with their respective `ComplianceFramework` tag so audit events, inventories, and erasure receipts record the active regime accurately. Verify local rules on explicit vs. deemed consent, data localization, retention, and regulatory notification independently with legal counsel.
 
 ---
 
 ## 2. Composable Framework Overlays (`ComplianceFramework`)
 
-All 17 values of `ComplianceFramework` and their `CompliancePolicy.forFramework(...)` flags:
+All 20 values of `ComplianceFramework` and their `CompliancePolicy.forFramework(...)` flags:
 
 | `ComplianceFramework` | Auth Req. | Hardware Backed | Unlocked Device | Enrollment Binding | No Device Cred. Fallback | No Legacy PKCS#1 | No String Decrypt | No PII in Metadata | Explicit Consent | Prefer HW KeyTypes | Retention Advisory |
 | --- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
@@ -76,6 +82,9 @@ All 17 values of `ComplianceFramework` and their `CompliancePolicy.forFramework(
 | `pipa` | Yes | — | — | Yes | — | Yes | — | Yes | Yes | Yes | — |
 | `australiaPrivacyAct` | Yes | — | — | Yes | — | Yes | — | Yes | Yes | Yes | — |
 | `pipl` | Yes | — | — | Yes | — | Yes | — | Yes | Yes | Yes | — |
+| `uaePdpl` | Yes | — | — | Yes | — | Yes | — | Yes | Yes | Yes | — |
+| `difcDpl` | Yes | — | — | Yes | — | Yes | — | Yes | Yes | Yes | — |
+| `adgmDpr` | Yes | — | — | Yes | — | Yes | — | Yes | Yes | Yes | — |
 | **`pciDss`** | **Yes** | **Yes** | **Yes** | **Yes** | — | **Yes** | — | **Yes** | — | **Yes** | — |
 | **`psd2Sca`** | **Yes** | **Yes** | — | **Yes** | **Yes** | **Yes** | — | — | — | **Yes** | — |
 | **`nist80063Aal3`** | **Yes** | **Yes** | **Yes** | **Yes** | **Yes** | **Yes** | — | — | — | **Yes** | — |

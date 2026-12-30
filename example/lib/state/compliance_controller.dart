@@ -25,6 +25,7 @@ String complianceRegionLabel(ComplianceRegion region) => switch (region) {
       ComplianceRegion.southKorea => 'South Korea (PIPA)',
       ComplianceRegion.australia => 'Australia (APPs)',
       ComplianceRegion.china => 'China (PIPL)',
+      ComplianceRegion.uae => 'UAE (PDPL / DIFC / ADGM)',
     };
 
 /// Display labels for compliance framework overlays and badges.
@@ -47,6 +48,9 @@ String complianceFrameworkLabel(ComplianceFramework framework) =>
       ComplianceFramework.pipa => 'PIPA',
       ComplianceFramework.australiaPrivacyAct => 'Australia APPs',
       ComplianceFramework.pipl => 'PIPL',
+      ComplianceFramework.uaePdpl => 'UAE PDPL',
+      ComplianceFramework.difcDpl => 'DIFC DPL',
+      ComplianceFramework.adgmDpr => 'ADGM DPR',
     };
 
 /// Manages live [ComplianceConfig] state, zero-PII audit events, GDPR Art. 7
