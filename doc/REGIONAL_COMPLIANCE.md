@@ -2,8 +2,8 @@
 
 > This guide documents the regional presets, ISO-3166 region mappings,
 > composable framework overlays, and custom policy API in
-> the **unreleased** development branch after `biometric_signature` 14.3.0. These controls provide technical guardrails
-> aligned to regional privacy and security standards. They do **not**
+> `biometric_signature` 14.4.0 and later. These controls provide technical
+> guardrails aligned to regional privacy and security standards. They do **not**
 > constitute legal advice or certify compliance in any jurisdiction.
 
 See [`GDPR_COMPLIANCE.md`](GDPR_COMPLIANCE.md) for the GDPR article-by-article
@@ -125,8 +125,8 @@ All 31 values of `ComplianceFramework` and their `CompliancePolicy.forFramework(
 
 ### Deploying a stricter policy
 
-Apps that omit initialization and per-instance overrides retain the 14.3.0
-defaults. Rebuild the app with matching Dart and native code when upgrading.
+Apps that omit initialization and per-instance overrides keep the plugin's
+usual defaults. Rebuild the app with matching Dart and native code when upgrading.
 Enabling a policy never changes, deletes or silently replaces an existing key.
 
 - `validateCreateKeys` checks the proposed options. It neither verifies consent
@@ -147,6 +147,12 @@ Enabling a policy never changes, deletes or silently replaces an existing key.
   before retiring the old key. Erasure and inventory remain available even if
   the key cannot be used. A missing key or unreadable inventory can also return
   `keyNotFound` or `notAvailable`.
+- Presets change the default key type. Without `keyTypes`, newer devices create
+  ML-DSA-65 keys and most others ECDSA P-256, where the plugin otherwise
+  creates RSA-2048. Make sure your server verifies both, or set `keyTypes`.
+- Overlays check keys and options, not the content you sign. The `psd2Sca`
+  overlay doesn't check that a payload names the amount and payee. Your app
+  and server must bind both to the approval (dynamic linking).
 - Android's unlocked-device setting needs API 28 or later. See the
   [Android 12–14 limitations](PCI_DSS_COMPLIANCE.md#5-known-limitations).
   Before [Android 36.1](https://developer.android.com/reference/android/security/keystore/KeyInfo#isUnlockedDeviceRequired())
@@ -249,24 +255,24 @@ unrestricted default.
   with `invalidInput` and one `consentRequired` event, without exception text.
 - Without a verifier, call `recordConsent` only after an informed choice.
   An omitted region binds to the current isolate's default at recording time.
+  For a client with its own configuration, call
+  `recordConsent(record, config: config)` with that same configuration. The
+  audit event then reaches the client's sink, and an omitted region binds to the
+  client's region.
   The newest record for a region, purpose and subject replaces the previous
   notice. Grants expire at `expiresAt` and disappear when the isolate exits.
   `activeConsent` without a purpose is for display only.
 - Persist withdrawal in the authoritative store, then notify each live isolate.
   Call `BiometricSignature.revokeConsent(region: region, purpose: 'payments',
   pseudonymousSubjectId: subjectId)` there. Omitted filters match all values.
-  For a client with its own configuration, call
-  `recordConsent(record, config: config)` with that same configuration. The
-  audit event then reaches the client's sink, and an omitted region binds to the
-  client's region.
+  Pass `config: config` as well for a client with its own configuration. It
+  selects the audit sink only and does not narrow which grants are withdrawn.
   Withdrawal invalidates pending checks. It cannot cancel an operation already
   dispatched to the OS. A verifier must also reject subsequent requests.
   See the [GDPR integration](GDPR_COMPLIANCE.md#6-hardened-gdpr-integration-guide)
   for the difference between removing one alias and resetting every account.
 
 ---
-  Pass `config: config` as well for a client with its own configuration. It
-  selects the audit sink only and does not narrow which grants are withdrawn.
 
 ## 5. Custom `CompliancePolicy` Extensibility Guide
 

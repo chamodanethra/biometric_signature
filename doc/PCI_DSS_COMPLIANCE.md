@@ -1,12 +1,12 @@
 # PCI DSS v4.0.1 & PCI SSF Alignment Guide
 
-> This guide covers `biometric_signature` 14.3.0 and the **unreleased** regional
-> controls that integrators can evaluate with their assessor. The plugin is a client
+> This guide covers `biometric_signature` 14.4.0, including its optional regional
+> controls. Integrators can evaluate them with their assessor. The plugin is a client
 > library. It does not establish PCI compliance for your application,
 > backend or operating environment.
 
-The regional policy and consent APIs below are **unreleased** additions after
-14.3.0. Existing applications retain their defaults until they opt in.
+The regional policy and consent APIs below need 14.4.0 or later. Existing
+applications retain their defaults until they opt in.
 
 Review the [known limitations](#5-known-limitations) before choosing a key
 policy. For privacy regulations and composable policy enforcement across
@@ -102,10 +102,10 @@ Include these constraints in your review of the deployment and applicable contro
 4. **Windows Hello limitations:**
    - The Windows plugin supports RSA-2048 and cannot verify TPM backing. With `requireHardwareBacked: true` it returns `BiometricError.notSupported`.
    - Alias tracking uses an `HKCU` registry key scoped by executable path hash (custom SDDL/ACL hardening is intentionally deferred to preserve compatibility across user contexts and relocations).
-   - CI runs `tool/windows_alias_index_tests.cpp` on Linux. Validate the full MSVC/WinRT build on Windows.
+   - CI compiles the plugin with MSVC and WinRT and runs `tool/windows_alias_index_tests.cpp` on Linux. It doesn't exercise Windows Hello, so test signing and deletion on a Windows device.
 5. **X-Wing post-quantum preview:** Implements `draft-connolly-cfrg-xwing-kem-11` (Internet-Draft). Independent cryptographic review and full device test matrix results remain prerequisites for promotion out of preview (see [CONTRIBUTING.md](../CONTRIBUTING.md)).
 6. **Memory zeroization limits in managed runtimes:** Zeroing buffers (`zeroizeBytes`, `withDecryptedBytes`, `SecureMemory`, `SecureZeroMemory`) is **best-effort hygiene**. Dart `String` (`decrypt()`), JVM `String`, immutable `CFData`, the platform channel's read-only reply to `decryptBytes()`, and OS paging/GC relocation can leave transient copies in memory. **Mitigation:** Always prefer `decryptBytes()` / `withDecryptedBytes()` for secrets and minimize secret lifetime.
-7. **Operational CI recommendation — commit SHA pinning:** `.github/workflows/{main,pqc}.yml` enforce least-privilege `permissions: contents: read` and `persist-credentials: false`, but reference GitHub Actions by major tags (`@v4`, `@v2`, `@v5`) rather than immutable 40-character commit SHAs. Maintainers and enterprise forks should pin all workflow actions to verified commit SHAs and enable branch/tag protection (protecting release tags like `biometric_signature-v14.3.0` referenced by podspecs) plus required code-owner reviews.
+7. **Operational CI recommendation — commit SHA pinning:** `.github/workflows/{main,pqc}.yml` enforce least-privilege `permissions: contents: read` and `persist-credentials: false`, but reference GitHub Actions by major tags (such as `@v7`) rather than immutable 40-character commit SHAs. Maintainers and enterprise forks should pin all workflow actions to verified commit SHAs and enable branch/tag protection (protecting release tags like `biometric_signature-v14.4.0` referenced by podspecs) plus required code-owner reviews.
 8. **Consumer lockfiles & Gradle verification:** Dart library packages intentionally omit a root `pubspec.lock`. Downstream apps must commit `pubspec.lock`, enable Gradle dependency verification metadata / lockfiles, and lock CocoaPods/SwiftPM resolutions.
 
 ---
@@ -114,7 +114,7 @@ Include these constraints in your review of the deployment and applicable contro
 
 Use this checklist before shipping a PCI-scoped integration:
 
-- [ ] **Regional and PCI policy (unreleased)** — Configure every isolate that uses the plugin. The EU preset requires explicit consent. Collect the user's decision and persist the grant before creating the payment key. Supply a verifier that reads the current record for this subject, region, purpose and notice. A missing grant blocks creation. See the [regional guide](REGIONAL_COMPLIANCE.md).
+- [ ] **Regional and PCI policy (14.4.0 and later)** — Configure every isolate that uses the plugin. The EU preset requires explicit consent. Collect the user's decision and persist the grant before creating the payment key. Supply a verifier that reads the current record for this subject, region, purpose and notice. A missing grant blocks creation. See the [regional guide](REGIONAL_COMPLIANCE.md).
   ```dart
   void configurePayments(String subjectId, ConsentVerifier verifyGrant) {
     BiometricSignature.initialize(

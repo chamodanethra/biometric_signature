@@ -1,5 +1,5 @@
 PODS:
-  - biometric_signature (14.3.0):
+  - biometric_signature (14.4.0):
     - Flutter
   - Flutter (1.0.0)
   - integration_test (0.0.1):
@@ -19,7 +19,7 @@ EXTERNAL SOURCES:
     :path: ".symlinks/plugins/integration_test/ios"
 
 SPEC CHECKSUMS:
-  biometric_signature: 7eb9ab7d85ad45348a65a829f4c760a48f7465fb
+  biometric_signature: 6f71af1deabe94edfcd68c165744436d0892c327
   Flutter: e0871f40cf51350855a761d2e70bf5af5b9b5de7
   integration_test: 4a889634ef21a45d28d50d622cf412dc6d9f586e
 

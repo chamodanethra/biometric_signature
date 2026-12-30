@@ -216,8 +216,8 @@ invalidated (`isValid: false`) keys without a prompt — call it on launch.
 
 ## 8. Regional compliance & GDPR
 
-These APIs are unreleased after 14.3.0. Configure the regional policy in each
-isolate that uses the plugin. This single-account example uses in-memory grants.
+These APIs need 14.4.0 or later. Configure the regional policy in each isolate
+that uses the plugin. This single-account example uses in-memory grants.
 
 ```dart
 import 'package:biometric_signature/biometric_signature.dart';

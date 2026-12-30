@@ -1,8 +1,8 @@
 # GDPR Alignment Guide
 
-> This guide describes the **unreleased** regional controls after `biometric_signature` 14.3.0
-> that integrators can evaluate with their Data Protection Officer (DPO) and
-> legal counsel. The plugin is a client-side library. It is **neither a data
+> This guide describes the optional regional controls in `biometric_signature`
+> 14.4.0 and later. Integrators can evaluate them with their Data Protection
+> Officer (DPO) and legal counsel. The plugin is a client-side library. It is **neither a data
 > controller nor a data processor** under the GDPR, and using it does not
 > establish GDPR compliance for your application, backend, or operating
 > environment.

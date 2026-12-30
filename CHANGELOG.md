@@ -1,10 +1,44 @@
-## [Unreleased]
+## [14.4.0] - 2026-12-30
 
-- Added optional regional policies, framework overlays, consent checks, audit events, inventory export and verified erasure. Existing 14.3.0 clients keep their defaults. Rebuild native plugins together with Dart after upgrading.
-- Initialize each isolate or use a configured client. Grants match the region, purpose, account and any required notice version. Verifier errors deny access without exposing exception details. Bulk erasure revokes local consent before attempting cleanup by default.
-- Checked key protections at signing and decryption, including previously created keys. Rotate incompatible or unverifiable keys to a new alias before retiring old keys. Windows Hello cannot meet the regional enrollment-binding requirement.
-- Preserved subdivision settings when changing Explorer overlays. Added international email and card-number screening and isolated pending requests from changes to caller-owned data.
-- For users of earlier development builds, remove `const` from `CompliancePolicy(...)` so the constructor can copy framework sets. See the [migration and consent guide](doc/REGIONAL_COMPLIANCE.md#deploying-a-stricter-policy).
+This minor release adds optional regional policies for privacy and payment apps, with consent checks, audit events, a key inventory and verified erasure. Nothing changes for an app that doesn't opt in, apart from the small fixes below, and existing keys keep working. The policies are technical guardrails. They don't certify compliance with any law or standard.
+
+### Upgrade notes
+
+* **Rebuild the app** so the Dart and native code agree on the new fields in `KeyInfo`, `CreateSignatureConfig` and `DecryptConfig`.
+* **From 14.2 or earlier,** follow [Upgrading to 14.3](https://github.com/chamodanethra/biometric_signature#upgrading-to-143) first. Android apps need newer SDK and build tool versions.
+* **Source change:** hand-written classes that `implements BiometricSignature` need the four new instance methods listed below.
+
+Before you opt in to a preset, check these points. The [regional guide](https://github.com/chamodanethra/biometric_signature/blob/main/doc/REGIONAL_COMPLIANCE.md#deploying-a-stricter-policy) has the details.
+
+* **Existing keys are checked, never changed.** A key without the required properties returns `notSupported` before any prompt. Create its replacement under a new alias. On Android, iOS and macOS, keys made with the default options meet the regional presets. The PCI DSS overlay also needs hardware backing and proof that the key requires an unlocked device, which existing Android keys usually lack.
+* **The default key type changes.** If you omit `keyTypes`, a preset creates ML-DSA-65 keys on newer devices and ECDSA P-256 keys on most others, instead of RSA-2048. Make sure your server can verify both, or set `keyTypes`.
+* **Windows keys can't meet a regional preset,** because Windows Hello can't tie a key to the current biometric enrollment. Creating a key and signing both fail there.
+* **Email addresses and card-like numbers are rejected** in prompts and key aliases. That can include an innocent 13 to 19 digit number.
+* **Unknown region codes throw `FormatException`.** Decide what your app does in a market without a preset.
+
+### Added
+
+* `ComplianceConfig` selects a policy by region (`forRegion`, `forRegionCode`) or from your own rules (`custom`). There are 23 regional presets, and overlays for PCI DSS, PSD2, SAMA, HIPAA and NIST AAL3. Combining policies always keeps the stricter setting.
+* `BiometricSignature.initialize` sets the default policy for an isolate, and `BiometricSignature(complianceConfig: ...)` sets it for one client.
+* `recordConsent`, `revokeConsent` and `activeConsent` manage consent in memory, matched by region, purpose, account and notice version. A `ConsentVerifier` can read it from your own records instead. If the verifier fails, access is denied.
+* `ComplianceAuditSink` receives events without aliases, payloads or key material. Pass `config` to `recordConsent` and `revokeConsent` to send their events to a client with its own configuration.
+* `validateCreateKeys` checks key options without creating a key. `exportKeyInventory` describes the stored keys without their aliases. `eraseKeyData` and `eraseAllUserData` delete keys and confirm that they are gone.
+* `KeyInfo.unlockedDeviceRequired` reports whether a key needs an unlocked device, or `null` if the platform can't tell. Before Android 36.1 it can only confirm keys created by 14.4.0 or later.
+
+### Changed
+
+* Android overwrites its own wrapped key files before deleting them. This is best effort on flash storage.
+
+### Fixed
+
+* Windows builds with Visual Studio 2026 (MSVC 14.50 and later), which failed with error `STL1011`. Older toolsets still use C++17.
+* Windows `deleteAllKeys` also removes a temporary credential that an interrupted `simplePrompt` could leave behind.
+
+### Examples and release checks
+
+* API Explorer can switch region, overlays and consent, and shows the audit events. It starts with the EU preset. Use `--dart-define=COMPLIANCE_REGION=UNRESTRICTED` for the earlier behavior.
+* Added [regional](https://github.com/chamodanethra/biometric_signature/blob/main/doc/REGIONAL_COMPLIANCE.md) and [GDPR](https://github.com/chamodanethra/biometric_signature/blob/main/doc/GDPR_COMPLIANCE.md) guides, and extended the [PCI DSS guide](https://github.com/chamodanethra/biometric_signature/blob/main/doc/PCI_DSS_COMPLIANCE.md).
+* CI now compiles the Windows plugin and example with MSVC.
 
 ## [14.3.0] - 2026-12-29
 

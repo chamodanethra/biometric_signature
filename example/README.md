@@ -29,8 +29,8 @@ to `EU`). Overlay toggles retain the original subdivision and its retention
 advisory. The displayed requirements are requested settings. Inspect the stored
 key in Inventory to see which properties the platform can confirm.
 
-The regional controls are unreleased after 14.3.0. Grant consent on the Device
-screen before enrollment under a privacy preset. The demo grant lives in this
+The regional controls need plugin version 14.4.0 or later. Grant consent on the
+Device screen before enrollment under a privacy preset. The demo grant lives in this
 isolate only. For the original unrestricted flow, including Windows Hello
 without current-enrollment binding, use `--dart-define=COMPLIANCE_REGION=UNRESTRICTED`.
 A full reset removes every alias. See the [integration example](example.md#8-regional-compliance--gdpr).
