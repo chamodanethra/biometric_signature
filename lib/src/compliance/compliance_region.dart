@@ -1,0 +1,271 @@
+/// Composable regulatory and security compliance frameworks.
+///
+/// Combine one or more frameworks with a [ComplianceRegion] using
+/// `ComplianceConfig.forRegion` or `CompliancePolicy.merge` (strictest-wins).
+enum ComplianceFramework {
+  /// European Union / EEA General Data Protection Regulation (GDPR).
+  gdpr,
+
+  /// United Kingdom General Data Protection Regulation (UK GDPR).
+  ukGdpr,
+
+  /// EU Payment Services Directive 2 Strong Customer Authentication (PSD2 SCA).
+  psd2Sca,
+
+  /// Payment Card Industry Data Security Standard (PCI DSS).
+  pciDss,
+
+  /// California Consumer Privacy Act / California Privacy Rights Act (CCPA/CPRA).
+  ccpaCpra,
+
+  /// Illinois Biometric Information Privacy Act (BIPA).
+  bipa,
+
+  /// US Health Insurance Portability and Accountability Act (HIPAA).
+  hipaa,
+
+  /// NIST SP 800-63 Authenticator Assurance Level 3 (AAL3).
+  nist80063Aal3,
+
+  /// Swiss Federal Act on Data Protection (FADP).
+  fadp,
+
+  /// Canadian Personal Information Protection and Electronic Documents Act (PIPEDA).
+  pipeda,
+
+  /// Brazilian Lei Geral de Proteção de Dados (LGPD).
+  lgpd,
+
+  /// Indian Digital Personal Data Protection Act (DPDP Act).
+  dpdp,
+
+  /// Singapore Personal Data Protection Act (PDPA).
+  pdpa,
+
+  /// Japanese Act on the Protection of Personal Information (APPI).
+  appi,
+
+  /// South Korean Personal Information Protection Act (PIPA).
+  pipa,
+
+  /// Australian Privacy Act 1988.
+  australiaPrivacyAct,
+}
+
+/// Supported compliance regions mapped from ISO-3166-1 alpha-2 and selected
+/// ISO-3166-2 subdivision codes.
+enum ComplianceRegion {
+  /// No regional compliance restrictions applied (default legacy behavior).
+  unrestricted,
+
+  /// European Union and European Economic Area (EU-27 + IS, LI, NO).
+  eu,
+
+  /// United Kingdom.
+  uk,
+
+  /// Switzerland.
+  switzerland,
+
+  /// United States (federal and state subdivisions such as `US-CA`, `US-IL`).
+  us,
+
+  /// Canada (including provincial subdivisions such as `CA-QC`).
+  canada,
+
+  /// Brazil.
+  brazil,
+
+  /// India.
+  india,
+
+  /// Singapore.
+  singapore,
+
+  /// Japan.
+  japan,
+
+  /// South Korea.
+  southKorea,
+
+  /// Australia.
+  australia;
+
+  static const Set<String> _euEeaCodes = <String>{
+    // EU-27
+    'AT', 'BE', 'BG', 'HR', 'CY', 'CZ', 'DK', 'EE', 'FI', 'FR', 'DE', 'GR',
+    'HU', 'IE', 'IT', 'LV', 'LT', 'LU', 'MT', 'NL', 'PL', 'PT', 'RO', 'SK',
+    'SI', 'ES', 'SE',
+    // EEA (non-EU)
+    'IS', 'LI', 'NO',
+    // Aggregate aliases
+    'EU', 'EEA',
+  };
+
+  static const Set<String> _usSubdivisionCodes = <String>{
+    // 50 states
+    'US-AL', 'US-AK', 'US-AZ', 'US-AR', 'US-CA', 'US-CO', 'US-CT', 'US-DE',
+    'US-FL', 'US-GA', 'US-HI', 'US-ID', 'US-IL', 'US-IN', 'US-IA', 'US-KS',
+    'US-KY', 'US-LA', 'US-ME', 'US-MD', 'US-MA', 'US-MI', 'US-MN', 'US-MS',
+    'US-MO', 'US-MT', 'US-NE', 'US-NV', 'US-NH', 'US-NJ', 'US-NM', 'US-NY',
+    'US-NC', 'US-ND', 'US-OH', 'US-OK', 'US-OR', 'US-PA', 'US-RI', 'US-SC',
+    'US-SD', 'US-TN', 'US-TX', 'US-UT', 'US-VT', 'US-VA', 'US-WA', 'US-WV',
+    'US-WI', 'US-WY',
+    // District of Columbia and inhabited territories
+    'US-DC', 'US-AS', 'US-GU', 'US-MP', 'US-PR', 'US-VI',
+  };
+
+  /// Canonical ISO/identifier code for this region.
+  String get code {
+    switch (this) {
+      case ComplianceRegion.unrestricted:
+        return 'UNRESTRICTED';
+      case ComplianceRegion.eu:
+        return 'EU';
+      case ComplianceRegion.uk:
+        return 'GB';
+      case ComplianceRegion.switzerland:
+        return 'CH';
+      case ComplianceRegion.us:
+        return 'US';
+      case ComplianceRegion.canada:
+        return 'CA';
+      case ComplianceRegion.brazil:
+        return 'BR';
+      case ComplianceRegion.india:
+        return 'IN';
+      case ComplianceRegion.singapore:
+        return 'SG';
+      case ComplianceRegion.japan:
+        return 'JP';
+      case ComplianceRegion.southKorea:
+        return 'KR';
+      case ComplianceRegion.australia:
+        return 'AU';
+    }
+  }
+
+  /// Human-readable name for this region.
+  String get displayName {
+    switch (this) {
+      case ComplianceRegion.unrestricted:
+        return 'Unrestricted';
+      case ComplianceRegion.eu:
+        return 'European Union / EEA';
+      case ComplianceRegion.uk:
+        return 'United Kingdom';
+      case ComplianceRegion.switzerland:
+        return 'Switzerland';
+      case ComplianceRegion.us:
+        return 'United States';
+      case ComplianceRegion.canada:
+        return 'Canada';
+      case ComplianceRegion.brazil:
+        return 'Brazil';
+      case ComplianceRegion.india:
+        return 'India';
+      case ComplianceRegion.singapore:
+        return 'Singapore';
+      case ComplianceRegion.japan:
+        return 'Japan';
+      case ComplianceRegion.southKorea:
+        return 'South Korea';
+      case ComplianceRegion.australia:
+        return 'Australia';
+    }
+  }
+
+  /// Default compliance frameworks associated with this region.
+  Set<ComplianceFramework> get defaultFrameworks {
+    switch (this) {
+      case ComplianceRegion.unrestricted:
+        return const <ComplianceFramework>{};
+      case ComplianceRegion.eu:
+        return const <ComplianceFramework>{ComplianceFramework.gdpr};
+      case ComplianceRegion.uk:
+        return const <ComplianceFramework>{ComplianceFramework.ukGdpr};
+      case ComplianceRegion.switzerland:
+        return const <ComplianceFramework>{ComplianceFramework.fadp};
+      case ComplianceRegion.us:
+        return const <ComplianceFramework>{
+          ComplianceFramework.ccpaCpra,
+          ComplianceFramework.bipa,
+        };
+      case ComplianceRegion.canada:
+        return const <ComplianceFramework>{ComplianceFramework.pipeda};
+      case ComplianceRegion.brazil:
+        return const <ComplianceFramework>{ComplianceFramework.lgpd};
+      case ComplianceRegion.india:
+        return const <ComplianceFramework>{ComplianceFramework.dpdp};
+      case ComplianceRegion.singapore:
+        return const <ComplianceFramework>{ComplianceFramework.pdpa};
+      case ComplianceRegion.japan:
+        return const <ComplianceFramework>{ComplianceFramework.appi};
+      case ComplianceRegion.southKorea:
+        return const <ComplianceFramework>{ComplianceFramework.pipa};
+      case ComplianceRegion.australia:
+        return const <ComplianceFramework>{
+          ComplianceFramework.australiaPrivacyAct,
+        };
+    }
+  }
+
+  /// Parses an ISO-3166-1 alpha-2 code or supported subdivision code
+  /// (case-insensitive, trimmed). Returns `null` for unknown codes.
+  static ComplianceRegion? tryFromCode(String code) {
+    final normalized = code.trim().toUpperCase();
+    if (normalized.isEmpty) {
+      return null;
+    }
+    if (_euEeaCodes.contains(normalized)) {
+      return ComplianceRegion.eu;
+    }
+    if (normalized == 'GB' || normalized == 'UK') {
+      return ComplianceRegion.uk;
+    }
+    if (normalized == 'CH') {
+      return ComplianceRegion.switzerland;
+    }
+    if (normalized == 'US' || _usSubdivisionCodes.contains(normalized)) {
+      return ComplianceRegion.us;
+    }
+    if (normalized == 'CA' || normalized == 'CA-QC') {
+      return ComplianceRegion.canada;
+    }
+    if (normalized == 'BR') {
+      return ComplianceRegion.brazil;
+    }
+    if (normalized == 'IN') {
+      return ComplianceRegion.india;
+    }
+    if (normalized == 'SG') {
+      return ComplianceRegion.singapore;
+    }
+    if (normalized == 'JP') {
+      return ComplianceRegion.japan;
+    }
+    if (normalized == 'KR') {
+      return ComplianceRegion.southKorea;
+    }
+    if (normalized == 'AU') {
+      return ComplianceRegion.australia;
+    }
+    if (normalized == 'UNRESTRICTED' ||
+        normalized == 'GLOBAL' ||
+        normalized == 'NONE') {
+      return ComplianceRegion.unrestricted;
+    }
+    return null;
+  }
+
+  /// Parses an ISO-3166-1 alpha-2 code or supported subdivision code
+  /// (case-insensitive, trimmed). Throws [FormatException] for unknown codes
+  /// to fail closed.
+  static ComplianceRegion fromCode(String code) {
+    final region = tryFromCode(code);
+    if (region == null) {
+      throw FormatException('Unknown compliance region code', code);
+    }
+    return region;
+  }
+}

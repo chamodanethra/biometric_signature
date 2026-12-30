@@ -1,0 +1,1117 @@
+import 'dart:convert';
+import 'dart:typed_data';
+
+import 'package:biometric_signature/biometric_signature.dart';
+import 'package:biometric_signature/biometric_signature_platform_interface.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:plugin_platform_interface/plugin_platform_interface.dart';
+
+class _RecordingMockPlatform
+    with MockPlatformInterfaceMixin
+    implements BiometricSignaturePlatform {
+  final Set<String?> createdAliases = <String?>{};
+  final Set<String?> attestedAliases = <String?>{};
+
+  int createKeysCalls = 0;
+  int createSignatureCalls = 0;
+  int createSignatureFromBytesCalls = 0;
+  int decryptCalls = 0;
+  int decryptBytesCalls = 0;
+  int simplePromptCalls = 0;
+  int deleteKeysCalls = 0;
+  int deleteAllKeysCalls = 0;
+
+  CreateKeysConfig? lastCreateKeysConfig;
+  CreateSignatureConfig? lastCreateSignatureConfig;
+  DecryptConfig? lastDecryptConfig;
+  DecryptConfig? lastDecryptBytesConfig;
+  SimplePromptConfig? lastSimplePromptConfig;
+
+  bool failDeleteKeys = false;
+  bool failDeleteAllKeys = false;
+  bool leaveAliasAfterDelete = false;
+  KeySecurityLevel? reportedSecurityLevel = KeySecurityLevel.strongBox;
+
+  @override
+  Future<BiometricAvailability> biometricAuthAvailable() async =>
+      BiometricAvailability(
+        canAuthenticate: true,
+        hasEnrolledBiometrics: true,
+        availableBiometrics: const [BiometricType.fingerprint],
+      );
+
+  @override
+  Future<BiometricAvailability> biometricAuthAvailableWithStrength(
+    BiometricStrength biometricStrength,
+  ) =>
+      biometricAuthAvailable();
+
+  @override
+  Future<KeyCreationResult> createKeys(
+    String? keyAlias,
+    CreateKeysConfig? config,
+    KeyFormat keyFormat,
+    String? promptMessage,
+  ) async {
+    createKeysCalls++;
+    lastCreateKeysConfig = config;
+    createdAliases.add(keyAlias);
+    if (config?.attestationChallenge != null) {
+      attestedAliases.add(keyAlias);
+    }
+    return KeyCreationResult(
+      publicKey: 'SECRET_PUBLIC_KEY_MATERIAL_${keyAlias ?? 'default'}',
+      code: BiometricError.success,
+      keyType: KeyType.ecdsaP256,
+      securityLevel: reportedSecurityLevel,
+      attestationCertificateChain: config?.attestationChallenge != null
+          ? [
+              Uint8List.fromList([0x30, 0x82, 0x01, 0x02])
+            ]
+          : null,
+    );
+  }
+
+  @override
+  Future<SignatureResult> createSignature(
+    String payload,
+    String? keyAlias,
+    CreateSignatureConfig? config,
+    SignatureFormat signatureFormat,
+    KeyFormat keyFormat,
+    String? promptMessage,
+  ) async {
+    createSignatureCalls++;
+    lastCreateSignatureConfig = config;
+    return SignatureResult(
+      signature: 'SECRET_SIG_$payload',
+      publicKey: 'SECRET_PUB',
+      code: BiometricError.success,
+      keyType: KeyType.ecdsaP256,
+    );
+  }
+
+  @override
+  Future<SignatureResult> createSignatureFromBytes(
+    Uint8List payload,
+    String? keyAlias,
+    CreateSignatureConfig? config,
+    SignatureFormat signatureFormat,
+    KeyFormat keyFormat,
+    String? promptMessage,
+  ) async {
+    createSignatureFromBytesCalls++;
+    lastCreateSignatureConfig = config;
+    return SignatureResult(
+      signature: 'SECRET_BYTES_SIG',
+      publicKey: 'SECRET_PUB',
+      code: BiometricError.success,
+      keyType: KeyType.ecdsaP256,
+    );
+  }
+
+  @override
+  Future<DecryptResult> decrypt(
+    String payload,
+    String? keyAlias,
+    PayloadFormat payloadFormat,
+    DecryptConfig? config,
+    String? promptMessage,
+  ) async {
+    decryptCalls++;
+    lastDecryptConfig = config;
+    return DecryptResult(
+      decryptedData: 'SECRET_PLAINTEXT_$payload',
+      code: BiometricError.success,
+    );
+  }
+
+  @override
+  Future<DecryptResult> decryptBytes(
+    Uint8List payload,
+    String? keyAlias,
+    DecryptConfig? config,
+    String? promptMessage,
+  ) async {
+    decryptBytesCalls++;
+    lastDecryptBytesConfig = config;
+    return DecryptResult(
+      decryptedBytes:
+          Uint8List.fromList(payload.reversed.toList()).asUnmodifiableView(),
+      code: BiometricError.success,
+    );
+  }
+
+  @override
+  Future<bool> deleteKeys(String? keyAlias) async {
+    deleteKeysCalls++;
+    if (failDeleteKeys) {
+      return false;
+    }
+    if (!leaveAliasAfterDelete) {
+      createdAliases.remove(keyAlias);
+      attestedAliases.remove(keyAlias);
+    }
+    return true;
+  }
+
+  @override
+  Future<bool> deleteAllKeys() async {
+    deleteAllKeysCalls++;
+    if (failDeleteAllKeys) {
+      return false;
+    }
+    if (!leaveAliasAfterDelete) {
+      createdAliases.clear();
+      attestedAliases.clear();
+    }
+    return true;
+  }
+
+  @override
+  Future<KeyInfo> getKeyInfo(
+    String? keyAlias,
+    bool checkValidity,
+    KeyFormat keyFormat,
+  ) async {
+    if (!createdAliases.contains(keyAlias)) {
+      return KeyInfo(exists: false);
+    }
+    return KeyInfo(
+      exists: true,
+      isValid: true,
+      keyType: KeyType.ecdsaP256,
+      isHybridMode: false,
+      publicKey: 'SECRET_PUBLIC_KEY_MATERIAL_${keyAlias ?? 'default'}',
+      decryptingPublicKey: 'SECRET_DECRYPT_KEY_MATERIAL',
+      decryptionAlgorithm: DecryptionAlgorithm.classical,
+      securityLevel: reportedSecurityLevel,
+      requiresAuthentication: true,
+      invalidatedByBiometricEnrollment: true,
+      allowsDeviceCredentials: false,
+      attestationCertificateChain: attestedAliases.contains(keyAlias)
+          ? [
+              Uint8List.fromList([0x30, 0x82, 0x01, 0x02])
+            ]
+          : null,
+    );
+  }
+
+  @override
+  Future<bool> isDeviceLockSet() async => true;
+
+  @override
+  Future<List<String?>> listKeyAliases() async {
+    final named = createdAliases.whereType<String>().toList()..sort();
+    return <String?>[
+      if (createdAliases.contains(null)) null,
+      ...named,
+    ];
+  }
+
+  @override
+  Future<SimplePromptResult> simplePrompt(
+    String promptMessage,
+    SimplePromptConfig? config,
+  ) async {
+    simplePromptCalls++;
+    lastSimplePromptConfig = config;
+    return SimplePromptResult(
+      success: true,
+      code: BiometricError.success,
+    );
+  }
+
+  @override
+  Future<Set<DecryptionAlgorithm>> supportedDecryptionAlgorithms(
+    Set<DecryptionAlgorithm>? algorithmsToCheck,
+  ) async =>
+      const <DecryptionAlgorithm>{DecryptionAlgorithm.classical};
+
+  @override
+  Future<Set<KeyType>> supportedKeyTypes(Set<KeyType>? typesToCheck) async =>
+      KeyType.values.toSet();
+}
+
+void main() {
+  late _RecordingMockPlatform fakePlatform;
+  late BiometricSignaturePluginScope scope;
+
+  setUp(() {
+    BiometricSignature.resetCompliance();
+    fakePlatform = _RecordingMockPlatform();
+    BiometricSignaturePlatform.instance = fakePlatform;
+    scope = BiometricSignaturePluginScope();
+  });
+
+  tearDown(() {
+    BiometricSignature.resetCompliance();
+    scope.dispose();
+  });
+
+  group('ComplianceRegion', () {
+    test('exposes all 12 regions with codes, names, and default frameworks',
+        () {
+      expect(ComplianceRegion.values, hasLength(12));
+      for (final region in ComplianceRegion.values) {
+        expect(region.code, isNotEmpty);
+        expect(region.displayName, isNotEmpty);
+        if (region == ComplianceRegion.unrestricted) {
+          expect(region.defaultFrameworks, isEmpty);
+        } else {
+          expect(region.defaultFrameworks, isNotEmpty);
+        }
+      }
+      expect(ComplianceRegion.eu.defaultFrameworks, {ComplianceFramework.gdpr});
+      expect(
+        ComplianceRegion.uk.defaultFrameworks,
+        {ComplianceFramework.ukGdpr},
+      );
+      expect(
+        ComplianceRegion.switzerland.defaultFrameworks,
+        {ComplianceFramework.fadp},
+      );
+      expect(
+        ComplianceRegion.us.defaultFrameworks,
+        {ComplianceFramework.ccpaCpra, ComplianceFramework.bipa},
+      );
+      expect(
+        ComplianceRegion.canada.defaultFrameworks,
+        {ComplianceFramework.pipeda},
+      );
+      expect(
+        ComplianceRegion.brazil.defaultFrameworks,
+        {ComplianceFramework.lgpd},
+      );
+      expect(
+        ComplianceRegion.india.defaultFrameworks,
+        {ComplianceFramework.dpdp},
+      );
+      expect(
+        ComplianceRegion.singapore.defaultFrameworks,
+        {ComplianceFramework.pdpa},
+      );
+      expect(
+        ComplianceRegion.japan.defaultFrameworks,
+        {ComplianceFramework.appi},
+      );
+      expect(
+        ComplianceRegion.southKorea.defaultFrameworks,
+        {ComplianceFramework.pipa},
+      );
+      expect(
+        ComplianceRegion.australia.defaultFrameworks,
+        {ComplianceFramework.australiaPrivacyAct},
+      );
+    });
+
+    test('maps all 27 EU + 3 EEA codes plus EU and EEA to eu', () {
+      const euEeaCodes = <String>[
+        'AT',
+        'BE',
+        'BG',
+        'HR',
+        'CY',
+        'CZ',
+        'DK',
+        'EE',
+        'FI',
+        'FR',
+        'DE',
+        'GR',
+        'HU',
+        'IE',
+        'IT',
+        'LV',
+        'LT',
+        'LU',
+        'MT',
+        'NL',
+        'PL',
+        'PT',
+        'RO',
+        'SK',
+        'SI',
+        'ES',
+        'SE',
+        'IS',
+        'LI',
+        'NO',
+        'EU',
+        'EEA',
+      ];
+      for (final code in euEeaCodes) {
+        expect(ComplianceRegion.fromCode(code), ComplianceRegion.eu,
+            reason: code);
+        expect(
+          ComplianceRegion.fromCode('  ${code.toLowerCase()}  '),
+          ComplianceRegion.eu,
+          reason: 'trimmed lowercase $code',
+        );
+      }
+    });
+
+    test('maps all other regional and subdivision codes', () {
+      final expected = <String, ComplianceRegion>{
+        'GB': ComplianceRegion.uk,
+        'uk': ComplianceRegion.uk,
+        'CH': ComplianceRegion.switzerland,
+        'US': ComplianceRegion.us,
+        'US-CA': ComplianceRegion.us,
+        'us-il': ComplianceRegion.us,
+        'US-TX': ComplianceRegion.us,
+        'US-WA': ComplianceRegion.us,
+        'US-NY': ComplianceRegion.us,
+        'CA': ComplianceRegion.canada,
+        'CA-QC': ComplianceRegion.canada,
+        'BR': ComplianceRegion.brazil,
+        'IN': ComplianceRegion.india,
+        'SG': ComplianceRegion.singapore,
+        'JP': ComplianceRegion.japan,
+        'KR': ComplianceRegion.southKorea,
+        'AU': ComplianceRegion.australia,
+        'UNRESTRICTED': ComplianceRegion.unrestricted,
+        'global': ComplianceRegion.unrestricted,
+        'NONE': ComplianceRegion.unrestricted,
+      };
+      expected.forEach((code, region) {
+        expect(ComplianceRegion.tryFromCode(code), region, reason: code);
+        expect(ComplianceRegion.fromCode(code), region, reason: code);
+      });
+    });
+
+    test('fails closed on unknown region codes', () {
+      const invalidCodes = <String>[
+        '',
+        '   ',
+        'ZZ',
+        'US-',
+        'US-XX',
+        'US-123',
+        'EU-DE',
+        'UNKNOWN',
+      ];
+      for (final code in invalidCodes) {
+        expect(ComplianceRegion.tryFromCode(code), isNull, reason: code);
+        expect(
+          () => ComplianceRegion.fromCode(code),
+          throwsA(isA<FormatException>()),
+          reason: code,
+        );
+        expect(
+          () => ComplianceConfig.forRegionCode(code),
+          throwsA(isA<FormatException>()),
+          reason: code,
+        );
+      }
+    });
+  });
+
+  group('CompliancePolicy and ComplianceConfig', () {
+    test('defines all 16 compliance frameworks', () {
+      expect(ComplianceFramework.values, hasLength(16));
+    });
+
+    test(
+        'regional presets apply privacy baseline without forcing hardware/unlock',
+        () {
+      for (final region in ComplianceRegion.values) {
+        if (region == ComplianceRegion.unrestricted) {
+          continue;
+        }
+        final policy = CompliancePolicy.forRegion(region);
+        expect(policy.requireAuthentication, isTrue, reason: region.name);
+        expect(policy.requireBiometricEnrollmentBinding, isTrue,
+            reason: region.name);
+        expect(policy.forbidLegacyRsaPkcs1, isTrue, reason: region.name);
+        expect(policy.forbidPiiInMetadata, isTrue, reason: region.name);
+        expect(policy.requireExplicitConsent, isTrue, reason: region.name);
+        expect(policy.preferHardwareKeyTypes, isTrue, reason: region.name);
+        expect(policy.requireHardwareBacked, isFalse, reason: region.name);
+        expect(policy.requireUnlockedDevice, isFalse, reason: region.name);
+        expect(policy.forbidDeviceCredentialsFallback, isFalse,
+            reason: region.name);
+        expect(policy.forbidImmutableStringDecrypt, isFalse,
+            reason: region.name);
+        if (region == ComplianceRegion.us) {
+          expect(policy.maxKeyRetentionAdvisory, const Duration(days: 1095));
+          expect(
+            policy.frameworks,
+            {ComplianceFramework.ccpaCpra, ComplianceFramework.bipa},
+          );
+        } else {
+          expect(policy.maxKeyRetentionAdvisory, isNull, reason: region.name);
+        }
+      }
+    });
+
+    test('forRegionCode handles US-CA and US-IL specifically', () {
+      final ca = ComplianceConfig.forRegionCode('US-CA');
+      expect(ca.region, ComplianceRegion.us);
+      expect(ca.policy.frameworks, {ComplianceFramework.ccpaCpra});
+      expect(ca.policy.maxKeyRetentionAdvisory, isNull);
+
+      final il = ComplianceConfig.forRegionCode('US-IL');
+      expect(il.region, ComplianceRegion.us);
+      expect(il.policy.frameworks, {ComplianceFramework.bipa});
+      expect(il.policy.maxKeyRetentionAdvisory, const Duration(days: 1095));
+    });
+
+    test('merges eu + pciDss + psd2Sca with strictest-wins semantics', () {
+      final cfg = ComplianceConfig.forRegion(
+        ComplianceRegion.eu,
+        additionalFrameworks: const <ComplianceFramework>{
+          ComplianceFramework.pciDss,
+          ComplianceFramework.psd2Sca,
+        },
+        policyOverrides: const CompliancePolicy(
+          maxKeyRetentionAdvisory: Duration(days: 365),
+        ),
+      );
+      final p = cfg.policy;
+      expect(p.requireAuthentication, isTrue);
+      expect(p.requireHardwareBacked, isTrue);
+      expect(p.requireUnlockedDevice, isTrue);
+      expect(p.requireBiometricEnrollmentBinding, isTrue);
+      expect(p.forbidDeviceCredentialsFallback, isTrue);
+      expect(p.forbidLegacyRsaPkcs1, isTrue);
+      expect(p.forbidImmutableStringDecrypt, isFalse);
+      expect(p.forbidPiiInMetadata, isTrue);
+      expect(p.requireExplicitConsent, isTrue);
+      expect(p.preferHardwareKeyTypes, isTrue);
+      expect(p.maxKeyRetentionAdvisory, const Duration(days: 365));
+      expect(p.frameworks, {
+        ComplianceFramework.gdpr,
+        ComplianceFramework.pciDss,
+        ComplianceFramework.psd2Sca,
+      });
+
+      // Merging with a longer retention keeps the shorter duration.
+      final mergedLonger = p.merge(
+        const CompliancePolicy(maxKeyRetentionAdvisory: Duration(days: 1095)),
+      );
+      expect(mergedLonger.maxKeyRetentionAdvisory, const Duration(days: 365));
+      // Merging with unrestricted never weakens any flag.
+      expect(p.merge(CompliancePolicy.unrestricted), p);
+    });
+
+    test('framework overlays match specification', () {
+      final pci = CompliancePolicy.forFramework(ComplianceFramework.pciDss);
+      expect(pci.requireHardwareBacked, isTrue);
+      expect(pci.requireUnlockedDevice, isTrue);
+      expect(pci.requireAuthentication, isTrue);
+      expect(pci.requireBiometricEnrollmentBinding, isTrue);
+      expect(pci.forbidLegacyRsaPkcs1, isTrue);
+      expect(pci.forbidPiiInMetadata, isTrue);
+      expect(pci.preferHardwareKeyTypes, isTrue);
+      expect(pci.forbidDeviceCredentialsFallback, isFalse);
+
+      final psd2 = CompliancePolicy.forFramework(ComplianceFramework.psd2Sca);
+      expect(psd2.requireHardwareBacked, isTrue);
+      expect(psd2.requireUnlockedDevice, isFalse);
+      expect(psd2.requireAuthentication, isTrue);
+      expect(psd2.requireBiometricEnrollmentBinding, isTrue);
+      expect(psd2.forbidDeviceCredentialsFallback, isTrue);
+      expect(psd2.forbidLegacyRsaPkcs1, isTrue);
+      expect(psd2.preferHardwareKeyTypes, isTrue);
+
+      final aal3 =
+          CompliancePolicy.forFramework(ComplianceFramework.nist80063Aal3);
+      expect(aal3.requireHardwareBacked, isTrue);
+      expect(aal3.requireUnlockedDevice, isTrue);
+      expect(aal3.requireAuthentication, isTrue);
+      expect(aal3.requireBiometricEnrollmentBinding, isTrue);
+      expect(aal3.forbidDeviceCredentialsFallback, isTrue);
+      expect(aal3.forbidLegacyRsaPkcs1, isTrue);
+      expect(aal3.preferHardwareKeyTypes, isTrue);
+
+      final hipaa = CompliancePolicy.forFramework(ComplianceFramework.hipaa);
+      expect(hipaa.requireAuthentication, isTrue);
+      expect(hipaa.requireUnlockedDevice, isTrue);
+      expect(hipaa.requireBiometricEnrollmentBinding, isTrue);
+      expect(hipaa.forbidLegacyRsaPkcs1, isTrue);
+      expect(hipaa.forbidPiiInMetadata, isTrue);
+      expect(hipaa.preferHardwareKeyTypes, isTrue);
+      expect(hipaa.requireHardwareBacked, isFalse);
+    });
+
+    test('copyWith and clearMaxKeyRetentionAdvisory work immutably', () {
+      final base = CompliancePolicy.forRegion(ComplianceRegion.us);
+      final updated = base.copyWith(
+        forbidImmutableStringDecrypt: true,
+        clearMaxKeyRetentionAdvisory: true,
+      );
+      expect(updated.forbidImmutableStringDecrypt, isTrue);
+      expect(updated.maxKeyRetentionAdvisory, isNull);
+      expect(base.forbidImmutableStringDecrypt, isFalse);
+      expect(base.maxKeyRetentionAdvisory, const Duration(days: 1095));
+      expect(
+        () => updated.frameworks.add(ComplianceFramework.hipaa),
+        throwsUnsupportedError,
+      );
+    });
+  });
+
+  group('BiometricConsentRecord and consent lifecycle', () {
+    test('validates fields and rejects PII in pseudonymousSubjectId', () {
+      expect(
+        () => BiometricConsentRecord(consentVersion: '   ', purpose: 'auth'),
+        throwsArgumentError,
+      );
+      expect(
+        () => BiometricConsentRecord(consentVersion: 'v1', purpose: ''),
+        throwsArgumentError,
+      );
+      expect(
+        () => BiometricConsentRecord(
+          consentVersion: 'v1',
+          purpose: 'auth',
+          pseudonymousSubjectId: 'user@example.com',
+        ),
+        throwsArgumentError,
+      );
+      expect(
+        () => BiometricConsentRecord(
+          consentVersion: 'v1',
+          purpose: 'auth',
+          pseudonymousSubjectId: '4532-0151-1283-0366',
+        ),
+        throwsArgumentError,
+      );
+
+      final now = DateTime.utc(2026, 1, 1, 12);
+      final record = BiometricConsentRecord(
+        consentVersion: ' 2026-01 ',
+        purpose: ' sign_payments ',
+        grantedAt: now,
+        expiresAt: now.add(const Duration(days: 30)),
+        region: ComplianceRegion.eu,
+        pseudonymousSubjectId: 'TX-0A1B2C3D',
+      );
+      expect(record.consentVersion, '2026-01');
+      expect(record.purpose, 'sign_payments');
+      expect(record.isValidAt(now), isTrue);
+      expect(
+          record.isValidAt(now.subtract(const Duration(seconds: 1))), isFalse);
+      expect(record.isValidAt(now.add(const Duration(days: 30))), isFalse);
+      expect(record.toJson()['region'], 'EU');
+      expect(record.toJson()['pseudonymousSubjectId'], 'TX-0A1B2C3D');
+    });
+
+    test('manages record, active, expire, and revoke lifecycle', () {
+      expect(BiometricSignature.activeConsent(), isNull);
+
+      final auth = BiometricConsentRecord(
+        consentVersion: 'v1',
+        purpose: 'auth',
+        grantedAt: DateTime.now().toUtc().subtract(const Duration(minutes: 1)),
+        expiresAt: DateTime.now().toUtc().add(const Duration(hours: 1)),
+      );
+      final expired = BiometricConsentRecord(
+        consentVersion: 'v1',
+        purpose: 'expired',
+        grantedAt: DateTime.now().toUtc().subtract(const Duration(hours: 2)),
+        expiresAt: DateTime.now().toUtc().subtract(const Duration(hours: 1)),
+      );
+      BiometricSignature.recordConsent(auth);
+      BiometricSignature.recordConsent(expired);
+
+      expect(BiometricSignature.activeConsent(purpose: 'auth'), auth);
+      expect(BiometricSignature.activeConsent(purpose: 'expired'), isNull);
+      expect(BiometricSignature.activeConsent(), auth);
+
+      BiometricSignature.revokeConsent(purpose: 'auth');
+      expect(BiometricSignature.activeConsent(purpose: 'auth'), isNull);
+
+      BiometricSignature.recordConsent(auth);
+      BiometricSignature.revokeConsent();
+      expect(BiometricSignature.activeConsent(), isNull);
+    });
+  });
+
+  group('Enforcement in BiometricSignature', () {
+    test('uninitialized fast path preserves 100% legacy behavior', () async {
+      final api = BiometricSignature();
+      final callerConfig = CreateKeysConfig(
+        requireAuthentication: false,
+        useDeviceCredentials: true,
+        setInvalidatedByBiometricEnrollment: false,
+      );
+      final created = await api.createKeys(
+        config: callerConfig,
+        promptMessage: 'Verify alice@example.com 4532-0151-1283-0366',
+      );
+      expect(created.code, BiometricError.success);
+      expect(fakePlatform.lastCreateKeysConfig, same(callerConfig));
+      expect(fakePlatform.lastCreateKeysConfig!.keyTypes, isNull);
+
+      final decrypted = await api.decrypt(
+        payload: 'ciphertext',
+        payloadFormat: PayloadFormat.base64,
+        config: DecryptConfig(
+          allowDeviceCredentials: true,
+          allowLegacyRsaPkcs1: true,
+        ),
+      );
+      expect(decrypted.code, BiometricError.success);
+      expect(fakePlatform.lastDecryptConfig!.allowLegacyRsaPkcs1, isTrue);
+    });
+
+    test('applies policy defaults without mutating caller config', () async {
+      final events = <ComplianceAuditEvent>[];
+      BiometricSignature.initialize(
+        ComplianceConfig.forRegion(
+          ComplianceRegion.eu,
+          additionalFrameworks: const <ComplianceFramework>{
+            ComplianceFramework.pciDss,
+            ComplianceFramework.psd2Sca,
+          },
+          auditSink: events.add,
+        ),
+      );
+      BiometricSignature.recordConsent(
+        BiometricConsentRecord(consentVersion: 'v1', purpose: 'auth'),
+      );
+
+      final callerKeysConfig = CreateKeysConfig(promptSubtitle: 'TX-0A1B2C3D');
+      final api = BiometricSignature();
+      final result = await api.createKeys(
+        keyAlias: 'payment_key',
+        config: callerKeysConfig,
+        promptMessage: 'Authorize TX-0A1B2C3D',
+      );
+      expect(result.code, BiometricError.success);
+
+      // Caller config was NOT mutated.
+      expect(callerKeysConfig.keyTypes, isNull);
+      expect(callerKeysConfig.requireAuthentication, isNull);
+      expect(callerKeysConfig.requireHardwareBacked, isNull);
+      expect(callerKeysConfig.unlockedDeviceRequired, isNull);
+      expect(callerKeysConfig.setInvalidatedByBiometricEnrollment, isNull);
+      expect(callerKeysConfig.useDeviceCredentials, isNull);
+
+      // Platform received resolved defaults.
+      final sent = fakePlatform.lastCreateKeysConfig!;
+      expect(sent.keyTypes, const [
+        KeyType.mlDsa65,
+        KeyType.ecdsaP256,
+        KeyType.rsa3072,
+        KeyType.rsa2048,
+      ]);
+      expect(sent.requireAuthentication, isTrue);
+      expect(sent.requireHardwareBacked, isTrue);
+      expect(sent.unlockedDeviceRequired, isTrue);
+      expect(sent.setInvalidatedByBiometricEnrollment, isTrue);
+      expect(sent.useDeviceCredentials, isFalse);
+
+      final decryptCfg = DecryptConfig();
+      await api.decryptBytes(
+        payload: Uint8List.fromList([1, 2, 3]),
+        config: decryptCfg,
+      );
+      expect(decryptCfg.allowDeviceCredentials, isNull);
+      expect(decryptCfg.allowLegacyRsaPkcs1, isNull);
+      expect(
+          fakePlatform.lastDecryptBytesConfig!.allowDeviceCredentials, isFalse);
+      expect(fakePlatform.lastDecryptBytesConfig!.allowLegacyRsaPkcs1, isFalse);
+
+      final sigCfg = CreateSignatureConfig();
+      await api.createSignature(payload: 'hello', config: sigCfg);
+      expect(sigCfg.allowDeviceCredentials, isNull);
+      expect(fakePlatform.lastCreateSignatureConfig!.allowDeviceCredentials,
+          isFalse);
+
+      final promptCfg = SimplePromptConfig();
+      await api.simplePrompt(promptMessage: 'Confirm', config: promptCfg);
+      expect(promptCfg.allowDeviceCredentials, isNull);
+      expect(
+          fakePlatform.lastSimplePromptConfig!.allowDeviceCredentials, isFalse);
+
+      final createEvent = events.firstWhere(
+        (e) => e.operation == ComplianceOperation.createKeys,
+      );
+      expect(createEvent.outcome, ComplianceAuditOutcome.succeeded);
+      expect(createEvent.aliasScope, 'named');
+      expect(createEvent.securityLevel, KeySecurityLevel.strongBox);
+    });
+
+    test('blocks explicit downgrades and forbidImmutableStringDecrypt',
+        () async {
+      final events = <ComplianceAuditEvent>[];
+      BiometricSignature.initialize(
+        ComplianceConfig.forRegion(
+          ComplianceRegion.eu,
+          additionalFrameworks: const <ComplianceFramework>{
+            ComplianceFramework.pciDss,
+            ComplianceFramework.psd2Sca,
+          },
+          policyOverrides: const CompliancePolicy(
+            forbidImmutableStringDecrypt: true,
+          ),
+          auditSink: events.add,
+        ),
+      );
+      BiometricSignature.recordConsent(
+        BiometricConsentRecord(consentVersion: 'v1', purpose: 'auth'),
+      );
+
+      final api = BiometricSignature();
+
+      final badConfigs = <CreateKeysConfig>[
+        CreateKeysConfig(requireAuthentication: false),
+        CreateKeysConfig(requireHardwareBacked: false),
+        CreateKeysConfig(unlockedDeviceRequired: false),
+        CreateKeysConfig(setInvalidatedByBiometricEnrollment: false),
+        CreateKeysConfig(useDeviceCredentials: true),
+      ];
+      for (final cfg in badConfigs) {
+        final res = await api.createKeys(config: cfg);
+        expect(res.code, BiometricError.invalidInput);
+      }
+      expect(fakePlatform.createKeysCalls, 0);
+
+      final badSig = await api.createSignature(
+        payload: 'tx',
+        config: CreateSignatureConfig(allowDeviceCredentials: true),
+      );
+      expect(badSig.code, BiometricError.invalidInput);
+      expect(fakePlatform.createSignatureCalls, 0);
+
+      final badSigBytes = await api.createSignatureFromBytes(
+        payload: Uint8List.fromList([1]),
+        config: CreateSignatureConfig(allowDeviceCredentials: true),
+      );
+      expect(badSigBytes.code, BiometricError.invalidInput);
+      expect(fakePlatform.createSignatureFromBytesCalls, 0);
+
+      final blockedStringDecrypt = await api.decrypt(
+        payload: 'ciphertext',
+        payloadFormat: PayloadFormat.base64,
+      );
+      expect(blockedStringDecrypt.code, BiometricError.invalidInput);
+      expect(fakePlatform.decryptCalls, 0);
+
+      final badDecryptBytesPkcs1 = await api.decryptBytes(
+        payload: Uint8List.fromList([1]),
+        config: DecryptConfig(allowLegacyRsaPkcs1: true),
+      );
+      expect(badDecryptBytesPkcs1.code, BiometricError.invalidInput);
+      final badDecryptBytesCreds = await api.decryptBytes(
+        payload: Uint8List.fromList([1]),
+        config: DecryptConfig(allowDeviceCredentials: true),
+      );
+      expect(badDecryptBytesCreds.code, BiometricError.invalidInput);
+      expect(fakePlatform.decryptBytesCalls, 0);
+
+      // decryptBytes without downgrades is still allowed.
+      final okDecryptBytes = await api.decryptBytes(
+        payload: Uint8List.fromList([1, 2]),
+      );
+      expect(okDecryptBytes.code, BiometricError.success);
+      expect(fakePlatform.decryptBytesCalls, 1);
+
+      final badPrompt = await api.simplePrompt(
+        promptMessage: 'Verify',
+        config: SimplePromptConfig(allowDeviceCredentials: true),
+      );
+      expect(badPrompt.code, BiometricError.invalidInput);
+      expect(fakePlatform.simplePromptCalls, 0);
+
+      expect(
+        events.where((e) => e.outcome == ComplianceAuditOutcome.policyBlocked),
+        isNotEmpty,
+      );
+    });
+
+    test(
+        'blocks emails and Luhn-valid PANs in metadata without false positives',
+        () async {
+      BiometricSignature.initialize(
+        ComplianceConfig.forRegion(ComplianceRegion.eu),
+      );
+      BiometricSignature.recordConsent(
+        BiometricConsentRecord(consentVersion: 'v1', purpose: 'auth'),
+      );
+      final api = BiometricSignature();
+
+      // Safe alphanumeric IDs and non-Luhn numbers pass.
+      expect(
+        (await api.createKeys(
+          keyAlias: 'TX-0A1B2C3D',
+          promptMessage: 'Approve order TX-0A1B2C3D ref 1234567890123456',
+        ))
+            .code,
+        BiometricError.success,
+      );
+      expect(
+        (await api.simplePrompt(
+          promptMessage: 'Batch ABC4532015112830366XYZ ref 9876543210',
+        ))
+            .code,
+        BiometricError.success,
+      );
+
+      // Emails and Luhn-valid PANs are blocked without echoing the PII.
+      const piiSamples = <String>[
+        'alice@example.com',
+        'Pay 4532015112830366',
+        'Card 4532-0151-1283-0366',
+        'Card 4532 0151 1283 0366',
+      ];
+      for (final sample in piiSamples) {
+        final res = await api.simplePrompt(promptMessage: sample);
+        expect(res.code, BiometricError.invalidInput, reason: sample);
+        expect(res.error, isNot(contains(sample)));
+      }
+
+      // PII in keyAlias is blocked even for legacy-alias-compatible sign.
+      final signRes = await api.createSignature(
+        keyAlias: 'user@example.com',
+        payload: 'payload',
+      );
+      expect(signRes.code, BiometricError.invalidInput);
+      expect(signRes.error, isNot(contains('user@example.com')));
+    });
+
+    test('enforces consent and supports ConsentVerifier override', () async {
+      final events = <ComplianceAuditEvent>[];
+      var verifierAllow = false;
+      BiometricSignature.initialize(
+        ComplianceConfig.forRegion(
+          ComplianceRegion.eu,
+          auditSink: events.add,
+        ),
+      );
+      final api = BiometricSignature();
+
+      // No consent recorded -> blocked.
+      final blocked = await api.createKeys();
+      expect(blocked.code, BiometricError.invalidInput);
+      expect(fakePlatform.createKeysCalls, 0);
+      expect(
+        events.last.outcome,
+        ComplianceAuditOutcome.consentRequired,
+      );
+
+      // Custom verifier returning expired record -> blocked.
+      final verifierApi = BiometricSignature(
+        complianceConfig: ComplianceConfig.forRegion(
+          ComplianceRegion.uk,
+          consentVerifier: (request) async {
+            expect(request.region, ComplianceRegion.uk);
+            expect(request.operation, 'createSignature');
+            if (!verifierAllow) {
+              return BiometricConsentRecord(
+                consentVersion: 'v1',
+                purpose: 'sign',
+                grantedAt:
+                    DateTime.now().toUtc().subtract(const Duration(days: 2)),
+                expiresAt:
+                    DateTime.now().toUtc().subtract(const Duration(days: 1)),
+              );
+            }
+            return BiometricConsentRecord(
+              consentVersion: 'v2',
+              purpose: 'sign',
+            );
+          },
+        ),
+      );
+      expect(
+        (await verifierApi.createSignature(payload: 'tx')).code,
+        BiometricError.invalidInput,
+      );
+      verifierAllow = true;
+      expect(
+        (await verifierApi.createSignature(payload: 'tx')).code,
+        BiometricError.success,
+      );
+    });
+
+    test('validateCreateKeys reports violations and resolved defaults', () {
+      BiometricSignature.initialize(
+        ComplianceConfig.forRegion(
+          ComplianceRegion.us,
+          additionalFrameworks: const <ComplianceFramework>{
+            ComplianceFramework.pciDss,
+          },
+        ),
+      );
+      final api = BiometricSignature();
+
+      final invalid = api.validateCreateKeys(
+        keyAlias: '4532-0151-1283-0366',
+        config: CreateKeysConfig(
+          requireAuthentication: false,
+          requireHardwareBacked: false,
+          unlockedDeviceRequired: false,
+        ),
+        promptMessage: 'alice@example.com',
+      );
+      expect(invalid.isCompliant, isFalse);
+      final ruleIds = invalid.violations.map((v) => v.ruleId).toSet();
+      expect(ruleIds, contains('forbidPiiInMetadata'));
+      expect(ruleIds, contains('requireAuthentication'));
+      expect(ruleIds, contains('requireHardwareBacked'));
+      expect(ruleIds, contains('requireUnlockedDevice'));
+
+      final valid = api.validateCreateKeys(
+        keyAlias: 'vault_key',
+        config: CreateKeysConfig(failIfExists: true),
+      );
+      expect(valid.isCompliant, isTrue);
+      expect(valid.violations, isEmpty);
+      expect(valid.resolvedConfig!.requireHardwareBacked, isTrue);
+      expect(valid.resolvedConfig!.unlockedDeviceRequired, isTrue);
+      expect(valid.resolvedConfig!.requireAuthentication, isTrue);
+      expect(valid.resolvedConfig!.failIfExists, isTrue);
+    });
+
+    test('exportKeyInventory emits non-secret metadata only', () async {
+      BiometricSignature.initialize(
+        ComplianceConfig.forRegion(ComplianceRegion.us),
+      );
+      BiometricSignature.recordConsent(
+        BiometricConsentRecord(consentVersion: 'v1', purpose: 'auth'),
+      );
+      final api = BiometricSignature();
+      await api.createKeys();
+      await api.createKeys(
+        keyAlias: 'my_super_secret_alias',
+        config: CreateKeysConfig(
+          attestationChallenge: Uint8List.fromList([1, 2, 3, 4]),
+        ),
+      );
+
+      final inventory = await api.exportKeyInventory(checkValidity: true);
+      expect(inventory.biometricDataStoredByPlugin, isFalse);
+      expect(inventory.region, ComplianceRegion.us);
+      expect(inventory.maxKeyRetentionAdvisory, const Duration(days: 1095));
+      expect(inventory.keys, hasLength(2));
+
+      final jsonString = jsonEncode(inventory.toJson());
+      expect(jsonString, isNot(contains('my_super_secret_alias')));
+      expect(jsonString, isNot(contains('SECRET_PUBLIC_KEY_MATERIAL')));
+      expect(jsonString, isNot(contains('SECRET_DECRYPT_KEY_MATERIAL')));
+      expect(
+        inventory.keys.map((e) => e.aliasScope).toSet(),
+        {'default', 'named'},
+      );
+      expect(
+        inventory.keys.where((e) => e.hasAttestationChain),
+        hasLength(1),
+      );
+    });
+
+    test('eraseKeyData and eraseAllUserData return verified receipts',
+        () async {
+      final events = <ComplianceAuditEvent>[];
+      BiometricSignature.initialize(
+        ComplianceConfig.forRegion(
+          ComplianceRegion.eu,
+          auditSink: events.add,
+        ),
+      );
+      BiometricSignature.recordConsent(
+        BiometricConsentRecord(consentVersion: 'v1', purpose: 'auth'),
+      );
+      final api = BiometricSignature();
+      await api.createKeys();
+      await api.createKeys(keyAlias: 'secret_alias_1');
+
+      final singleReceipt = await api.eraseKeyData(keyAlias: 'secret_alias_1');
+      expect(singleReceipt.scope, 'single');
+      expect(singleReceipt.deleteSucceeded, isTrue);
+      expect(singleReceipt.verifiedRemoved, isTrue);
+      expect(singleReceipt.priorKeyCount, 2);
+      expect(singleReceipt.remainingKeyCount, 1);
+      expect(singleReceipt.consentRevoked, isFalse);
+      expect(BiometricSignature.activeConsent(), isNotNull);
+
+      // Simulate incomplete erasure.
+      fakePlatform.leaveAliasAfterDelete = true;
+      final unverified = await api.eraseAllUserData(revokeConsent: false);
+      expect(unverified.deleteSucceeded, isTrue);
+      expect(unverified.verifiedRemoved, isFalse);
+      expect(unverified.consentRevoked, isFalse);
+      expect(BiometricSignature.activeConsent(), isNotNull);
+
+      // Verified full erasure with consent revocation.
+      fakePlatform.leaveAliasAfterDelete = false;
+      final fullReceipt = await api.eraseAllUserData();
+      expect(fullReceipt.scope, 'all');
+      expect(fullReceipt.deleteSucceeded, isTrue);
+      expect(fullReceipt.verifiedRemoved, isTrue);
+      expect(fullReceipt.priorKeyCount, 1);
+      expect(fullReceipt.remainingKeyCount, 0);
+      expect(fullReceipt.consentRevoked, isTrue);
+      expect(BiometricSignature.activeConsent(), isNull);
+      expect(fullReceipt.toJson()['verifiedRemoved'], isTrue);
+
+      // Ensure zero PII or secrets leaked into any audit event.
+      final allEventsJson = jsonEncode(events.map((e) => e.toJson()).toList());
+      expect(allEventsJson, isNot(contains('secret_alias_1')));
+      expect(allEventsJson, isNot(contains('SECRET_')));
+    });
+
+    test('audit sink exceptions never break crypto or erasure operations',
+        () async {
+      BiometricSignature.initialize(
+        ComplianceConfig.forRegion(
+          ComplianceRegion.eu,
+          auditSink: (_) => throw StateError('sink boom'),
+        ),
+      );
+      BiometricSignature.recordConsent(
+        BiometricConsentRecord(consentVersion: 'v1', purpose: 'auth'),
+      );
+      final api = BiometricSignature();
+
+      expect(
+        (await api.createKeys(keyAlias: 'resilient')).code,
+        BiometricError.success,
+      );
+      expect(
+        (await api.createSignature(payload: 'data', keyAlias: 'resilient'))
+            .code,
+        BiometricError.success,
+      );
+      final inventory = await api.exportKeyInventory();
+      expect(inventory.keys, hasLength(1));
+      final receipt = await api.eraseAllUserData();
+      expect(receipt.verifiedRemoved, isTrue);
+    });
+
+    test(
+        'per-instance config overrides global; null follows global dynamically',
+        () async {
+      final dynamicApi = BiometricSignature();
+      final unrestrictedInstance = BiometricSignature(
+        complianceConfig: ComplianceConfig.unrestricted,
+      );
+
+      BiometricSignature.initialize(
+        ComplianceConfig.forRegion(ComplianceRegion.eu),
+      );
+      // dynamicApi sees global EU policy (consent required -> blocked).
+      expect((await dynamicApi.createKeys()).code, BiometricError.invalidInput);
+      // Explicit unrestricted instance is unaffected.
+      expect(
+        (await unrestrictedInstance.createKeys()).code,
+        BiometricError.success,
+      );
+
+      BiometricSignature.resetCompliance();
+      expect((await dynamicApi.createKeys()).code, BiometricError.success);
+    });
+  });
+}
+
+class BiometricSignaturePluginScope {
+  final BiometricSignaturePlatform _previous =
+      BiometricSignaturePlatform.instance;
+
+  void dispose() {
+    BiometricSignaturePlatform.instance = _previous;
+  }
+}

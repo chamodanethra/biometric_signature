@@ -5,6 +5,13 @@ import 'dart:typed_data';
 import 'package:flutter/services.dart' show PlatformException;
 
 import 'biometric_signature_platform_interface.dart';
+import 'src/compliance/compliance_audit.dart';
+import 'src/compliance/compliance_config.dart';
+import 'src/compliance/compliance_consent.dart';
+import 'src/compliance/compliance_policy.dart';
+import 'src/compliance/compliance_region.dart';
+import 'src/compliance/compliance_reports.dart';
+import 'src/compliance/pii_detector.dart';
 
 export 'biometric_signature_platform_interface.dart'
     show
@@ -29,6 +36,25 @@ export 'biometric_signature_platform_interface.dart'
         KeySecurityLevel,
         SimplePromptConfig,
         SimplePromptResult;
+export 'src/compliance/compliance_audit.dart'
+    show
+        ComplianceAuditEvent,
+        ComplianceAuditOutcome,
+        ComplianceAuditSink,
+        ComplianceOperation;
+export 'src/compliance/compliance_config.dart' show ComplianceConfig;
+export 'src/compliance/compliance_consent.dart'
+    show BiometricConsentRecord, ConsentCheckRequest, ConsentVerifier;
+export 'src/compliance/compliance_policy.dart' show CompliancePolicy;
+export 'src/compliance/compliance_region.dart'
+    show ComplianceFramework, ComplianceRegion;
+export 'src/compliance/compliance_reports.dart'
+    show
+        ComplianceKeyInventory,
+        ComplianceKeyInventoryEntry,
+        ComplianceValidationResult,
+        ComplianceViolation,
+        DataErasureReceipt;
 
 /// Best-effort in-place zeroization of a mutable byte buffer.
 ///
@@ -50,6 +76,464 @@ void zeroizeBytes(Uint8List bytes) {
 
 /// High-level API for interacting with the Biometric Signature plugin.
 class BiometricSignature {
+  /// Creates a [BiometricSignature] client.
+  ///
+  /// When [complianceConfig] is omitted (`null`), the client dynamically reads
+  /// the process-wide [BiometricSignature.complianceConfig].
+  BiometricSignature({ComplianceConfig? complianceConfig})
+      : _instanceComplianceConfig = complianceConfig;
+
+  final ComplianceConfig? _instanceComplianceConfig;
+
+  static ComplianceConfig _globalComplianceConfig =
+      ComplianceConfig.unrestricted;
+  static final Map<String, BiometricConsentRecord> _consentsByPurpose =
+      <String, BiometricConsentRecord>{};
+  static String? _latestConsentPurpose;
+
+  /// Configures the process-wide compliance configuration for all instances
+  /// that do not supply a per-instance [ComplianceConfig].
+  static void initialize(ComplianceConfig config) {
+    _globalComplianceConfig = config;
+  }
+
+  /// The active process-wide compliance configuration.
+  static ComplianceConfig get complianceConfig => _globalComplianceConfig;
+
+  /// Resets the global compliance configuration to
+  /// [ComplianceConfig.unrestricted] and clears all in-memory consent records.
+  static void resetCompliance() {
+    _globalComplianceConfig = ComplianceConfig.unrestricted;
+    _consentsByPurpose.clear();
+    _latestConsentPurpose = null;
+  }
+
+  /// Records an explicit in-memory [BiometricConsentRecord], keyed by its
+  /// [BiometricConsentRecord.purpose].
+  static void recordConsent(BiometricConsentRecord record) {
+    _consentsByPurpose[record.purpose] = record;
+    _latestConsentPurpose = record.purpose;
+    _emitAudit(
+      _globalComplianceConfig,
+      ComplianceOperation.recordConsent,
+      ComplianceAuditOutcome.succeeded,
+    );
+  }
+
+  /// Revokes in-memory consent for [purpose], or all consent records when
+  /// [purpose] is `null`.
+  static void revokeConsent({String? purpose}) {
+    if (purpose == null) {
+      _consentsByPurpose.clear();
+      _latestConsentPurpose = null;
+    } else {
+      final key = purpose.trim();
+      _consentsByPurpose.remove(key);
+      if (_latestConsentPurpose == key) {
+        _latestConsentPurpose =
+            _consentsByPurpose.isEmpty ? null : _consentsByPurpose.keys.last;
+      }
+    }
+    _emitAudit(
+      _globalComplianceConfig,
+      ComplianceOperation.revokeConsent,
+      ComplianceAuditOutcome.succeeded,
+    );
+  }
+
+  /// Returns the currently valid in-memory consent record for [purpose], or
+  /// the most recently recorded valid consent when [purpose] is `null`.
+  static BiometricConsentRecord? activeConsent({String? purpose}) {
+    final now = DateTime.now().toUtc();
+    if (purpose != null) {
+      final record = _consentsByPurpose[purpose.trim()];
+      return (record != null && record.isValidAt(now)) ? record : null;
+    }
+    final latestKey = _latestConsentPurpose;
+    if (latestKey != null) {
+      final record = _consentsByPurpose[latestKey];
+      if (record != null && record.isValidAt(now)) {
+        return record;
+      }
+    }
+    for (final record in _consentsByPurpose.values.toList().reversed) {
+      if (record.isValidAt(now)) {
+        return record;
+      }
+    }
+    return null;
+  }
+
+  ComplianceConfig get _effectiveComplianceConfig =>
+      _instanceComplianceConfig ?? _globalComplianceConfig;
+
+  static bool _isFastPath(ComplianceConfig cfg) {
+    return cfg.region == ComplianceRegion.unrestricted &&
+        cfg.policy == CompliancePolicy.unrestricted &&
+        cfg.auditSink == null;
+  }
+
+  static String _aliasScope(String? keyAlias) =>
+      keyAlias == null ? 'default' : 'named';
+
+  static void _emitAudit(
+    ComplianceConfig cfg,
+    ComplianceOperation operation,
+    ComplianceAuditOutcome outcome, {
+    BiometricError? errorCode,
+    String? aliasScope,
+    String? policyRule,
+    KeySecurityLevel? securityLevel,
+  }) {
+    final sink = cfg.auditSink;
+    if (sink == null) {
+      return;
+    }
+    final event = ComplianceAuditEvent(
+      timestampUtc: DateTime.now().toUtc(),
+      operation: operation,
+      region: cfg.region,
+      frameworks: cfg.policy.frameworks,
+      outcome: outcome,
+      errorCode: errorCode,
+      aliasScope: aliasScope,
+      policyRule: policyRule,
+      securityLevel: securityLevel,
+    );
+    try {
+      sink(event);
+    } catch (_) {
+      // Audit sink failures must never disrupt crypto or erasure operations.
+    }
+  }
+
+  static ComplianceFramework? _frameworkForRule(
+    CompliancePolicy policy,
+    bool Function(CompliancePolicy overlay) matches,
+  ) {
+    for (final framework in policy.frameworks) {
+      if (matches(CompliancePolicy.forFramework(framework))) {
+        return framework;
+      }
+    }
+    return policy.frameworks.isEmpty ? null : policy.frameworks.first;
+  }
+
+  static bool _metadataContainsPii({
+    String? keyAlias,
+    String? promptMessage,
+    String? subtitle,
+    String? description,
+    String? cancelButtonText,
+    String? fallbackButtonText,
+  }) {
+    for (final value in <String?>[
+      keyAlias,
+      promptMessage,
+      subtitle,
+      description,
+      cancelButtonText,
+      fallbackButtonText,
+    ]) {
+      if (value != null && containsPii(value)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  static const String _piiViolationMessage =
+      'Metadata must not contain raw email addresses or payment card numbers';
+
+  static const String _consentRequiredMessage =
+      'Explicit, valid biometric consent is required under active compliance policy';
+
+  static Future<bool> _hasValidConsent(
+    ComplianceConfig cfg,
+    ComplianceOperation operation,
+  ) async {
+    if (!cfg.policy.requireExplicitConsent) {
+      return true;
+    }
+    final verifier = cfg.consentVerifier;
+    if (verifier != null) {
+      final record = await verifier(
+        ConsentCheckRequest(
+          region: cfg.region,
+          frameworks: cfg.policy.frameworks,
+          operation: operation.name,
+        ),
+      );
+      return record != null && record.isValidAt(DateTime.now().toUtc());
+    }
+    return activeConsent() != null;
+  }
+
+  static ({
+    List<ComplianceViolation> violations,
+    CreateKeysConfig resolvedConfig,
+  }) _evaluateCreateKeysPolicy({
+    required CompliancePolicy policy,
+    String? keyAlias,
+    CreateKeysConfig? config,
+    String? promptMessage,
+  }) {
+    final violations = <ComplianceViolation>[];
+
+    if (policy.forbidPiiInMetadata &&
+        _metadataContainsPii(
+          keyAlias: keyAlias,
+          promptMessage: promptMessage,
+          subtitle: config?.promptSubtitle,
+          description: config?.promptDescription,
+          cancelButtonText: config?.cancelButtonText,
+          fallbackButtonText: config?.fallbackButtonText,
+        )) {
+      violations.add(
+        ComplianceViolation(
+          ruleId: 'forbidPiiInMetadata',
+          framework: _frameworkForRule(policy, (o) => o.forbidPiiInMetadata),
+          message: _piiViolationMessage,
+        ),
+      );
+    }
+
+    bool? requireAuthentication = config?.requireAuthentication;
+    if (policy.requireAuthentication) {
+      if (requireAuthentication == false) {
+        violations.add(
+          ComplianceViolation(
+            ruleId: 'requireAuthentication',
+            framework:
+                _frameworkForRule(policy, (o) => o.requireAuthentication),
+            message:
+                'requireAuthentication cannot be false under active compliance policy',
+          ),
+        );
+      } else {
+        requireAuthentication ??= true;
+      }
+    }
+
+    bool? requireHardwareBacked = config?.requireHardwareBacked;
+    if (policy.requireHardwareBacked) {
+      if (requireHardwareBacked == false) {
+        violations.add(
+          ComplianceViolation(
+            ruleId: 'requireHardwareBacked',
+            framework:
+                _frameworkForRule(policy, (o) => o.requireHardwareBacked),
+            message:
+                'requireHardwareBacked cannot be false under active compliance policy',
+          ),
+        );
+      } else {
+        requireHardwareBacked ??= true;
+      }
+    }
+
+    bool? unlockedDeviceRequired = config?.unlockedDeviceRequired;
+    if (policy.requireUnlockedDevice) {
+      if (unlockedDeviceRequired == false) {
+        violations.add(
+          ComplianceViolation(
+            ruleId: 'requireUnlockedDevice',
+            framework:
+                _frameworkForRule(policy, (o) => o.requireUnlockedDevice),
+            message:
+                'unlockedDeviceRequired cannot be false under active compliance policy',
+          ),
+        );
+      } else {
+        unlockedDeviceRequired ??= true;
+      }
+    }
+
+    bool? setInvalidated = config?.setInvalidatedByBiometricEnrollment;
+    if (policy.requireBiometricEnrollmentBinding) {
+      if (setInvalidated == false) {
+        violations.add(
+          ComplianceViolation(
+            ruleId: 'requireBiometricEnrollmentBinding',
+            framework: _frameworkForRule(
+              policy,
+              (o) => o.requireBiometricEnrollmentBinding,
+            ),
+            message:
+                'setInvalidatedByBiometricEnrollment cannot be false under active compliance policy',
+          ),
+        );
+      } else {
+        setInvalidated ??= true;
+      }
+    }
+
+    bool? useDeviceCredentials = config?.useDeviceCredentials;
+    if (policy.forbidDeviceCredentialsFallback) {
+      if (useDeviceCredentials == true) {
+        violations.add(
+          ComplianceViolation(
+            ruleId: 'forbidDeviceCredentialsFallback',
+            framework: _frameworkForRule(
+              policy,
+              (o) => o.forbidDeviceCredentialsFallback,
+            ),
+            message:
+                'useDeviceCredentials cannot be true under active compliance policy',
+          ),
+        );
+      } else {
+        useDeviceCredentials ??= false;
+      }
+    }
+
+    final List<KeyType>? keyTypes;
+    if (config?.keyTypes != null) {
+      keyTypes = List<KeyType>.of(config!.keyTypes!);
+    } else if (policy.preferHardwareKeyTypes) {
+      keyTypes = List<KeyType>.of(CompliancePolicy.preferredKeyTypeOrder);
+    } else {
+      keyTypes = null;
+    }
+
+    final resolved = CreateKeysConfig(
+      keyTypes: keyTypes,
+      enforceBiometric: config?.enforceBiometric,
+      setInvalidatedByBiometricEnrollment: setInvalidated,
+      useDeviceCredentials: useDeviceCredentials,
+      decryptionAlgorithms: config?.decryptionAlgorithms == null
+          ? null
+          : List<DecryptionAlgorithm>.of(config!.decryptionAlgorithms!),
+      promptSubtitle: config?.promptSubtitle,
+      promptDescription: config?.promptDescription,
+      cancelButtonText: config?.cancelButtonText,
+      failIfExists: config?.failIfExists,
+      requireAuthentication: requireAuthentication,
+      attestationChallenge: config?.attestationChallenge,
+      attestationMode: config?.attestationMode,
+      fallbackButtonText: config?.fallbackButtonText,
+      requireHardwareBacked: requireHardwareBacked,
+      unlockedDeviceRequired: unlockedDeviceRequired,
+    );
+
+    return (violations: violations, resolvedConfig: resolved);
+  }
+
+  static ({String? ruleId, String? message, CreateSignatureConfig? config})
+      _resolveCreateSignatureConfig(
+    CompliancePolicy policy,
+    CreateSignatureConfig? config,
+  ) {
+    bool? allowDeviceCredentials = config?.allowDeviceCredentials;
+    if (policy.forbidDeviceCredentialsFallback) {
+      if (allowDeviceCredentials == true) {
+        return (
+          ruleId: 'forbidDeviceCredentialsFallback',
+          message:
+              'allowDeviceCredentials cannot be true under active compliance policy',
+          config: null,
+        );
+      }
+      allowDeviceCredentials ??= false;
+    }
+    if (allowDeviceCredentials == config?.allowDeviceCredentials) {
+      return (ruleId: null, message: null, config: config);
+    }
+    return (
+      ruleId: null,
+      message: null,
+      config: CreateSignatureConfig(
+        promptSubtitle: config?.promptSubtitle,
+        promptDescription: config?.promptDescription,
+        cancelButtonText: config?.cancelButtonText,
+        allowDeviceCredentials: allowDeviceCredentials,
+        fallbackButtonText: config?.fallbackButtonText,
+      ),
+    );
+  }
+
+  static ({String? ruleId, String? message, DecryptConfig? config})
+      _resolveDecryptConfig(
+    CompliancePolicy policy,
+    DecryptConfig? config,
+  ) {
+    bool? allowDeviceCredentials = config?.allowDeviceCredentials;
+    if (policy.forbidDeviceCredentialsFallback) {
+      if (allowDeviceCredentials == true) {
+        return (
+          ruleId: 'forbidDeviceCredentialsFallback',
+          message:
+              'allowDeviceCredentials cannot be true under active compliance policy',
+          config: null,
+        );
+      }
+      allowDeviceCredentials ??= false;
+    }
+    bool? allowLegacyRsaPkcs1 = config?.allowLegacyRsaPkcs1;
+    if (policy.forbidLegacyRsaPkcs1) {
+      if (allowLegacyRsaPkcs1 == true) {
+        return (
+          ruleId: 'forbidLegacyRsaPkcs1',
+          message:
+              'allowLegacyRsaPkcs1 cannot be true under active compliance policy',
+          config: null,
+        );
+      }
+      allowLegacyRsaPkcs1 ??= false;
+    }
+    if (allowDeviceCredentials == config?.allowDeviceCredentials &&
+        allowLegacyRsaPkcs1 == config?.allowLegacyRsaPkcs1) {
+      return (ruleId: null, message: null, config: config);
+    }
+    return (
+      ruleId: null,
+      message: null,
+      config: DecryptConfig(
+        promptSubtitle: config?.promptSubtitle,
+        promptDescription: config?.promptDescription,
+        cancelButtonText: config?.cancelButtonText,
+        allowDeviceCredentials: allowDeviceCredentials,
+        info: config?.info,
+        fallbackButtonText: config?.fallbackButtonText,
+        allowLegacyRsaPkcs1: allowLegacyRsaPkcs1,
+      ),
+    );
+  }
+
+  static ({String? ruleId, String? message, SimplePromptConfig? config})
+      _resolveSimplePromptConfig(
+    CompliancePolicy policy,
+    SimplePromptConfig? config,
+  ) {
+    bool? allowDeviceCredentials = config?.allowDeviceCredentials;
+    if (policy.forbidDeviceCredentialsFallback) {
+      if (allowDeviceCredentials == true) {
+        return (
+          ruleId: 'forbidDeviceCredentialsFallback',
+          message:
+              'allowDeviceCredentials cannot be true under active compliance policy',
+          config: null,
+        );
+      }
+      allowDeviceCredentials ??= false;
+    }
+    if (allowDeviceCredentials == config?.allowDeviceCredentials) {
+      return (ruleId: null, message: null, config: config);
+    }
+    return (
+      ruleId: null,
+      message: null,
+      config: SimplePromptConfig(
+        subtitle: config?.subtitle,
+        description: config?.description,
+        cancelButtonText: config?.cancelButtonText,
+        allowDeviceCredentials: allowDeviceCredentials,
+        biometricStrength: config?.biometricStrength,
+        fallbackButtonText: config?.fallbackButtonText,
+      ),
+    );
+  }
+
   static const int _maxKeyAliasUtf8Bytes = 128;
   static const int _maxPayloadBytes = 16 * 1024 * 1024;
   static const int _maxHpkeInfoBytes = 65535;
@@ -224,6 +708,72 @@ class BiometricSignature {
     return (await listKeyAliases()).contains(alias);
   }
 
+  /// Validates a [createKeys] request against the effective compliance policy
+  /// without prompting or invoking the platform.
+  ComplianceValidationResult validateCreateKeys({
+    String? keyAlias,
+    CreateKeysConfig? config,
+    String? promptMessage,
+  }) {
+    final cfg = _effectiveComplianceConfig;
+    final policy = cfg.policy;
+    final evaluation = _evaluateCreateKeysPolicy(
+      policy: policy,
+      keyAlias: keyAlias,
+      config: config,
+      promptMessage: promptMessage,
+    );
+    final violations = List<ComplianceViolation>.of(evaluation.violations);
+
+    final aliasError = _validateNewKeyAlias(keyAlias);
+    if (aliasError != null) {
+      violations.add(
+        ComplianceViolation(ruleId: 'keyAlias', message: aliasError),
+      );
+    }
+    final promptError = _validatePrompts(
+      promptMessage: promptMessage,
+      subtitle: config?.promptSubtitle,
+      description: config?.promptDescription,
+      cancelButtonText: config?.cancelButtonText,
+      fallbackButtonText: config?.fallbackButtonText,
+    );
+    if (promptError != null) {
+      violations.add(
+        ComplianceViolation(ruleId: 'prompt', message: promptError),
+      );
+    }
+    if (config?.keyTypes?.isEmpty == true) {
+      violations.add(
+        const ComplianceViolation(
+          ruleId: 'keyTypes',
+          message: 'keyTypes must name at least one key type',
+        ),
+      );
+    }
+    final attestationMode =
+        config?.attestationMode ?? AttestationMode.enforceOnChallenge;
+    final challenge = config?.attestationChallenge;
+    if (attestationMode != AttestationMode.disabled &&
+        challenge != null &&
+        (challenge.isEmpty ||
+            challenge.length > _maxAttestationChallengeBytes)) {
+      violations.add(
+        const ComplianceViolation(
+          ruleId: 'attestationChallenge',
+          message:
+              'attestationChallenge must be 1-$_maxAttestationChallengeBytes bytes',
+        ),
+      );
+    }
+
+    return ComplianceValidationResult(
+      isCompliant: violations.isEmpty,
+      violations: violations,
+      resolvedConfig: evaluation.resolvedConfig,
+    );
+  }
+
   /// Creates a new biometric-protected key pair.
   ///
   /// [keyAlias] is an optional name for this key pair. Different aliases
@@ -253,6 +803,10 @@ class BiometricSignature {
     KeyFormat keyFormat = KeyFormat.base64,
     String? promptMessage,
   }) async {
+    final cfg = _effectiveComplianceConfig;
+    final fastPath = _isFastPath(cfg);
+    final aliasScope = _aliasScope(keyAlias);
+
     final aliasError = _validateNewKeyAlias(keyAlias);
     if (aliasError != null) {
       var failure = (code: BiometricError.invalidInput, message: aliasError);
@@ -265,6 +819,15 @@ class BiometricSignature {
               message: 'A key with this alias already exists',
             );
       }
+      if (!fastPath) {
+        _emitAudit(
+          cfg,
+          ComplianceOperation.createKeys,
+          ComplianceAuditOutcome.failed,
+          errorCode: failure.code,
+          aliasScope: aliasScope,
+        );
+      }
       return KeyCreationResult(code: failure.code, error: failure.message);
     }
     final promptError = _validatePrompts(
@@ -275,12 +838,30 @@ class BiometricSignature {
       fallbackButtonText: config?.fallbackButtonText,
     );
     if (promptError != null) {
+      if (!fastPath) {
+        _emitAudit(
+          cfg,
+          ComplianceOperation.createKeys,
+          ComplianceAuditOutcome.failed,
+          errorCode: BiometricError.invalidInput,
+          aliasScope: aliasScope,
+        );
+      }
       return KeyCreationResult(
         code: BiometricError.invalidInput,
         error: promptError,
       );
     }
     if (config?.keyTypes?.isEmpty == true) {
+      if (!fastPath) {
+        _emitAudit(
+          cfg,
+          ComplianceOperation.createKeys,
+          ComplianceAuditOutcome.failed,
+          errorCode: BiometricError.invalidInput,
+          aliasScope: aliasScope,
+        );
+      }
       return KeyCreationResult(
         code: BiometricError.invalidInput,
         error: 'keyTypes must name at least one key type',
@@ -293,18 +874,99 @@ class BiometricSignature {
         challenge != null &&
         (challenge.isEmpty ||
             challenge.length > _maxAttestationChallengeBytes)) {
+      if (!fastPath) {
+        _emitAudit(
+          cfg,
+          ComplianceOperation.createKeys,
+          ComplianceAuditOutcome.failed,
+          errorCode: BiometricError.invalidInput,
+          aliasScope: aliasScope,
+        );
+      }
       return KeyCreationResult(
         code: BiometricError.invalidInput,
         error:
             'attestationChallenge must be 1-$_maxAttestationChallengeBytes bytes',
       );
     }
-    return BiometricSignaturePlatform.instance.createKeys(
-      keyAlias,
-      config,
-      keyFormat,
-      promptMessage,
-    );
+
+    CreateKeysConfig? effectiveConfig = config;
+    if (!fastPath) {
+      final evaluation = _evaluateCreateKeysPolicy(
+        policy: cfg.policy,
+        keyAlias: keyAlias,
+        config: config,
+        promptMessage: promptMessage,
+      );
+      if (evaluation.violations.isNotEmpty) {
+        final first = evaluation.violations.first;
+        _emitAudit(
+          cfg,
+          ComplianceOperation.createKeys,
+          ComplianceAuditOutcome.policyBlocked,
+          errorCode: BiometricError.invalidInput,
+          aliasScope: aliasScope,
+          policyRule: first.ruleId,
+        );
+        return KeyCreationResult(
+          code: BiometricError.invalidInput,
+          error: first.message,
+        );
+      }
+      if (!await _hasValidConsent(cfg, ComplianceOperation.createKeys)) {
+        _emitAudit(
+          cfg,
+          ComplianceOperation.createKeys,
+          ComplianceAuditOutcome.consentRequired,
+          errorCode: BiometricError.invalidInput,
+          aliasScope: aliasScope,
+          policyRule: 'requireExplicitConsent',
+        );
+        return KeyCreationResult(
+          code: BiometricError.invalidInput,
+          error: _consentRequiredMessage,
+        );
+      }
+      if (cfg.policy != CompliancePolicy.unrestricted) {
+        effectiveConfig = evaluation.resolvedConfig;
+      }
+    }
+
+    if (fastPath) {
+      return BiometricSignaturePlatform.instance.createKeys(
+        keyAlias,
+        effectiveConfig,
+        keyFormat,
+        promptMessage,
+      );
+    }
+    try {
+      final result = await BiometricSignaturePlatform.instance.createKeys(
+        keyAlias,
+        effectiveConfig,
+        keyFormat,
+        promptMessage,
+      );
+      _emitAudit(
+        cfg,
+        ComplianceOperation.createKeys,
+        result.code == BiometricError.success
+            ? ComplianceAuditOutcome.succeeded
+            : ComplianceAuditOutcome.failed,
+        errorCode: result.code,
+        aliasScope: aliasScope,
+        securityLevel: result.securityLevel,
+      );
+      return result;
+    } catch (_) {
+      _emitAudit(
+        cfg,
+        ComplianceOperation.createKeys,
+        ComplianceAuditOutcome.failed,
+        aliasScope: aliasScope,
+      );
+      rethrow;
+    }
   }
 
   /// Creates a digital signature using biometric authentication.
@@ -330,6 +992,10 @@ class BiometricSignature {
     KeyFormat keyFormat = KeyFormat.base64,
     String? promptMessage,
   }) async {
+    final cfg = _effectiveComplianceConfig;
+    final fastPath = _isFastPath(cfg);
+    final aliasScope = _aliasScope(keyAlias);
+
     final promptError = _validatePrompts(
       promptMessage: promptMessage,
       subtitle: config?.promptSubtitle,
@@ -338,6 +1004,15 @@ class BiometricSignature {
       fallbackButtonText: config?.fallbackButtonText,
     );
     if (promptError != null) {
+      if (!fastPath) {
+        _emitAudit(
+          cfg,
+          ComplianceOperation.createSignature,
+          ComplianceAuditOutcome.failed,
+          errorCode: BiometricError.invalidInput,
+          aliasScope: aliasScope,
+        );
+      }
       return SignatureResult(
         code: BiometricError.invalidInput,
         error: promptError,
@@ -346,6 +1021,15 @@ class BiometricSignature {
     final payloadError =
         _validateStringPayload(payload, rejectWhitespaceOnly: false);
     if (payloadError != null) {
+      if (!fastPath) {
+        _emitAudit(
+          cfg,
+          ComplianceOperation.createSignature,
+          ComplianceAuditOutcome.failed,
+          errorCode: BiometricError.invalidInput,
+          aliasScope: aliasScope,
+        );
+      }
       return SignatureResult(
         code: BiometricError.invalidInput,
         error: payloadError,
@@ -355,17 +1039,109 @@ class BiometricSignature {
     if (aliasError != null) {
       final failure = await _legacyAliasError(keyAlias!, aliasError);
       if (failure != null) {
+        if (!fastPath) {
+          _emitAudit(
+            cfg,
+            ComplianceOperation.createSignature,
+            ComplianceAuditOutcome.failed,
+            errorCode: failure.code,
+            aliasScope: aliasScope,
+          );
+        }
         return SignatureResult(code: failure.code, error: failure.message);
       }
     }
-    return BiometricSignaturePlatform.instance.createSignature(
-      payload,
-      keyAlias,
-      config,
-      signatureFormat,
-      keyFormat,
-      promptMessage,
-    );
+
+    if (fastPath) {
+      return BiometricSignaturePlatform.instance.createSignature(
+        payload,
+        keyAlias,
+        config,
+        signatureFormat,
+        keyFormat,
+        promptMessage,
+      );
+    }
+
+    if (cfg.policy.forbidPiiInMetadata &&
+        _metadataContainsPii(
+          keyAlias: keyAlias,
+          promptMessage: promptMessage,
+          subtitle: config?.promptSubtitle,
+          description: config?.promptDescription,
+          cancelButtonText: config?.cancelButtonText,
+          fallbackButtonText: config?.fallbackButtonText,
+        )) {
+      _emitAudit(
+        cfg,
+        ComplianceOperation.createSignature,
+        ComplianceAuditOutcome.policyBlocked,
+        errorCode: BiometricError.invalidInput,
+        aliasScope: aliasScope,
+        policyRule: 'forbidPiiInMetadata',
+      );
+      return SignatureResult(
+        code: BiometricError.invalidInput,
+        error: _piiViolationMessage,
+      );
+    }
+    final resolved = _resolveCreateSignatureConfig(cfg.policy, config);
+    if (resolved.ruleId != null) {
+      _emitAudit(
+        cfg,
+        ComplianceOperation.createSignature,
+        ComplianceAuditOutcome.policyBlocked,
+        errorCode: BiometricError.invalidInput,
+        aliasScope: aliasScope,
+        policyRule: resolved.ruleId,
+      );
+      return SignatureResult(
+        code: BiometricError.invalidInput,
+        error: resolved.message,
+      );
+    }
+    if (!await _hasValidConsent(cfg, ComplianceOperation.createSignature)) {
+      _emitAudit(
+        cfg,
+        ComplianceOperation.createSignature,
+        ComplianceAuditOutcome.consentRequired,
+        errorCode: BiometricError.invalidInput,
+        aliasScope: aliasScope,
+        policyRule: 'requireExplicitConsent',
+      );
+      return SignatureResult(
+        code: BiometricError.invalidInput,
+        error: _consentRequiredMessage,
+      );
+    }
+    try {
+      final result = await BiometricSignaturePlatform.instance.createSignature(
+        payload,
+        keyAlias,
+        resolved.config,
+        signatureFormat,
+        keyFormat,
+        promptMessage,
+      );
+      _emitAudit(
+        cfg,
+        ComplianceOperation.createSignature,
+        result.code == BiometricError.success
+            ? ComplianceAuditOutcome.succeeded
+            : ComplianceAuditOutcome.failed,
+        errorCode: result.code,
+        aliasScope: aliasScope,
+      );
+      return result;
+    } catch (_) {
+      _emitAudit(
+        cfg,
+        ComplianceOperation.createSignature,
+        ComplianceAuditOutcome.failed,
+        aliasScope: aliasScope,
+      );
+      rethrow;
+    }
   }
 
   /// Creates a digital signature from raw bytes using biometric authentication.
@@ -390,6 +1166,10 @@ class BiometricSignature {
     KeyFormat keyFormat = KeyFormat.base64,
     String? promptMessage,
   }) async {
+    final cfg = _effectiveComplianceConfig;
+    final fastPath = _isFastPath(cfg);
+    final aliasScope = _aliasScope(keyAlias);
+
     final promptError = _validatePrompts(
       promptMessage: promptMessage,
       subtitle: config?.promptSubtitle,
@@ -398,6 +1178,15 @@ class BiometricSignature {
       fallbackButtonText: config?.fallbackButtonText,
     );
     if (promptError != null) {
+      if (!fastPath) {
+        _emitAudit(
+          cfg,
+          ComplianceOperation.createSignatureFromBytes,
+          ComplianceAuditOutcome.failed,
+          errorCode: BiometricError.invalidInput,
+          aliasScope: aliasScope,
+        );
+      }
       return SignatureResult(
         code: BiometricError.invalidInput,
         error: promptError,
@@ -405,6 +1194,15 @@ class BiometricSignature {
     }
     final payloadError = _validateBytePayload(payload);
     if (payloadError != null) {
+      if (!fastPath) {
+        _emitAudit(
+          cfg,
+          ComplianceOperation.createSignatureFromBytes,
+          ComplianceAuditOutcome.failed,
+          errorCode: BiometricError.invalidInput,
+          aliasScope: aliasScope,
+        );
+      }
       return SignatureResult(
         code: BiometricError.invalidInput,
         error: payloadError,
@@ -414,17 +1212,113 @@ class BiometricSignature {
     if (aliasError != null) {
       final failure = await _legacyAliasError(keyAlias!, aliasError);
       if (failure != null) {
+        if (!fastPath) {
+          _emitAudit(
+            cfg,
+            ComplianceOperation.createSignatureFromBytes,
+            ComplianceAuditOutcome.failed,
+            errorCode: failure.code,
+            aliasScope: aliasScope,
+          );
+        }
         return SignatureResult(code: failure.code, error: failure.message);
       }
     }
-    return BiometricSignaturePlatform.instance.createSignatureFromBytes(
-      payload,
-      keyAlias,
-      config,
-      signatureFormat,
-      keyFormat,
-      promptMessage,
-    );
+
+    if (fastPath) {
+      return BiometricSignaturePlatform.instance.createSignatureFromBytes(
+        payload,
+        keyAlias,
+        config,
+        signatureFormat,
+        keyFormat,
+        promptMessage,
+      );
+    }
+
+    if (cfg.policy.forbidPiiInMetadata &&
+        _metadataContainsPii(
+          keyAlias: keyAlias,
+          promptMessage: promptMessage,
+          subtitle: config?.promptSubtitle,
+          description: config?.promptDescription,
+          cancelButtonText: config?.cancelButtonText,
+          fallbackButtonText: config?.fallbackButtonText,
+        )) {
+      _emitAudit(
+        cfg,
+        ComplianceOperation.createSignatureFromBytes,
+        ComplianceAuditOutcome.policyBlocked,
+        errorCode: BiometricError.invalidInput,
+        aliasScope: aliasScope,
+        policyRule: 'forbidPiiInMetadata',
+      );
+      return SignatureResult(
+        code: BiometricError.invalidInput,
+        error: _piiViolationMessage,
+      );
+    }
+    final resolved = _resolveCreateSignatureConfig(cfg.policy, config);
+    if (resolved.ruleId != null) {
+      _emitAudit(
+        cfg,
+        ComplianceOperation.createSignatureFromBytes,
+        ComplianceAuditOutcome.policyBlocked,
+        errorCode: BiometricError.invalidInput,
+        aliasScope: aliasScope,
+        policyRule: resolved.ruleId,
+      );
+      return SignatureResult(
+        code: BiometricError.invalidInput,
+        error: resolved.message,
+      );
+    }
+    if (!await _hasValidConsent(
+      cfg,
+      ComplianceOperation.createSignatureFromBytes,
+    )) {
+      _emitAudit(
+        cfg,
+        ComplianceOperation.createSignatureFromBytes,
+        ComplianceAuditOutcome.consentRequired,
+        errorCode: BiometricError.invalidInput,
+        aliasScope: aliasScope,
+        policyRule: 'requireExplicitConsent',
+      );
+      return SignatureResult(
+        code: BiometricError.invalidInput,
+        error: _consentRequiredMessage,
+      );
+    }
+    try {
+      final result =
+          await BiometricSignaturePlatform.instance.createSignatureFromBytes(
+        payload,
+        keyAlias,
+        resolved.config,
+        signatureFormat,
+        keyFormat,
+        promptMessage,
+      );
+      _emitAudit(
+        cfg,
+        ComplianceOperation.createSignatureFromBytes,
+        result.code == BiometricError.success
+            ? ComplianceAuditOutcome.succeeded
+            : ComplianceAuditOutcome.failed,
+        errorCode: result.code,
+        aliasScope: aliasScope,
+      );
+      return result;
+    } catch (_) {
+      _emitAudit(
+        cfg,
+        ComplianceOperation.createSignatureFromBytes,
+        ComplianceAuditOutcome.failed,
+        aliasScope: aliasScope,
+      );
+      rethrow;
+    }
   }
 
   /// Decrypts data using biometric authentication.
@@ -456,6 +1350,10 @@ class BiometricSignature {
     DecryptConfig? config,
     String? promptMessage,
   }) async {
+    final cfg = _effectiveComplianceConfig;
+    final fastPath = _isFastPath(cfg);
+    final aliasScope = _aliasScope(keyAlias);
+
     final promptError = _validatePrompts(
       promptMessage: promptMessage,
       subtitle: config?.promptSubtitle,
@@ -464,6 +1362,15 @@ class BiometricSignature {
       fallbackButtonText: config?.fallbackButtonText,
     );
     if (promptError != null) {
+      if (!fastPath) {
+        _emitAudit(
+          cfg,
+          ComplianceOperation.decrypt,
+          ComplianceAuditOutcome.failed,
+          errorCode: BiometricError.invalidInput,
+          aliasScope: aliasScope,
+        );
+      }
       return DecryptResult(
         code: BiometricError.invalidInput,
         error: promptError,
@@ -472,6 +1379,15 @@ class BiometricSignature {
     final payloadError =
         _validateStringPayload(payload, rejectWhitespaceOnly: true);
     if (payloadError != null) {
+      if (!fastPath) {
+        _emitAudit(
+          cfg,
+          ComplianceOperation.decrypt,
+          ComplianceAuditOutcome.failed,
+          errorCode: BiometricError.invalidInput,
+          aliasScope: aliasScope,
+        );
+      }
       return DecryptResult(
         code: BiometricError.invalidInput,
         error: payloadError,
@@ -479,6 +1395,15 @@ class BiometricSignature {
     }
     final info = config?.info;
     if (info != null && info.length > _maxHpkeInfoBytes) {
+      if (!fastPath) {
+        _emitAudit(
+          cfg,
+          ComplianceOperation.decrypt,
+          ComplianceAuditOutcome.failed,
+          errorCode: BiometricError.invalidInput,
+          aliasScope: aliasScope,
+        );
+      }
       return DecryptResult(
         code: BiometricError.invalidInput,
         error: 'info must be at most $_maxHpkeInfoBytes bytes',
@@ -488,16 +1413,122 @@ class BiometricSignature {
     if (aliasError != null) {
       final failure = await _legacyAliasError(keyAlias!, aliasError);
       if (failure != null) {
+        if (!fastPath) {
+          _emitAudit(
+            cfg,
+            ComplianceOperation.decrypt,
+            ComplianceAuditOutcome.failed,
+            errorCode: failure.code,
+            aliasScope: aliasScope,
+          );
+        }
         return DecryptResult(code: failure.code, error: failure.message);
       }
     }
-    return BiometricSignaturePlatform.instance.decrypt(
-      payload,
-      keyAlias,
-      payloadFormat,
-      config,
-      promptMessage,
-    );
+
+    if (fastPath) {
+      return BiometricSignaturePlatform.instance.decrypt(
+        payload,
+        keyAlias,
+        payloadFormat,
+        config,
+        promptMessage,
+      );
+    }
+
+    if (cfg.policy.forbidImmutableStringDecrypt) {
+      _emitAudit(
+        cfg,
+        ComplianceOperation.decrypt,
+        ComplianceAuditOutcome.policyBlocked,
+        errorCode: BiometricError.invalidInput,
+        aliasScope: aliasScope,
+        policyRule: 'forbidImmutableStringDecrypt',
+      );
+      return DecryptResult(
+        code: BiometricError.invalidInput,
+        error:
+            'String decrypt is forbidden under active compliance policy; use decryptBytes or withDecryptedBytes',
+      );
+    }
+    if (cfg.policy.forbidPiiInMetadata &&
+        _metadataContainsPii(
+          keyAlias: keyAlias,
+          promptMessage: promptMessage,
+          subtitle: config?.promptSubtitle,
+          description: config?.promptDescription,
+          cancelButtonText: config?.cancelButtonText,
+          fallbackButtonText: config?.fallbackButtonText,
+        )) {
+      _emitAudit(
+        cfg,
+        ComplianceOperation.decrypt,
+        ComplianceAuditOutcome.policyBlocked,
+        errorCode: BiometricError.invalidInput,
+        aliasScope: aliasScope,
+        policyRule: 'forbidPiiInMetadata',
+      );
+      return DecryptResult(
+        code: BiometricError.invalidInput,
+        error: _piiViolationMessage,
+      );
+    }
+    final resolved = _resolveDecryptConfig(cfg.policy, config);
+    if (resolved.ruleId != null) {
+      _emitAudit(
+        cfg,
+        ComplianceOperation.decrypt,
+        ComplianceAuditOutcome.policyBlocked,
+        errorCode: BiometricError.invalidInput,
+        aliasScope: aliasScope,
+        policyRule: resolved.ruleId,
+      );
+      return DecryptResult(
+        code: BiometricError.invalidInput,
+        error: resolved.message,
+      );
+    }
+    if (!await _hasValidConsent(cfg, ComplianceOperation.decrypt)) {
+      _emitAudit(
+        cfg,
+        ComplianceOperation.decrypt,
+        ComplianceAuditOutcome.consentRequired,
+        errorCode: BiometricError.invalidInput,
+        aliasScope: aliasScope,
+        policyRule: 'requireExplicitConsent',
+      );
+      return DecryptResult(
+        code: BiometricError.invalidInput,
+        error: _consentRequiredMessage,
+      );
+    }
+    try {
+      final result = await BiometricSignaturePlatform.instance.decrypt(
+        payload,
+        keyAlias,
+        payloadFormat,
+        resolved.config,
+        promptMessage,
+      );
+      _emitAudit(
+        cfg,
+        ComplianceOperation.decrypt,
+        result.code == BiometricError.success
+            ? ComplianceAuditOutcome.succeeded
+            : ComplianceAuditOutcome.failed,
+        errorCode: result.code,
+        aliasScope: aliasScope,
+      );
+      return result;
+    } catch (_) {
+      _emitAudit(
+        cfg,
+        ComplianceOperation.decrypt,
+        ComplianceAuditOutcome.failed,
+        aliasScope: aliasScope,
+      );
+      rethrow;
+    }
   }
 
   /// Decrypts data using biometric authentication and returns the plaintext
@@ -530,6 +1561,10 @@ class BiometricSignature {
     DecryptConfig? config,
     String? promptMessage,
   }) async {
+    final cfg = _effectiveComplianceConfig;
+    final fastPath = _isFastPath(cfg);
+    final aliasScope = _aliasScope(keyAlias);
+
     final promptError = _validatePrompts(
       promptMessage: promptMessage,
       subtitle: config?.promptSubtitle,
@@ -538,6 +1573,15 @@ class BiometricSignature {
       fallbackButtonText: config?.fallbackButtonText,
     );
     if (promptError != null) {
+      if (!fastPath) {
+        _emitAudit(
+          cfg,
+          ComplianceOperation.decryptBytes,
+          ComplianceAuditOutcome.failed,
+          errorCode: BiometricError.invalidInput,
+          aliasScope: aliasScope,
+        );
+      }
       return DecryptResult(
         code: BiometricError.invalidInput,
         error: promptError,
@@ -545,6 +1589,15 @@ class BiometricSignature {
     }
     final payloadError = _validateBytePayload(payload);
     if (payloadError != null) {
+      if (!fastPath) {
+        _emitAudit(
+          cfg,
+          ComplianceOperation.decryptBytes,
+          ComplianceAuditOutcome.failed,
+          errorCode: BiometricError.invalidInput,
+          aliasScope: aliasScope,
+        );
+      }
       return DecryptResult(
         code: BiometricError.invalidInput,
         error: payloadError,
@@ -552,6 +1605,15 @@ class BiometricSignature {
     }
     final info = config?.info;
     if (info != null && info.length > _maxHpkeInfoBytes) {
+      if (!fastPath) {
+        _emitAudit(
+          cfg,
+          ComplianceOperation.decryptBytes,
+          ComplianceAuditOutcome.failed,
+          errorCode: BiometricError.invalidInput,
+          aliasScope: aliasScope,
+        );
+      }
       return DecryptResult(
         code: BiometricError.invalidInput,
         error: 'info must be at most $_maxHpkeInfoBytes bytes',
@@ -561,22 +1623,123 @@ class BiometricSignature {
     if (aliasError != null) {
       final failure = await _legacyAliasError(keyAlias!, aliasError);
       if (failure != null) {
+        if (!fastPath) {
+          _emitAudit(
+            cfg,
+            ComplianceOperation.decryptBytes,
+            ComplianceAuditOutcome.failed,
+            errorCode: failure.code,
+            aliasScope: aliasScope,
+          );
+        }
         return DecryptResult(code: failure.code, error: failure.message);
       }
     }
-    final result = await BiometricSignaturePlatform.instance.decryptBytes(
-      payload,
-      keyAlias,
-      config,
-      promptMessage,
-    );
-    // The engine delivers replies as unmodifiable lists, which can't be
-    // overwritten. Hand out a copy that can.
-    final reply = result.decryptedBytes;
-    if (reply != null) {
-      result.decryptedBytes = Uint8List.fromList(reply);
+
+    DecryptConfig? effectiveConfig = config;
+    if (!fastPath) {
+      if (cfg.policy.forbidPiiInMetadata &&
+          _metadataContainsPii(
+            keyAlias: keyAlias,
+            promptMessage: promptMessage,
+            subtitle: config?.promptSubtitle,
+            description: config?.promptDescription,
+            cancelButtonText: config?.cancelButtonText,
+            fallbackButtonText: config?.fallbackButtonText,
+          )) {
+        _emitAudit(
+          cfg,
+          ComplianceOperation.decryptBytes,
+          ComplianceAuditOutcome.policyBlocked,
+          errorCode: BiometricError.invalidInput,
+          aliasScope: aliasScope,
+          policyRule: 'forbidPiiInMetadata',
+        );
+        return DecryptResult(
+          code: BiometricError.invalidInput,
+          error: _piiViolationMessage,
+        );
+      }
+      final resolved = _resolveDecryptConfig(cfg.policy, config);
+      if (resolved.ruleId != null) {
+        _emitAudit(
+          cfg,
+          ComplianceOperation.decryptBytes,
+          ComplianceAuditOutcome.policyBlocked,
+          errorCode: BiometricError.invalidInput,
+          aliasScope: aliasScope,
+          policyRule: resolved.ruleId,
+        );
+        return DecryptResult(
+          code: BiometricError.invalidInput,
+          error: resolved.message,
+        );
+      }
+      if (!await _hasValidConsent(cfg, ComplianceOperation.decryptBytes)) {
+        _emitAudit(
+          cfg,
+          ComplianceOperation.decryptBytes,
+          ComplianceAuditOutcome.consentRequired,
+          errorCode: BiometricError.invalidInput,
+          aliasScope: aliasScope,
+          policyRule: 'requireExplicitConsent',
+        );
+        return DecryptResult(
+          code: BiometricError.invalidInput,
+          error: _consentRequiredMessage,
+        );
+      }
+      effectiveConfig = resolved.config;
     }
-    return result;
+
+    if (fastPath) {
+      final result = await BiometricSignaturePlatform.instance.decryptBytes(
+        payload,
+        keyAlias,
+        effectiveConfig,
+        promptMessage,
+      );
+      // The engine delivers replies as unmodifiable lists, which can't be
+      // overwritten. Hand out a copy that can.
+      final reply = result.decryptedBytes;
+      if (reply != null) {
+        result.decryptedBytes = Uint8List.fromList(reply);
+      }
+      return result;
+    }
+
+    try {
+      final result = await BiometricSignaturePlatform.instance.decryptBytes(
+        payload,
+        keyAlias,
+        effectiveConfig,
+        promptMessage,
+      );
+      // The engine delivers replies as unmodifiable lists, which can't be
+      // overwritten. Hand out a copy that can.
+      final reply = result.decryptedBytes;
+      if (reply != null) {
+        result.decryptedBytes = Uint8List.fromList(reply);
+      }
+      _emitAudit(
+        cfg,
+        ComplianceOperation.decryptBytes,
+        result.code == BiometricError.success
+            ? ComplianceAuditOutcome.succeeded
+            : ComplianceAuditOutcome.failed,
+        errorCode: result.code,
+        aliasScope: aliasScope,
+      );
+      return result;
+    } catch (_) {
+      _emitAudit(
+        cfg,
+        ComplianceOperation.decryptBytes,
+        ComplianceAuditOutcome.failed,
+        aliasScope: aliasScope,
+      );
+      rethrow;
+    }
   }
 
   /// Calls [decryptBytes], passes the result to [action], and overwrites
@@ -659,18 +1822,73 @@ class BiometricSignature {
   ///
   /// Returns `true` if keys were deleted or no keys existed for a valid alias.
   Future<bool> deleteKeys({String? keyAlias}) async {
+    final cfg = _effectiveComplianceConfig;
+    final fastPath = _isFastPath(cfg);
+    final aliasScope = _aliasScope(keyAlias);
+
     final aliasError = _validateKeyAlias(keyAlias);
     if (aliasError != null) {
       try {
         if (!await _canRetireLegacyAlias(keyAlias!)) {
+          if (!fastPath) {
+            _emitAudit(
+              cfg,
+              ComplianceOperation.deleteKeys,
+              ComplianceAuditOutcome.failed,
+              errorCode: BiometricError.invalidInput,
+              aliasScope: aliasScope,
+            );
+          }
           throw ArgumentError.value(keyAlias, 'keyAlias', aliasError);
         }
       } on PlatformException catch (error) {
-        if (error.code != 'notAvailable') rethrow;
+        if (error.code != 'notAvailable') {
+          if (!fastPath) {
+            _emitAudit(
+              cfg,
+              ComplianceOperation.deleteKeys,
+              ComplianceAuditOutcome.failed,
+              aliasScope: aliasScope,
+            );
+          }
+          rethrow;
+        }
+        if (!fastPath) {
+          _emitAudit(
+            cfg,
+            ComplianceOperation.deleteKeys,
+            ComplianceAuditOutcome.failed,
+            errorCode: BiometricError.notAvailable,
+            aliasScope: aliasScope,
+          );
+        }
         return false;
       }
     }
-    return BiometricSignaturePlatform.instance.deleteKeys(keyAlias);
+    if (fastPath) {
+      return BiometricSignaturePlatform.instance.deleteKeys(keyAlias);
+    }
+    try {
+      final deleted =
+          await BiometricSignaturePlatform.instance.deleteKeys(keyAlias);
+      _emitAudit(
+        cfg,
+        ComplianceOperation.deleteKeys,
+        deleted
+            ? ComplianceAuditOutcome.succeeded
+            : ComplianceAuditOutcome.failed,
+        aliasScope: aliasScope,
+      );
+      return deleted;
+    } catch (_) {
+      _emitAudit(
+        cfg,
+        ComplianceOperation.deleteKeys,
+        ComplianceAuditOutcome.failed,
+        aliasScope: aliasScope,
+      );
+      rethrow;
+    }
   }
 
   /// Deletes all biometric key material across all aliases.
@@ -681,7 +1899,186 @@ class BiometricSignature {
   /// Returns `true` if all keys were deleted. A failed attempt may delete
   /// some keys. Keep your records until you can confirm cleanup.
   Future<bool> deleteAllKeys() async {
-    return BiometricSignaturePlatform.instance.deleteAllKeys();
+    final cfg = _effectiveComplianceConfig;
+    if (_isFastPath(cfg)) {
+      return BiometricSignaturePlatform.instance.deleteAllKeys();
+    }
+    try {
+      final deleted = await BiometricSignaturePlatform.instance.deleteAllKeys();
+      _emitAudit(
+        cfg,
+        ComplianceOperation.deleteAllKeys,
+        deleted
+            ? ComplianceAuditOutcome.succeeded
+            : ComplianceAuditOutcome.failed,
+      );
+      return deleted;
+    } catch (_) {
+      _emitAudit(
+        cfg,
+        ComplianceOperation.deleteAllKeys,
+        ComplianceAuditOutcome.failed,
+      );
+      rethrow;
+    }
+  }
+
+  /// Exports a GDPR Art. 15-style non-secret inventory of keys managed by this
+  /// plugin.
+  ///
+  /// No raw key aliases, public keys, private key material, attestation bytes,
+  /// or biometric templates are included.
+  Future<ComplianceKeyInventory> exportKeyInventory({
+    bool checkValidity = false,
+  }) async {
+    final cfg = _effectiveComplianceConfig;
+    try {
+      final aliases = await listKeyAliases();
+      final entries = <ComplianceKeyInventoryEntry>[];
+      for (final alias in aliases) {
+        final info = await getKeyInfo(
+          keyAlias: alias,
+          checkValidity: checkValidity,
+        );
+        entries.add(
+          ComplianceKeyInventoryEntry(
+            aliasScope: _aliasScope(alias),
+            exists: info.exists ?? false,
+            isValid: info.isValid,
+            keyType: info.keyType,
+            isHybridMode: info.isHybridMode,
+            decryptionAlgorithm: info.decryptionAlgorithm,
+            securityLevel: info.securityLevel,
+            requiresAuthentication: info.requiresAuthentication,
+            invalidatedByBiometricEnrollment:
+                info.invalidatedByBiometricEnrollment,
+            allowsDeviceCredentials: info.allowsDeviceCredentials,
+            hasAttestationChain: info.attestationCertificateChain != null &&
+                info.attestationCertificateChain!.isNotEmpty,
+          ),
+        );
+      }
+      final inventory = ComplianceKeyInventory(
+        generatedAtUtc: DateTime.now().toUtc(),
+        region: cfg.region,
+        frameworks: cfg.policy.frameworks,
+        maxKeyRetentionAdvisory: cfg.policy.maxKeyRetentionAdvisory,
+        keys: entries,
+      );
+      _emitAudit(
+        cfg,
+        ComplianceOperation.exportInventory,
+        ComplianceAuditOutcome.succeeded,
+      );
+      return inventory;
+    } catch (_) {
+      _emitAudit(
+        cfg,
+        ComplianceOperation.exportInventory,
+        ComplianceAuditOutcome.failed,
+      );
+      rethrow;
+    }
+  }
+
+  /// Deletes a single key alias and verifies removal via key inventory
+  /// (GDPR Art. 17 helper).
+  Future<DataErasureReceipt> eraseKeyData({String? keyAlias}) async {
+    final cfg = _effectiveComplianceConfig;
+    final aliasScope = _aliasScope(keyAlias);
+    try {
+      final aliasError = _validateKeyAlias(keyAlias);
+      var deleteAllowed = true;
+      if (aliasError != null) {
+        try {
+          if (!await _canRetireLegacyAlias(keyAlias!)) {
+            throw ArgumentError.value(keyAlias, 'keyAlias', aliasError);
+          }
+        } on PlatformException catch (error) {
+          if (error.code != 'notAvailable') rethrow;
+          deleteAllowed = false;
+        }
+      }
+      final priorAliases = await listKeyAliases();
+      final deleteSucceeded = deleteAllowed &&
+          await BiometricSignaturePlatform.instance.deleteKeys(keyAlias);
+      final remainingAliases = await listKeyAliases();
+      final verifiedRemoved =
+          deleteSucceeded && !remainingAliases.contains(keyAlias);
+      final receipt = DataErasureReceipt(
+        erasedAtUtc: DateTime.now().toUtc(),
+        region: cfg.region,
+        frameworks: cfg.policy.frameworks,
+        scope: 'single',
+        deleteSucceeded: deleteSucceeded,
+        verifiedRemoved: verifiedRemoved,
+        priorKeyCount: priorAliases.length,
+        remainingKeyCount: remainingAliases.length,
+        consentRevoked: false,
+      );
+      _emitAudit(
+        cfg,
+        ComplianceOperation.eraseKeyData,
+        verifiedRemoved
+            ? ComplianceAuditOutcome.succeeded
+            : ComplianceAuditOutcome.failed,
+        aliasScope: aliasScope,
+      );
+      return receipt;
+    } catch (_) {
+      _emitAudit(
+        cfg,
+        ComplianceOperation.eraseKeyData,
+        ComplianceAuditOutcome.failed,
+        aliasScope: aliasScope,
+      );
+      rethrow;
+    }
+  }
+
+  /// Deletes all biometric keys across all aliases, verifies removal via key
+  /// inventory, and optionally revokes all in-memory consent records
+  /// (GDPR Art. 17 helper).
+  Future<DataErasureReceipt> eraseAllUserData({
+    bool revokeConsent = true,
+  }) async {
+    final cfg = _effectiveComplianceConfig;
+    try {
+      final priorAliases = await listKeyAliases();
+      final deleteSucceeded =
+          await BiometricSignaturePlatform.instance.deleteAllKeys();
+      final remainingAliases = await listKeyAliases();
+      final verifiedRemoved = deleteSucceeded && remainingAliases.isEmpty;
+      if (revokeConsent) {
+        BiometricSignature.revokeConsent();
+      }
+      final receipt = DataErasureReceipt(
+        erasedAtUtc: DateTime.now().toUtc(),
+        region: cfg.region,
+        frameworks: cfg.policy.frameworks,
+        scope: 'all',
+        deleteSucceeded: deleteSucceeded,
+        verifiedRemoved: verifiedRemoved,
+        priorKeyCount: priorAliases.length,
+        remainingKeyCount: remainingAliases.length,
+        consentRevoked: revokeConsent,
+      );
+      _emitAudit(
+        cfg,
+        ComplianceOperation.eraseAllData,
+        verifiedRemoved
+            ? ComplianceAuditOutcome.succeeded
+            : ComplianceAuditOutcome.failed,
+      );
+      return receipt;
+    } catch (_) {
+      _emitAudit(
+        cfg,
+        ComplianceOperation.eraseAllData,
+        ComplianceAuditOutcome.failed,
+      );
+      rethrow;
+    }
   }
 
   /// Lists the aliases that currently have a key, without prompting.
@@ -813,6 +2210,9 @@ class BiometricSignature {
     required String promptMessage,
     SimplePromptConfig? config,
   }) async {
+    final cfg = _effectiveComplianceConfig;
+    final fastPath = _isFastPath(cfg);
+
     final promptError = _validatePrompts(
       promptMessage: promptMessage,
       subtitle: config?.subtitle,
@@ -821,16 +2221,100 @@ class BiometricSignature {
       fallbackButtonText: config?.fallbackButtonText,
     );
     if (promptError != null) {
+      if (!fastPath) {
+        _emitAudit(
+          cfg,
+          ComplianceOperation.simplePrompt,
+          ComplianceAuditOutcome.failed,
+          errorCode: BiometricError.invalidInput,
+        );
+      }
       return SimplePromptResult(
         success: false,
         code: BiometricError.invalidInput,
         error: promptError,
       );
     }
-    return BiometricSignaturePlatform.instance.simplePrompt(
-      promptMessage,
-      config,
-    );
+
+    if (fastPath) {
+      return BiometricSignaturePlatform.instance.simplePrompt(
+        promptMessage,
+        config,
+      );
+    }
+
+    if (cfg.policy.forbidPiiInMetadata &&
+        _metadataContainsPii(
+          promptMessage: promptMessage,
+          subtitle: config?.subtitle,
+          description: config?.description,
+          cancelButtonText: config?.cancelButtonText,
+          fallbackButtonText: config?.fallbackButtonText,
+        )) {
+      _emitAudit(
+        cfg,
+        ComplianceOperation.simplePrompt,
+        ComplianceAuditOutcome.policyBlocked,
+        errorCode: BiometricError.invalidInput,
+        policyRule: 'forbidPiiInMetadata',
+      );
+      return SimplePromptResult(
+        success: false,
+        code: BiometricError.invalidInput,
+        error: _piiViolationMessage,
+      );
+    }
+    final resolved = _resolveSimplePromptConfig(cfg.policy, config);
+    if (resolved.ruleId != null) {
+      _emitAudit(
+        cfg,
+        ComplianceOperation.simplePrompt,
+        ComplianceAuditOutcome.policyBlocked,
+        errorCode: BiometricError.invalidInput,
+        policyRule: resolved.ruleId,
+      );
+      return SimplePromptResult(
+        success: false,
+        code: BiometricError.invalidInput,
+        error: resolved.message,
+      );
+    }
+    if (!await _hasValidConsent(cfg, ComplianceOperation.simplePrompt)) {
+      _emitAudit(
+        cfg,
+        ComplianceOperation.simplePrompt,
+        ComplianceAuditOutcome.consentRequired,
+        errorCode: BiometricError.invalidInput,
+        policyRule: 'requireExplicitConsent',
+      );
+      return SimplePromptResult(
+        success: false,
+        code: BiometricError.invalidInput,
+        error: _consentRequiredMessage,
+      );
+    }
+    try {
+      final result = await BiometricSignaturePlatform.instance.simplePrompt(
+        promptMessage,
+        resolved.config,
+      );
+      _emitAudit(
+        cfg,
+        ComplianceOperation.simplePrompt,
+        result.code == BiometricError.success
+            ? ComplianceAuditOutcome.succeeded
+            : ComplianceAuditOutcome.failed,
+        errorCode: result.code,
+      );
+      return result;
+    } catch (_) {
+      _emitAudit(
+        cfg,
+        ComplianceOperation.simplePrompt,
+        ComplianceAuditOutcome.failed,
+      );
+      rethrow;
+    }
   }
 
   /// Checks whether the device has a screen lock (PIN, pattern, password, or
