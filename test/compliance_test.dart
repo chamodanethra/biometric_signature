@@ -250,9 +250,9 @@ void main() {
   });
 
   group('ComplianceRegion', () {
-    test('exposes all 19 regions with codes, names, and default frameworks',
+    test('exposes all 20 regions with codes, names, and default frameworks',
         () {
-      expect(ComplianceRegion.values, hasLength(19));
+      expect(ComplianceRegion.values, hasLength(20));
       for (final region in ComplianceRegion.values) {
         expect(region.code, isNotEmpty);
         expect(region.displayName, isNotEmpty);
@@ -345,6 +345,12 @@ void main() {
         ComplianceRegion.indonesia.defaultFrameworks,
         {ComplianceFramework.indonesiaPdp},
       );
+      expect(ComplianceRegion.malaysia.code, 'MY');
+      expect(ComplianceRegion.malaysia.displayName, 'Malaysia');
+      expect(
+        ComplianceRegion.malaysia.defaultFrameworks,
+        {ComplianceFramework.malaysiaPdpa},
+      );
     });
 
     test('maps all 27 EU + 3 EEA codes plus EU and EEA to eu', () {
@@ -430,6 +436,8 @@ void main() {
         ' nz ': ComplianceRegion.newZealand,
         'ID': ComplianceRegion.indonesia,
         ' id ': ComplianceRegion.indonesia,
+        'MY': ComplianceRegion.malaysia,
+        ' my ': ComplianceRegion.malaysia,
         'UNRESTRICTED': ComplianceRegion.unrestricted,
         'global': ComplianceRegion.unrestricted,
         'NONE': ComplianceRegion.unrestricted,
@@ -470,8 +478,8 @@ void main() {
   });
 
   group('CompliancePolicy and ComplianceConfig', () {
-    test('defines all 26 compliance frameworks', () {
-      expect(ComplianceFramework.values, hasLength(26));
+    test('defines all 27 compliance frameworks', () {
+      expect(ComplianceFramework.values, hasLength(27));
     });
 
     test(
@@ -877,6 +885,41 @@ void main() {
       expect(idPci.policy.forbidLegacyRsaPkcs1, isTrue);
       expect(idPci.policy.forbidPiiInMetadata, isTrue);
       expect(idPci.policy.forbidDeviceCredentialsFallback, isFalse);
+
+      final my =
+          CompliancePolicy.forFramework(ComplianceFramework.malaysiaPdpa);
+      expect(my.requireAuthentication, isTrue);
+      expect(my.requireBiometricEnrollmentBinding, isTrue);
+      expect(my.forbidLegacyRsaPkcs1, isTrue);
+      expect(my.forbidPiiInMetadata, isTrue);
+      expect(my.requireExplicitConsent, isTrue);
+      expect(my.preferHardwareKeyTypes, isTrue);
+      expect(my.requireHardwareBacked, isFalse);
+      expect(my.requireUnlockedDevice, isFalse);
+      expect(my.forbidDeviceCredentialsFallback, isFalse);
+      expect(my.forbidImmutableStringDecrypt, isFalse);
+      expect(my.maxKeyRetentionAdvisory, isNull);
+      expect(my.frameworks, {ComplianceFramework.malaysiaPdpa});
+
+      final myPci = ComplianceConfig.forRegion(
+        ComplianceRegion.malaysia,
+        additionalFrameworks: const <ComplianceFramework>{
+          ComplianceFramework.pciDss,
+        },
+      );
+      expect(myPci.region, ComplianceRegion.malaysia);
+      expect(myPci.policy.frameworks, {
+        ComplianceFramework.malaysiaPdpa,
+        ComplianceFramework.pciDss,
+      });
+      expect(myPci.policy.requireExplicitConsent, isTrue);
+      expect(myPci.policy.requireHardwareBacked, isTrue);
+      expect(myPci.policy.requireUnlockedDevice, isTrue);
+      expect(myPci.policy.requireAuthentication, isTrue);
+      expect(myPci.policy.requireBiometricEnrollmentBinding, isTrue);
+      expect(myPci.policy.forbidLegacyRsaPkcs1, isTrue);
+      expect(myPci.policy.forbidPiiInMetadata, isTrue);
+      expect(myPci.policy.forbidDeviceCredentialsFallback, isFalse);
     });
 
     test('copyWith and clearMaxKeyRetentionAdvisory work immutably', () {

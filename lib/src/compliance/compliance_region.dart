@@ -82,6 +82,10 @@ enum ComplianceFramework {
 
   /// Indonesian Law No. 27 of 2022 on Personal Data Protection (UU PDP).
   indonesiaPdp,
+
+  /// Malaysian Personal Data Protection Act 2010 as amended by the PDPA
+  /// (Amendment) Act 2024.
+  malaysiaPdpa,
 }
 
 /// Supported compliance regions mapped from ISO-3166-1 alpha-2 and selected
@@ -142,7 +146,10 @@ enum ComplianceRegion {
   newZealand,
 
   /// Indonesia.
-  indonesia;
+  indonesia,
+
+  /// Malaysia.
+  malaysia;
 
   static const Set<String> _euEeaCodes = <String>{
     // EU-27
@@ -209,6 +216,8 @@ enum ComplianceRegion {
         return 'NZ';
       case ComplianceRegion.indonesia:
         return 'ID';
+      case ComplianceRegion.malaysia:
+        return 'MY';
     }
   }
 
@@ -253,6 +262,8 @@ enum ComplianceRegion {
         return 'New Zealand';
       case ComplianceRegion.indonesia:
         return 'Indonesia';
+      case ComplianceRegion.malaysia:
+        return 'Malaysia';
     }
   }
 
@@ -302,6 +313,8 @@ enum ComplianceRegion {
         return const <ComplianceFramework>{ComplianceFramework.nzPrivacyAct};
       case ComplianceRegion.indonesia:
         return const <ComplianceFramework>{ComplianceFramework.indonesiaPdp};
+      case ComplianceRegion.malaysia:
+        return const <ComplianceFramework>{ComplianceFramework.malaysiaPdpa};
     }
   }
 
@@ -367,6 +380,9 @@ enum ComplianceRegion {
     }
     if (normalized == 'ID') {
       return ComplianceRegion.indonesia;
+    }
+    if (normalized == 'MY') {
+      return ComplianceRegion.malaysia;
     }
     if (normalized == 'UNRESTRICTED' ||
         normalized == 'GLOBAL' ||

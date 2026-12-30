@@ -108,6 +108,7 @@ class CompliancePolicy {
       case ComplianceRegion.mexico:
       case ComplianceRegion.newZealand:
       case ComplianceRegion.indonesia:
+      case ComplianceRegion.malaysia:
         return _privacyBaseline(frameworks: region.defaultFrameworks);
     }
   }
@@ -204,6 +205,7 @@ class CompliancePolicy {
       case ComplianceFramework.lfpdppp:
       case ComplianceFramework.nzPrivacyAct:
       case ComplianceFramework.indonesiaPdp:
+      case ComplianceFramework.malaysiaPdpa:
         return _privacyBaseline(frameworks: <ComplianceFramework>{framework});
     }
   }

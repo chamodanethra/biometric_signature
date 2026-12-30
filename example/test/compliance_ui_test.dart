@@ -61,7 +61,21 @@ Future<void> _tapKey(WidgetTester tester, String key) =>
 
 Future<void> _selectRegion(WidgetTester tester, String label) async {
   await _tapKey(tester, 'compliance.region');
-  await tester.tap(find.text(label).last);
+  final menuScrollable = find.byType(Scrollable).last;
+  final item = find.descendant(
+    of: menuScrollable,
+    matching: find.text(label),
+  );
+  if (item.evaluate().isEmpty) {
+    await tester.scrollUntilVisible(
+      item,
+      200,
+      scrollable: menuScrollable,
+    );
+  }
+  await tester.ensureVisible(item.last);
+  await tester.pumpAndSettle();
+  await tester.tap(item.last);
   await tester.pumpAndSettle();
 }
 
@@ -271,6 +285,29 @@ void main() {
       find.descendant(
         of: find.byKey(const ValueKey('appbar.complianceRegionBadge')),
         matching: find.text('ID'),
+      ),
+      findsOneWidget,
+    );
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('Malaysia region option updates config and badge',
+      (tester) async {
+    await _pumpExplorer(tester);
+
+    await _selectRegion(tester, 'Malaysia (PDPA 2024)');
+    expect(
+      BiometricSignature.complianceConfig.region,
+      ComplianceRegion.malaysia,
+    );
+    expect(
+      BiometricSignature.complianceConfig.policy.frameworks,
+      {ComplianceFramework.malaysiaPdpa},
+    );
+    expect(
+      find.descendant(
+        of: find.byKey(const ValueKey('appbar.complianceRegionBadge')),
+        matching: find.text('MY'),
       ),
       findsOneWidget,
     );

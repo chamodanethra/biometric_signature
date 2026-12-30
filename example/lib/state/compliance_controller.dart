@@ -32,6 +32,7 @@ String complianceRegionLabel(ComplianceRegion region) => switch (region) {
       ComplianceRegion.newZealand =>
         'New Zealand (Privacy Act / Biometric Code)',
       ComplianceRegion.indonesia => 'Indonesia (PDP Law)',
+      ComplianceRegion.malaysia => 'Malaysia (PDPA 2024)',
     };
 
 /// Display labels for compliance framework overlays and badges.
@@ -63,6 +64,7 @@ String complianceFrameworkLabel(ComplianceFramework framework) =>
       ComplianceFramework.lfpdppp => 'LFPDPPP',
       ComplianceFramework.nzPrivacyAct => 'NZ Privacy Act / Biometric Code',
       ComplianceFramework.indonesiaPdp => 'Indonesia PDP',
+      ComplianceFramework.malaysiaPdpa => 'Malaysia PDPA',
     };
 
 /// Manages live [ComplianceConfig] state, zero-PII audit events, GDPR Art. 7
