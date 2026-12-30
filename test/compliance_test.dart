@@ -250,9 +250,9 @@ void main() {
   });
 
   group('ComplianceRegion', () {
-    test('exposes all 14 regions with codes, names, and default frameworks',
+    test('exposes all 15 regions with codes, names, and default frameworks',
         () {
-      expect(ComplianceRegion.values, hasLength(14));
+      expect(ComplianceRegion.values, hasLength(15));
       for (final region in ComplianceRegion.values) {
         expect(region.code, isNotEmpty);
         expect(region.displayName, isNotEmpty);
@@ -314,6 +314,12 @@ void main() {
       expect(
         ComplianceRegion.uae.defaultFrameworks,
         {ComplianceFramework.uaePdpl},
+      );
+      expect(ComplianceRegion.saudiArabia.code, 'SA');
+      expect(ComplianceRegion.saudiArabia.displayName, 'Saudi Arabia');
+      expect(
+        ComplianceRegion.saudiArabia.defaultFrameworks,
+        {ComplianceFramework.saudiPdpl},
       );
     });
 
@@ -390,6 +396,8 @@ void main() {
         ' ae-difc ': ComplianceRegion.uae,
         'AE-ADGM': ComplianceRegion.uae,
         ' ae-adgm ': ComplianceRegion.uae,
+        'SA': ComplianceRegion.saudiArabia,
+        ' sa ': ComplianceRegion.saudiArabia,
         'UNRESTRICTED': ComplianceRegion.unrestricted,
         'global': ComplianceRegion.unrestricted,
         'NONE': ComplianceRegion.unrestricted,
@@ -430,8 +438,8 @@ void main() {
   });
 
   group('CompliancePolicy and ComplianceConfig', () {
-    test('defines all 20 compliance frameworks', () {
-      expect(ComplianceFramework.values, hasLength(20));
+    test('defines all 22 compliance frameworks', () {
+      expect(ComplianceFramework.values, hasLength(22));
     });
 
     test(
@@ -646,6 +654,58 @@ void main() {
       expect(aePci.policy.forbidLegacyRsaPkcs1, isTrue);
       expect(aePci.policy.forbidPiiInMetadata, isTrue);
       expect(aePci.policy.forbidDeviceCredentialsFallback, isFalse);
+
+      final saudiPdpl =
+          CompliancePolicy.forFramework(ComplianceFramework.saudiPdpl);
+      expect(saudiPdpl.requireAuthentication, isTrue);
+      expect(saudiPdpl.requireBiometricEnrollmentBinding, isTrue);
+      expect(saudiPdpl.forbidLegacyRsaPkcs1, isTrue);
+      expect(saudiPdpl.forbidPiiInMetadata, isTrue);
+      expect(saudiPdpl.requireExplicitConsent, isTrue);
+      expect(saudiPdpl.preferHardwareKeyTypes, isTrue);
+      expect(saudiPdpl.requireHardwareBacked, isFalse);
+      expect(saudiPdpl.requireUnlockedDevice, isFalse);
+      expect(saudiPdpl.forbidDeviceCredentialsFallback, isFalse);
+      expect(saudiPdpl.forbidImmutableStringDecrypt, isFalse);
+      expect(saudiPdpl.maxKeyRetentionAdvisory, isNull);
+      expect(saudiPdpl.frameworks, {ComplianceFramework.saudiPdpl});
+
+      final sama = CompliancePolicy.forFramework(ComplianceFramework.samaCsf);
+      expect(sama.requireHardwareBacked, isTrue);
+      expect(sama.requireUnlockedDevice, isTrue);
+      expect(sama.requireAuthentication, isTrue);
+      expect(sama.requireBiometricEnrollmentBinding, isTrue);
+      expect(sama.forbidDeviceCredentialsFallback, isTrue);
+      expect(sama.forbidLegacyRsaPkcs1, isTrue);
+      expect(sama.forbidPiiInMetadata, isTrue);
+      expect(sama.preferHardwareKeyTypes, isTrue);
+      expect(sama.forbidImmutableStringDecrypt, isFalse);
+      expect(sama.requireExplicitConsent, isFalse);
+      expect(sama.maxKeyRetentionAdvisory, isNull);
+      expect(sama.frameworks, {ComplianceFramework.samaCsf});
+
+      final saSama = ComplianceConfig.forRegionCode(
+        'SA',
+        additionalFrameworks: const <ComplianceFramework>{
+          ComplianceFramework.samaCsf,
+        },
+      );
+      expect(saSama.region, ComplianceRegion.saudiArabia);
+      expect(saSama.policy.frameworks, {
+        ComplianceFramework.saudiPdpl,
+        ComplianceFramework.samaCsf,
+      });
+      expect(saSama.policy.requireHardwareBacked, isTrue);
+      expect(saSama.policy.requireUnlockedDevice, isTrue);
+      expect(saSama.policy.requireAuthentication, isTrue);
+      expect(saSama.policy.requireBiometricEnrollmentBinding, isTrue);
+      expect(saSama.policy.forbidDeviceCredentialsFallback, isTrue);
+      expect(saSama.policy.forbidLegacyRsaPkcs1, isTrue);
+      expect(saSama.policy.forbidPiiInMetadata, isTrue);
+      expect(saSama.policy.requireExplicitConsent, isTrue);
+      expect(saSama.policy.preferHardwareKeyTypes, isTrue);
+      expect(saSama.policy.forbidImmutableStringDecrypt, isFalse);
+      expect(saSama.policy.maxKeyRetentionAdvisory, isNull);
     });
 
     test('copyWith and clearMaxKeyRetentionAdvisory work immutably', () {

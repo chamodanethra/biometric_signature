@@ -163,6 +163,29 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
+  testWidgets('Saudi Arabia region option updates config and badge',
+      (tester) async {
+    await _pumpExplorer(tester);
+
+    await _selectRegion(tester, 'Saudi Arabia (PDPL)');
+    expect(
+      BiometricSignature.complianceConfig.region,
+      ComplianceRegion.saudiArabia,
+    );
+    expect(
+      BiometricSignature.complianceConfig.policy.frameworks,
+      {ComplianceFramework.saudiPdpl},
+    );
+    expect(
+      find.descendant(
+        of: find.byKey(const ValueKey('appbar.complianceRegionBadge')),
+        matching: find.text('SA'),
+      ),
+      findsOneWidget,
+    );
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('Art. 7 consent grant and withdraw gate regulated operations',
       (tester) async {
     await _pumpExplorer(tester);

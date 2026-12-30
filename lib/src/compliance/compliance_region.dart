@@ -62,6 +62,13 @@ enum ComplianceFramework {
 
   /// Abu Dhabi Global Market (ADGM) Data Protection Regulations 2021.
   adgmDpr,
+
+  /// Saudi Arabia Personal Data Protection Law (PDPL, Royal Decree M/19 as
+  /// amended by M/148).
+  saudiPdpl,
+
+  /// Saudi Central Bank (SAMA) Cyber Security Framework composable overlay.
+  samaCsf,
 }
 
 /// Supported compliance regions mapped from ISO-3166-1 alpha-2 and selected
@@ -107,7 +114,10 @@ enum ComplianceRegion {
   china,
 
   /// United Arab Emirates (federal mainland plus `AE-DIFC` and `AE-ADGM`).
-  uae;
+  uae,
+
+  /// Saudi Arabia.
+  saudiArabia;
 
   static const Set<String> _euEeaCodes = <String>{
     // EU-27
@@ -164,6 +174,8 @@ enum ComplianceRegion {
         return 'CN';
       case ComplianceRegion.uae:
         return 'AE';
+      case ComplianceRegion.saudiArabia:
+        return 'SA';
     }
   }
 
@@ -198,6 +210,8 @@ enum ComplianceRegion {
         return 'China';
       case ComplianceRegion.uae:
         return 'United Arab Emirates';
+      case ComplianceRegion.saudiArabia:
+        return 'Saudi Arabia';
     }
   }
 
@@ -237,6 +251,8 @@ enum ComplianceRegion {
         return const <ComplianceFramework>{ComplianceFramework.pipl};
       case ComplianceRegion.uae:
         return const <ComplianceFramework>{ComplianceFramework.uaePdpl};
+      case ComplianceRegion.saudiArabia:
+        return const <ComplianceFramework>{ComplianceFramework.saudiPdpl};
     }
   }
 
@@ -287,6 +303,9 @@ enum ComplianceRegion {
         normalized == 'AE-DIFC' ||
         normalized == 'AE-ADGM') {
       return ComplianceRegion.uae;
+    }
+    if (normalized == 'SA') {
+      return ComplianceRegion.saudiArabia;
     }
     if (normalized == 'UNRESTRICTED' ||
         normalized == 'GLOBAL' ||

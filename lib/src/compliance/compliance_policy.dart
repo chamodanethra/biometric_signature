@@ -103,6 +103,7 @@ class CompliancePolicy {
       case ComplianceRegion.australia:
       case ComplianceRegion.china:
       case ComplianceRegion.uae:
+      case ComplianceRegion.saudiArabia:
         return _privacyBaseline(frameworks: region.defaultFrameworks);
     }
   }
@@ -160,6 +161,20 @@ class CompliancePolicy {
             const <ComplianceFramework>{ComplianceFramework.hipaa},
           ),
         );
+      case ComplianceFramework.samaCsf:
+        return CompliancePolicy(
+          requireHardwareBacked: true,
+          requireUnlockedDevice: true,
+          requireAuthentication: true,
+          requireBiometricEnrollmentBinding: true,
+          forbidDeviceCredentialsFallback: true,
+          forbidLegacyRsaPkcs1: true,
+          forbidPiiInMetadata: true,
+          preferHardwareKeyTypes: true,
+          frameworks: Set<ComplianceFramework>.unmodifiable(
+            const <ComplianceFramework>{ComplianceFramework.samaCsf},
+          ),
+        );
       case ComplianceFramework.bipa:
         return _privacyBaseline(
           frameworks: const <ComplianceFramework>{ComplianceFramework.bipa},
@@ -180,6 +195,7 @@ class CompliancePolicy {
       case ComplianceFramework.uaePdpl:
       case ComplianceFramework.difcDpl:
       case ComplianceFramework.adgmDpr:
+      case ComplianceFramework.saudiPdpl:
         return _privacyBaseline(frameworks: <ComplianceFramework>{framework});
     }
   }

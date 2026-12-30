@@ -35,6 +35,7 @@ the PCI DSS v4.0.1 requirement mapping and cryptographic inventory, and
 | `australia` | `AU` | `AU` | `australiaPrivacyAct` | Privacy baseline\* | `null` |
 | `china` | `CN` | `CN` | `pipl` | Privacy baseline\* | `null` |
 | `uae` | `AE` | `AE`, `AE-DIFC`, `AE-ADGM` | `uaePdpl` *(see free-zone notes below)* | Privacy baseline\* | `null` |
+| `saudiArabia` | `SA` | `SA` | `saudiPdpl` | Privacy baseline\* | `null` |
 
 \* **Privacy baseline** sets:
 - `requireAuthentication: true`
@@ -59,13 +60,14 @@ the PCI DSS v4.0.1 requirement mapping and cryptographic inventory, and
   - `AE-DIFC` routes to `CompliancePolicy.forFramework(ComplianceFramework.difcDpl)` (`{difcDpl}`, DIFC Data Protection Law No. 5 of 2020).
   - `AE-ADGM` routes to `CompliancePolicy.forFramework(ComplianceFramework.adgmDpr)` (`{adgmDpr}`, ADGM Data Protection Regulations 2021).
   - All three regimes apply the privacy baseline covering sensitive biometric data safeguards, explicit consent, access/erasure support, and security controls. Because the financial free zones (`DIFC`, `ADGM`) operate distinct supervisory and cross-border transfer frameworks from the UAE federal mainland, host apps must select the matching code and verify local registration, DPO, retention, and transfer requirements independently with legal counsel.
+- **Saudi Arabia (`SA` — PDPL & SAMA CSF):** Maps to `ComplianceRegion.saudiArabia` (`{saudiPdpl}`), aligned to Saudi Arabia's Personal Data Protection Law (Royal Decree M/19 as amended by M/148). Under PDPL, biometric data is sensitive personal data subject to explicit consent (Art. 5), data minimization (Art. 11), destruction when no longer necessary (Art. 18), and cross-border transfer restrictions (Art. 29; the plugin itself performs zero network I/O and stores keys locally). For Saudi financial institutions regulated by SAMA, compose `ComplianceFramework.samaCsf` (SAMA Cyber Security Framework), which enforces hardware-backed keys, unlocked-device gating, and no device-credential fallback — see the platform trade-off note in Section 2 regarding Windows Hello, Apple RSA, and Android API < 28 behavior.
 - **India (DPDP Act 2023), Brazil (LGPD), Singapore (PDPA), Japan (APPI), South Korea (PIPA), Australia (Privacy Act 1988 / APPs), Switzerland (FADP / revDSG), UK (UK GDPR):** All map to the privacy baseline with their respective `ComplianceFramework` tag so audit events, inventories, and erasure receipts record the active regime accurately. Verify local rules on explicit vs. deemed consent, data localization, retention, and regulatory notification independently with legal counsel.
 
 ---
 
 ## 2. Composable Framework Overlays (`ComplianceFramework`)
 
-All 20 values of `ComplianceFramework` and their `CompliancePolicy.forFramework(...)` flags:
+All 22 values of `ComplianceFramework` and their `CompliancePolicy.forFramework(...)` flags:
 
 | `ComplianceFramework` | Auth Req. | Hardware Backed | Unlocked Device | Enrollment Binding | No Device Cred. Fallback | No Legacy PKCS#1 | No String Decrypt | No PII in Metadata | Explicit Consent | Prefer HW KeyTypes | Retention Advisory |
 | --- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
@@ -85,20 +87,22 @@ All 20 values of `ComplianceFramework` and their `CompliancePolicy.forFramework(
 | `uaePdpl` | Yes | — | — | Yes | — | Yes | — | Yes | Yes | Yes | — |
 | `difcDpl` | Yes | — | — | Yes | — | Yes | — | Yes | Yes | Yes | — |
 | `adgmDpr` | Yes | — | — | Yes | — | Yes | — | Yes | Yes | Yes | — |
+| `saudiPdpl` | Yes | — | — | Yes | — | Yes | — | Yes | Yes | Yes | — |
 | **`pciDss`** | **Yes** | **Yes** | **Yes** | **Yes** | — | **Yes** | — | **Yes** | — | **Yes** | — |
 | **`psd2Sca`** | **Yes** | **Yes** | — | **Yes** | **Yes** | **Yes** | — | — | — | **Yes** | — |
 | **`nist80063Aal3`** | **Yes** | **Yes** | **Yes** | **Yes** | **Yes** | **Yes** | — | — | — | **Yes** | — |
+| **`samaCsf`** | **Yes** | **Yes** | **Yes** | **Yes** | **Yes** | **Yes** | — | **Yes** | — | **Yes** | — |
 | **`hipaa`** | **Yes** | — | **Yes** | **Yes** | — | **Yes** | — | **Yes** | — | **Yes** | — |
 
 *(Note: `forbidImmutableStringDecrypt` defaults to `false` in all presets and overlays. Enable it explicitly via `policyOverrides` or `copyWith` when you want to reject `decrypt()` and require `decryptBytes()` / `withDecryptedBytes()`.)*
 
 > **Platform trade-off:** Overlays that set `requireHardwareBacked: true`
-> (`pciDss`, `psd2Sca`, `nist80063Aal3`) fail closed on Windows Hello
+> (`pciDss`, `psd2Sca`, `nist80063Aal3`, `samaCsf`) fail closed on Windows Hello
 > (`BiometricError.notSupported`, because Windows Hello does not expose TPM
 > backing) and on Apple RSA keys (software keys wrapped by Secure Enclave).
 > Overlays that set `requireUnlockedDevice: true` (`pciDss`, `nist80063Aal3`,
-> `hipaa`) fail closed on Android API < 28 and inherit Android 12–14 Keystore
-> caveats documented in
+> `samaCsf`, `hipaa`) fail closed on Android API < 28 and inherit Android 12–14
+> Keystore caveats documented in
 > [`PCI_DSS_COMPLIANCE.md`](PCI_DSS_COMPLIANCE.md#5-known-limitations).
 
 ---
