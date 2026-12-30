@@ -105,6 +105,7 @@ class CompliancePolicy {
       case ComplianceRegion.uae:
       case ComplianceRegion.saudiArabia:
       case ComplianceRegion.southAfrica:
+      case ComplianceRegion.mexico:
         return _privacyBaseline(frameworks: region.defaultFrameworks);
     }
   }
@@ -198,6 +199,7 @@ class CompliancePolicy {
       case ComplianceFramework.adgmDpr:
       case ComplianceFramework.saudiPdpl:
       case ComplianceFramework.popia:
+      case ComplianceFramework.lfpdppp:
         return _privacyBaseline(frameworks: <ComplianceFramework>{framework});
     }
   }

@@ -250,9 +250,9 @@ void main() {
   });
 
   group('ComplianceRegion', () {
-    test('exposes all 16 regions with codes, names, and default frameworks',
+    test('exposes all 17 regions with codes, names, and default frameworks',
         () {
-      expect(ComplianceRegion.values, hasLength(16));
+      expect(ComplianceRegion.values, hasLength(17));
       for (final region in ComplianceRegion.values) {
         expect(region.code, isNotEmpty);
         expect(region.displayName, isNotEmpty);
@@ -326,6 +326,12 @@ void main() {
       expect(
         ComplianceRegion.southAfrica.defaultFrameworks,
         {ComplianceFramework.popia},
+      );
+      expect(ComplianceRegion.mexico.code, 'MX');
+      expect(ComplianceRegion.mexico.displayName, 'Mexico');
+      expect(
+        ComplianceRegion.mexico.defaultFrameworks,
+        {ComplianceFramework.lfpdppp},
       );
     });
 
@@ -406,6 +412,8 @@ void main() {
         ' sa ': ComplianceRegion.saudiArabia,
         'ZA': ComplianceRegion.southAfrica,
         ' za ': ComplianceRegion.southAfrica,
+        'MX': ComplianceRegion.mexico,
+        ' mx ': ComplianceRegion.mexico,
         'UNRESTRICTED': ComplianceRegion.unrestricted,
         'global': ComplianceRegion.unrestricted,
         'NONE': ComplianceRegion.unrestricted,
@@ -446,8 +454,8 @@ void main() {
   });
 
   group('CompliancePolicy and ComplianceConfig', () {
-    test('defines all 23 compliance frameworks', () {
-      expect(ComplianceFramework.values, hasLength(23));
+    test('defines all 24 compliance frameworks', () {
+      expect(ComplianceFramework.values, hasLength(24));
     });
 
     test(
@@ -748,6 +756,41 @@ void main() {
       expect(zaPci.policy.forbidLegacyRsaPkcs1, isTrue);
       expect(zaPci.policy.forbidPiiInMetadata, isTrue);
       expect(zaPci.policy.forbidDeviceCredentialsFallback, isFalse);
+
+      final lfpdppp =
+          CompliancePolicy.forFramework(ComplianceFramework.lfpdppp);
+      expect(lfpdppp.requireAuthentication, isTrue);
+      expect(lfpdppp.requireBiometricEnrollmentBinding, isTrue);
+      expect(lfpdppp.forbidLegacyRsaPkcs1, isTrue);
+      expect(lfpdppp.forbidPiiInMetadata, isTrue);
+      expect(lfpdppp.requireExplicitConsent, isTrue);
+      expect(lfpdppp.preferHardwareKeyTypes, isTrue);
+      expect(lfpdppp.requireHardwareBacked, isFalse);
+      expect(lfpdppp.requireUnlockedDevice, isFalse);
+      expect(lfpdppp.forbidDeviceCredentialsFallback, isFalse);
+      expect(lfpdppp.forbidImmutableStringDecrypt, isFalse);
+      expect(lfpdppp.maxKeyRetentionAdvisory, isNull);
+      expect(lfpdppp.frameworks, {ComplianceFramework.lfpdppp});
+
+      final mxPci = ComplianceConfig.forRegion(
+        ComplianceRegion.mexico,
+        additionalFrameworks: const <ComplianceFramework>{
+          ComplianceFramework.pciDss,
+        },
+      );
+      expect(mxPci.region, ComplianceRegion.mexico);
+      expect(mxPci.policy.frameworks, {
+        ComplianceFramework.lfpdppp,
+        ComplianceFramework.pciDss,
+      });
+      expect(mxPci.policy.requireExplicitConsent, isTrue);
+      expect(mxPci.policy.requireHardwareBacked, isTrue);
+      expect(mxPci.policy.requireUnlockedDevice, isTrue);
+      expect(mxPci.policy.requireAuthentication, isTrue);
+      expect(mxPci.policy.requireBiometricEnrollmentBinding, isTrue);
+      expect(mxPci.policy.forbidLegacyRsaPkcs1, isTrue);
+      expect(mxPci.policy.forbidPiiInMetadata, isTrue);
+      expect(mxPci.policy.forbidDeviceCredentialsFallback, isFalse);
     });
 
     test('copyWith and clearMaxKeyRetentionAdvisory work immutably', () {

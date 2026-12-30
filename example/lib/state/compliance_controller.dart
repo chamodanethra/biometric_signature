@@ -28,6 +28,7 @@ String complianceRegionLabel(ComplianceRegion region) => switch (region) {
       ComplianceRegion.uae => 'UAE (PDPL / DIFC / ADGM)',
       ComplianceRegion.saudiArabia => 'Saudi Arabia (PDPL)',
       ComplianceRegion.southAfrica => 'South Africa (POPIA)',
+      ComplianceRegion.mexico => 'Mexico (LFPDPPP)',
     };
 
 /// Display labels for compliance framework overlays and badges.
@@ -56,6 +57,7 @@ String complianceFrameworkLabel(ComplianceFramework framework) =>
       ComplianceFramework.saudiPdpl => 'Saudi PDPL',
       ComplianceFramework.samaCsf => 'SAMA CSF',
       ComplianceFramework.popia => 'POPIA',
+      ComplianceFramework.lfpdppp => 'LFPDPPP',
     };
 
 /// Manages live [ComplianceConfig] state, zero-PII audit events, GDPR Art. 7

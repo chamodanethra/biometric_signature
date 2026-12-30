@@ -72,6 +72,10 @@ enum ComplianceFramework {
 
   /// South African Protection of Personal Information Act No. 4/2013 (POPIA).
   popia,
+
+  /// Mexican Federal Law on Protection of Personal Data Held by Private
+  /// Parties (LFPDPPP, including the 2025 reform).
+  lfpdppp,
 }
 
 /// Supported compliance regions mapped from ISO-3166-1 alpha-2 and selected
@@ -123,7 +127,10 @@ enum ComplianceRegion {
   saudiArabia,
 
   /// South Africa.
-  southAfrica;
+  southAfrica,
+
+  /// Mexico.
+  mexico;
 
   static const Set<String> _euEeaCodes = <String>{
     // EU-27
@@ -184,6 +191,8 @@ enum ComplianceRegion {
         return 'SA';
       case ComplianceRegion.southAfrica:
         return 'ZA';
+      case ComplianceRegion.mexico:
+        return 'MX';
     }
   }
 
@@ -222,6 +231,8 @@ enum ComplianceRegion {
         return 'Saudi Arabia';
       case ComplianceRegion.southAfrica:
         return 'South Africa';
+      case ComplianceRegion.mexico:
+        return 'Mexico';
     }
   }
 
@@ -265,6 +276,8 @@ enum ComplianceRegion {
         return const <ComplianceFramework>{ComplianceFramework.saudiPdpl};
       case ComplianceRegion.southAfrica:
         return const <ComplianceFramework>{ComplianceFramework.popia};
+      case ComplianceRegion.mexico:
+        return const <ComplianceFramework>{ComplianceFramework.lfpdppp};
     }
   }
 
@@ -321,6 +334,9 @@ enum ComplianceRegion {
     }
     if (normalized == 'ZA') {
       return ComplianceRegion.southAfrica;
+    }
+    if (normalized == 'MX') {
+      return ComplianceRegion.mexico;
     }
     if (normalized == 'UNRESTRICTED' ||
         normalized == 'GLOBAL' ||
