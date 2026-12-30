@@ -76,6 +76,9 @@ enum ComplianceFramework {
   /// Mexican Federal Law on Protection of Personal Data Held by Private
   /// Parties (LFPDPPP, including the 2025 reform).
   lfpdppp,
+
+  /// New Zealand Privacy Act 2020 and Biometric Processing Privacy Code 2025.
+  nzPrivacyAct,
 }
 
 /// Supported compliance regions mapped from ISO-3166-1 alpha-2 and selected
@@ -130,7 +133,10 @@ enum ComplianceRegion {
   southAfrica,
 
   /// Mexico.
-  mexico;
+  mexico,
+
+  /// New Zealand.
+  newZealand;
 
   static const Set<String> _euEeaCodes = <String>{
     // EU-27
@@ -193,6 +199,8 @@ enum ComplianceRegion {
         return 'ZA';
       case ComplianceRegion.mexico:
         return 'MX';
+      case ComplianceRegion.newZealand:
+        return 'NZ';
     }
   }
 
@@ -233,6 +241,8 @@ enum ComplianceRegion {
         return 'South Africa';
       case ComplianceRegion.mexico:
         return 'Mexico';
+      case ComplianceRegion.newZealand:
+        return 'New Zealand';
     }
   }
 
@@ -278,6 +288,8 @@ enum ComplianceRegion {
         return const <ComplianceFramework>{ComplianceFramework.popia};
       case ComplianceRegion.mexico:
         return const <ComplianceFramework>{ComplianceFramework.lfpdppp};
+      case ComplianceRegion.newZealand:
+        return const <ComplianceFramework>{ComplianceFramework.nzPrivacyAct};
     }
   }
 
@@ -337,6 +349,9 @@ enum ComplianceRegion {
     }
     if (normalized == 'MX') {
       return ComplianceRegion.mexico;
+    }
+    if (normalized == 'NZ') {
+      return ComplianceRegion.newZealand;
     }
     if (normalized == 'UNRESTRICTED' ||
         normalized == 'GLOBAL' ||

@@ -29,6 +29,8 @@ String complianceRegionLabel(ComplianceRegion region) => switch (region) {
       ComplianceRegion.saudiArabia => 'Saudi Arabia (PDPL)',
       ComplianceRegion.southAfrica => 'South Africa (POPIA)',
       ComplianceRegion.mexico => 'Mexico (LFPDPPP)',
+      ComplianceRegion.newZealand =>
+        'New Zealand (Privacy Act / Biometric Code)',
     };
 
 /// Display labels for compliance framework overlays and badges.
@@ -58,6 +60,7 @@ String complianceFrameworkLabel(ComplianceFramework framework) =>
       ComplianceFramework.samaCsf => 'SAMA CSF',
       ComplianceFramework.popia => 'POPIA',
       ComplianceFramework.lfpdppp => 'LFPDPPP',
+      ComplianceFramework.nzPrivacyAct => 'NZ Privacy Act / Biometric Code',
     };
 
 /// Manages live [ComplianceConfig] state, zero-PII audit events, GDPR Art. 7

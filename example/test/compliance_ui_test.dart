@@ -231,6 +231,29 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
+  testWidgets('New Zealand region option updates config and badge',
+      (tester) async {
+    await _pumpExplorer(tester);
+
+    await _selectRegion(tester, 'New Zealand (Privacy Act / Biometric Code)');
+    expect(
+      BiometricSignature.complianceConfig.region,
+      ComplianceRegion.newZealand,
+    );
+    expect(
+      BiometricSignature.complianceConfig.policy.frameworks,
+      {ComplianceFramework.nzPrivacyAct},
+    );
+    expect(
+      find.descendant(
+        of: find.byKey(const ValueKey('appbar.complianceRegionBadge')),
+        matching: find.text('NZ'),
+      ),
+      findsOneWidget,
+    );
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('Art. 7 consent grant and withdraw gate regulated operations',
       (tester) async {
     await _pumpExplorer(tester);
