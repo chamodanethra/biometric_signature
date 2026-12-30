@@ -24,7 +24,9 @@ bool containsPii(String value) {
   // Examine at most 19 digits per candidate and never split a contiguous ID.
   for (var start = 0; start < value.length; start++) {
     if (!_digit(value.codeUnitAt(start)) ||
-        (start > 0 && _alphanumeric(value.codeUnitAt(start - 1)))) continue;
+        (start > 0 && _alphanumeric(value.codeUnitAt(start - 1)))) {
+      continue;
+    }
     var digits = '';
     for (var i = start; i < value.length && digits.length < 19; i++) {
       final c = value.codeUnitAt(i);
@@ -37,7 +39,9 @@ bool containsPii(String value) {
         if (separator != 32 &&
             separator != 45 &&
             separator != 0xa0 &&
-            separator != 0x202f) break;
+            separator != 0x202f) {
+          break;
+        }
         i++;
       }
     }

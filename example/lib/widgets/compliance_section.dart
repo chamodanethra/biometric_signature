@@ -49,27 +49,32 @@ class ComplianceSection extends StatelessWidget {
               if (c.unexpectedError != null) const SizedBox(height: 12),
               Text('Region preset', style: theme.textTheme.titleSmall),
               const SizedBox(height: 6),
-              DropdownButtonFormField<ComplianceRegion>(
-                key: const ValueKey('compliance.region'),
-                value: c.region,
-                isExpanded: true,
+              InputDecorator(
                 decoration: const InputDecoration(
                   isDense: true,
                   border: OutlineInputBorder(),
                 ),
-                items: [
-                  for (final r in ComplianceRegion.values)
-                    DropdownMenuItem<ComplianceRegion>(
-                      value: r,
-                      child: Text(
-                        complianceRegionLabel(r),
-                        overflow: TextOverflow.ellipsis,
-                      ),
-                    ),
-                ],
-                onChanged: (next) {
-                  if (next != null) c.selectRegion(next);
-                },
+                child: DropdownButtonHideUnderline(
+                  child: DropdownButton<ComplianceRegion>(
+                    key: const ValueKey('compliance.region'),
+                    value: c.region,
+                    isDense: true,
+                    isExpanded: true,
+                    items: [
+                      for (final r in ComplianceRegion.values)
+                        DropdownMenuItem<ComplianceRegion>(
+                          value: r,
+                          child: Text(
+                            complianceRegionLabel(r),
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                        ),
+                    ],
+                    onChanged: (next) {
+                      if (next != null) c.selectRegion(next);
+                    },
+                  ),
+                ),
               ),
               const SizedBox(height: 12),
               Text('Composable framework overlays',

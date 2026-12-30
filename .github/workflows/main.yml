@@ -54,7 +54,8 @@ jobs:
           persist-credentials: false
       - uses: subosito/flutter-action@v2
         with:
-          flutter-version: '3.35.7'
+          # Flutter 3.35 selects the VS 2019 generator for Visual Studio 2026.
+          flutter-version: '3.41.8'
           channel: 'stable'
       - name: Compile the native plugin in a Windows host app
         working-directory: example

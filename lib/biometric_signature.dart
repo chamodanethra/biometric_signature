@@ -178,7 +178,9 @@ class BiometricSignature {
     for (final entry in _consents.entries.toList().reversed) {
       if (entry.key.$1 == boundRegion &&
           entry.key.$3 == subject &&
-          valid(entry.value)) return entry.value;
+          valid(entry.value)) {
+        return entry.value;
+      }
     }
     return null;
   }
@@ -325,7 +327,9 @@ class BiometricSignature {
     if (generation != _revocationGeneration ||
         !identical(_effectiveComplianceConfig, cfg) ||
         grant == null ||
-        !cfg.consentScope.accepts(grant, DateTime.now().toUtc())) return false;
+        !cfg.consentScope.accepts(grant, DateTime.now().toUtc())) {
+      return false;
+    }
     if (cfg.consentVerifier != null) return grant.region == cfg.region;
     return identical(grant,
         _consents[(cfg.region, grant.purpose, grant.pseudonymousSubjectId)]);
@@ -362,7 +366,9 @@ class BiometricSignature {
         policy.requireHardwareBacked ||
         policy.requireUnlockedDevice ||
         policy.requireBiometricEnrollmentBinding ||
-        policy.forbidDeviceCredentialsFallback)) return null;
+        policy.forbidDeviceCredentialsFallback)) {
+      return null;
+    }
     return KeyUseRequirements(
       authentication: policy.requireAuthentication ||
           policy.requireBiometricEnrollmentBinding,
