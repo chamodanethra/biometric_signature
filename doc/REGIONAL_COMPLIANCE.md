@@ -33,6 +33,7 @@ the PCI DSS v4.0.1 requirement mapping and cryptographic inventory, and
 | `japan` | `JP` | `JP` | `appi` | Privacy baseline\* | `null` |
 | `southKorea` | `KR` | `KR` | `pipa` | Privacy baseline\* | `null` |
 | `australia` | `AU` | `AU` | `australiaPrivacyAct` | Privacy baseline\* | `null` |
+| `china` | `CN` | `CN` | `pipl` | Privacy baseline\* | `null` |
 
 \* **Privacy baseline** sets:
 - `requireAuthentication: true`
@@ -51,13 +52,14 @@ the PCI DSS v4.0.1 requirement mapping and cryptographic inventory, and
   - `US` and all other supported `US-*` codes apply `CompliancePolicy.forRegion(ComplianceRegion.us)` (`{ccpaCpra, bipa}`, 1095-day advisory) as a conservative cross-state baseline covering California CCPA/CPRA, Illinois BIPA, and other state biometric privacy statutes (e.g., Texas CUBI, Washington). For US federal/high-assurance authentication, compose `ComplianceFramework.nist80063Aal3`.
 - **Canada (`CA-QC`):** Maps to `ComplianceRegion.canada` (`{pipeda}`). Quebec Law 25 imposes additional obligations (e.g., biometric database notice/registration with the CAI, privacy impact assessments, and stricter consent rules) that host apps must evaluate separately with counsel alongside the plugin's privacy baseline.
 - **EU/EEA:** All 27 EU member states, the 3 EEA states (`IS`, `LI`, `NO`), and aggregate aliases (`EU`, `EEA`) map to `ComplianceRegion.eu` (`{gdpr}`). Note that EU payment services also require Strong Customer Authentication — compose `ComplianceFramework.psd2Sca`.
+- **China (`CN` — PIPL):** Maps to `ComplianceRegion.china` (`{pipl}`), aligned to the Personal Information Protection Law of the PRC. Under PIPL, biometric data is sensitive personal information subject to specific-purpose/strict-necessity checks and separate consent (Arts. 28–30), erasure duties (Art. 47), and technical security measures (Art. 51). Host apps remain responsible for cross-border transfer assessments/mechanisms where applicable (Arts. 38–40); the plugin itself performs zero network I/O and stores keys and metadata locally on-device. Note that `CN` is distinct from `HK` and `TW`.
 - **India (DPDP Act 2023), Brazil (LGPD), Singapore (PDPA), Japan (APPI), South Korea (PIPA), Australia (Privacy Act 1988 / APPs), Switzerland (FADP / revDSG), UK (UK GDPR):** All map to the privacy baseline with their respective `ComplianceFramework` tag so audit events, inventories, and erasure receipts record the active regime accurately. Verify local rules on explicit vs. deemed consent, data localization, retention, and regulatory notification independently with legal counsel.
 
 ---
 
 ## 2. Composable Framework Overlays (`ComplianceFramework`)
 
-All 16 values of `ComplianceFramework` and their `CompliancePolicy.forFramework(...)` flags:
+All 17 values of `ComplianceFramework` and their `CompliancePolicy.forFramework(...)` flags:
 
 | `ComplianceFramework` | Auth Req. | Hardware Backed | Unlocked Device | Enrollment Binding | No Device Cred. Fallback | No Legacy PKCS#1 | No String Decrypt | No PII in Metadata | Explicit Consent | Prefer HW KeyTypes | Retention Advisory |
 | --- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
@@ -73,6 +75,7 @@ All 16 values of `ComplianceFramework` and their `CompliancePolicy.forFramework(
 | `appi` | Yes | — | — | Yes | — | Yes | — | Yes | Yes | Yes | — |
 | `pipa` | Yes | — | — | Yes | — | Yes | — | Yes | Yes | Yes | — |
 | `australiaPrivacyAct` | Yes | — | — | Yes | — | Yes | — | Yes | Yes | Yes | — |
+| `pipl` | Yes | — | — | Yes | — | Yes | — | Yes | Yes | Yes | — |
 | **`pciDss`** | **Yes** | **Yes** | **Yes** | **Yes** | — | **Yes** | — | **Yes** | — | **Yes** | — |
 | **`psd2Sca`** | **Yes** | **Yes** | — | **Yes** | **Yes** | **Yes** | — | — | — | **Yes** | — |
 | **`nist80063Aal3`** | **Yes** | **Yes** | **Yes** | **Yes** | **Yes** | **Yes** | — | — | — | **Yes** | — |

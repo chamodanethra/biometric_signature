@@ -116,6 +116,34 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
+  testWidgets('China (PIPL) region option updates config and badge',
+      (tester) async {
+    await _pumpExplorer(tester);
+
+    await _selectRegion(tester, 'China (PIPL)');
+    expect(BiometricSignature.complianceConfig.region, ComplianceRegion.china);
+    expect(
+      BiometricSignature.complianceConfig.policy.frameworks,
+      {ComplianceFramework.pipl},
+    );
+    expect(
+      BiometricSignature.complianceConfig.policy.requireExplicitConsent,
+      isTrue,
+    );
+    expect(
+      BiometricSignature.complianceConfig.policy.requireHardwareBacked,
+      isFalse,
+    );
+    expect(
+      find.descendant(
+        of: find.byKey(const ValueKey('appbar.complianceRegionBadge')),
+        matching: find.text('CN'),
+      ),
+      findsOneWidget,
+    );
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('Art. 7 consent grant and withdraw gate regulated operations',
       (tester) async {
     await _pumpExplorer(tester);

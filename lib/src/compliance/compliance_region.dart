@@ -50,6 +50,9 @@ enum ComplianceFramework {
 
   /// Australian Privacy Act 1988.
   australiaPrivacyAct,
+
+  /// Personal Information Protection Law of the PRC (PIPL).
+  pipl,
 }
 
 /// Supported compliance regions mapped from ISO-3166-1 alpha-2 and selected
@@ -89,7 +92,10 @@ enum ComplianceRegion {
   southKorea,
 
   /// Australia.
-  australia;
+  australia,
+
+  /// China (mainland; distinct from Hong Kong and Taiwan).
+  china;
 
   static const Set<String> _euEeaCodes = <String>{
     // EU-27
@@ -142,6 +148,8 @@ enum ComplianceRegion {
         return 'KR';
       case ComplianceRegion.australia:
         return 'AU';
+      case ComplianceRegion.china:
+        return 'CN';
     }
   }
 
@@ -172,6 +180,8 @@ enum ComplianceRegion {
         return 'South Korea';
       case ComplianceRegion.australia:
         return 'Australia';
+      case ComplianceRegion.china:
+        return 'China';
     }
   }
 
@@ -207,6 +217,8 @@ enum ComplianceRegion {
         return const <ComplianceFramework>{
           ComplianceFramework.australiaPrivacyAct,
         };
+      case ComplianceRegion.china:
+        return const <ComplianceFramework>{ComplianceFramework.pipl};
     }
   }
 
@@ -249,6 +261,9 @@ enum ComplianceRegion {
     }
     if (normalized == 'AU') {
       return ComplianceRegion.australia;
+    }
+    if (normalized == 'CN') {
+      return ComplianceRegion.china;
     }
     if (normalized == 'UNRESTRICTED' ||
         normalized == 'GLOBAL' ||
