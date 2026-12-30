@@ -80,6 +80,22 @@ internal fun deleteAllEcFiles(directory: File) {
     }
 }
 
+internal fun deleteAllXWingFiles(directory: File) {
+    val base = directory.canonicalFile
+    val files = base.listFiles()?.filter {
+        isXWingRecordFile(it.name) || isXWingIndexFile(it.name.removeSuffix(".tmp"))
+    } ?: throw IOException("Could not list X-Wing records")
+    // Delete records before index files so a partial failure remains enumerable.
+    // Never overwrite a symlink target.
+    val records = files.filter { isXWingRecordFile(it.name) }
+    val indexes = files.filter { isXWingIndexFile(it.name.removeSuffix(".tmp")) }
+    for (file in records + indexes) {
+        if (file.isFile && file.canonicalFile == file) {
+            file.wipeAndDeleteIfPresent()
+        }
+    }
+}
+
 private fun setOwnerReadWriteOnly(file: File) {
     try {
         Os.chmod(file.path, 0x180) // 0600
@@ -171,9 +187,9 @@ class FileIOHelper(private val appContext: Context) {
     internal fun deleteNoBackupFile(fileName: String, includeTemporary: Boolean = true) {
         if (!safeStoredKeyFilename(fileName)) return
         val directory = appContext.noBackupFilesDir
-        resolveSafeFile(directory, fileName).deleteIfPresent()
+        resolveSafeFile(directory, fileName).wipeAndDeleteIfPresent()
         if (includeTemporary) {
-            resolveSafeFile(directory, fileName, temporary = true).deleteIfPresent()
+            resolveSafeFile(directory, fileName, temporary = true).wipeAndDeleteIfPresent()
         }
     }
 
@@ -182,9 +198,7 @@ class FileIOHelper(private val appContext: Context) {
         ?: throw IOException("Could not list X-Wing records")
 
     internal fun deleteXWingFiles() {
-        val files = xWingFiles()
-        files.filter { isXWingRecordFile(it.name) }.forEach { it.deleteIfPresent() }
-        files.filter { isXWingIndexFile(it.name.removeSuffix(".tmp")) }.forEach { it.deleteIfPresent() }
+        deleteAllXWingFiles(appContext.noBackupFilesDir)
     }
 }
 
@@ -225,7 +239,7 @@ private fun File.writeDurably(
         setOwnerReadWriteOnly(this)
         syncDirectory(directory)
     } finally {
-        tmp.delete()
+        runCatching { tmp.wipeAndDeleteIfPresent() }
     }
 }
 

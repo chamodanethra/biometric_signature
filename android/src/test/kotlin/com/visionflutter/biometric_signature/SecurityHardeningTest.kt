@@ -109,6 +109,43 @@ class SecurityHardeningTest {
     }
 
     @Test
+    fun `bulk X-Wing cleanup wipes managed records, indexes, and temp files without following symlinks`() {
+        val dir = scratch.newFolder("xwing")
+        val record = File(dir, xWingRecordFilename("alice")).apply { writeBytes(ByteArray(64) { 0x42 }) }
+        val recordTmp = File(dir, "${record.name}.tmp").apply { writeBytes(ByteArray(64) { 0x43 }) }
+        val legacyDefault = File(dir, legacyXWingRecordFilename(null)!!).apply { writeText("legacy-default") }
+        val legacyNamed = File(dir, legacyXWingRecordFilename("bob")!!).apply { writeText("legacy-bob") }
+        val index = File(dir, xWingIndexFilename("alice")).apply { writeText("biometric_key_alice") }
+        val indexTmp = File(dir, "${index.name}.tmp").apply { writeText("biometric_key_alice") }
+        val unrelated = File(dir, "biometric_xwing_notes.txt").apply { writeText("keep") }
+
+        val target = if (File.separatorChar == '/') {
+            File(dir, "other").apply { writeText("keep-target") }
+        } else null
+        val link = if (target != null) {
+            File(dir, xWingRecordFilename("link")).also {
+                Files.createSymbolicLink(it.toPath(), target.toPath())
+            }
+        } else null
+
+        deleteAllXWingFiles(dir)
+
+        val expected = listOfNotNull(unrelated, target, link).toSet()
+        assertEquals(expected, dir.listFiles()!!.toSet())
+        assertFalse(record.exists())
+        assertFalse(recordTmp.exists())
+        assertFalse(legacyDefault.exists())
+        assertFalse(legacyNamed.exists())
+        assertFalse(index.exists())
+        assertFalse(indexTmp.exists())
+        assertEquals("keep", unrelated.readText())
+        if (target != null && link != null) {
+            assertTrue(Files.isSymbolicLink(link.toPath()))
+            assertEquals("keep-target", target.readText())
+        }
+    }
+
+    @Test
     fun `lookup and cleanup never follow symlinks to other app files`() {
         assumeTrue("Requires POSIX symlinks", File.separatorChar == '/')
         val dir = scratch.newFolder("keys")

@@ -339,6 +339,43 @@ void OnlyNotFoundMeansAbsent() {
   ExpectFailure([&] { ReadCredential(missing, AsyncState::Canceled); });
 }
 
+void DeleteAllTargetsIncludeTempDefaultAndNamedAliases() {
+  const std::string dunder_default = "__default__";
+  const auto dunder_marker = *AliasMarkerFor(&dunder_default);
+  const AliasMarkers markers{L"alice", dunder_marker};
+
+  const auto targets = BuildDeleteAllTargets(markers);
+  assert(targets.size() == 4U);
+
+  assert(targets[0].key_name == kDefaultKeyName);
+  assert(!targets[0].alias_marker.has_value());
+  assert(targets[0].mutation_key == AliasMutationKeyFor(std::nullopt));
+
+  assert(targets[1].key_name == kTempPromptKeyName);
+  assert(!targets[1].alias_marker.has_value());
+  assert(targets[1].mutation_key == kTempPromptMutationKey);
+  assert(targets[1].mutation_key != targets[0].mutation_key);
+
+  assert(targets[2].key_name == L"BiometricSignatureKey___default__");
+  assert(targets[2].alias_marker == dunder_marker);
+  assert(targets[2].mutation_key == AliasMutationKeyFor(dunder_marker));
+
+  assert(targets[3].key_name == L"BiometricSignatureKey_alice");
+  assert(targets[3].alias_marker == std::wstring(L"alice"));
+  assert(targets[3].mutation_key == AliasMutationKeyFor(L"alice"));
+
+  // Empty marker inventory still deletes default and any leftover temp key.
+  const auto base_targets = BuildDeleteAllTargets({});
+  assert(base_targets.size() == 2U);
+  assert(base_targets[0].key_name == kDefaultKeyName);
+  assert(base_targets[1].key_name == kTempPromptKeyName);
+  assert(base_targets[1].mutation_key == kTempPromptMutationKey);
+
+  // Corrupt markers abort target construction before any deletion runs.
+  ExpectFailure([] { (void)BuildDeleteAllTargets({std::wstring(L"a\0b", 3)}); });
+  ExpectFailure([] { (void)BuildDeleteAllTargets({L""}); });
+}
+
 }  // namespace
 }  // namespace biometric_signature
 
@@ -353,5 +390,6 @@ int main() {
   FailedRegistrationAndCleanupAreRetryable();
   InFlightCreationProtectsItsMarkerDuringPartialDeletion();
   OnlyNotFoundMeansAbsent();
+  DeleteAllTargetsIncludeTempDefaultAndNamedAliases();
   std::cout << "Windows alias index tests passed\n";
 }

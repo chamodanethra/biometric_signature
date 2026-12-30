@@ -1299,8 +1299,8 @@ void VerifyKeyAbsent(const std::wstring& key_name,
 
 void DeleteSingleKey(const std::wstring& key_name,
                      const std::optional<std::wstring>& alias_marker,
+                     const std::wstring& mutation_key,
                      std::function<void(bool deleted)> done) {
-  const auto mutation_key = AliasMutationKeyFor(alias_marker);
   try {
     done = GuardAliasMutation(mutation_key, done);
   } catch (...) {
@@ -1332,11 +1332,6 @@ void DeleteSingleKey(const std::wstring& key_name,
   }
 }
 
-struct DeleteTarget {
-  std::wstring key_name;
-  std::optional<std::wstring> alias_marker;
-};
-
 }  // namespace
 
 void BiometricSignaturePlugin::DeleteKeys(
@@ -1350,12 +1345,13 @@ void BiometricSignaturePlugin::DeleteKeys(
 
   const auto alias_marker = AliasMarkerFor(key_alias);
   DeleteSingleKey(KeyNameFromAliasMarker(alias_marker), alias_marker,
+                  AliasMutationKeyFor(alias_marker),
                   [result](bool deleted) { result(deleted); });
 }
 
 // Helper: sequentially delete keys one at a time, then call the completion.
 static void DeleteKeysRecursive(
-    std::shared_ptr<std::vector<DeleteTarget>> targets,
+    std::shared_ptr<std::vector<KeyDeleteTarget>> targets,
     size_t index,
     std::shared_ptr<bool> all_succeeded,
     std::function<void(ErrorOr<bool> reply)> result) {
@@ -1365,9 +1361,9 @@ static void DeleteKeysRecursive(
       return;
     }
 
-    const DeleteTarget target = (*targets)[index];
+    const KeyDeleteTarget target = (*targets)[index];
     DeleteSingleKey(
-        target.key_name, target.alias_marker,
+        target.key_name, target.alias_marker, target.mutation_key,
         [targets, index, all_succeeded, result](bool deleted) {
           if (!deleted) {
             *all_succeeded = false;
@@ -1382,16 +1378,18 @@ static void DeleteKeysRecursive(
 void BiometricSignaturePlugin::DeleteAllKeys(
     std::function<void(ErrorOr<bool> reply)> result) {
   try {
-    auto targets = std::make_shared<std::vector<DeleteTarget>>();
-    targets->push_back({kDefaultKeyName, std::nullopt});
-    for (auto const& marker : CurrentAliasIndex().Read()) {
-      const auto alias = AliasFromMarker(marker);
+    auto targets = std::make_shared<std::vector<KeyDeleteTarget>>(
+        BuildDeleteAllTargets(CurrentAliasIndex().Read()));
+    for (auto const& target : *targets) {
+      if (!target.alias_marker) {
+        continue;
+      }
+      const auto alias = AliasFromMarker(*target.alias_marker);
       std::string alias_error;
       if (!ValidateKeyAlias(&alias, AliasUse::kExisting, &alias_error)) {
         result(false);
         return;
       }
-      targets->push_back({KeyNameFromAliasMarker(marker), marker});
     }
     auto all_succeeded = std::make_shared<bool>(true);
     DeleteKeysRecursive(targets, 0, all_succeeded, result);
