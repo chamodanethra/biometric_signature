@@ -314,6 +314,29 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
+  testWidgets('Thailand region option updates config and badge',
+      (tester) async {
+    await _pumpExplorer(tester);
+
+    await _selectRegion(tester, 'Thailand (PDPA)');
+    expect(
+      BiometricSignature.complianceConfig.region,
+      ComplianceRegion.thailand,
+    );
+    expect(
+      BiometricSignature.complianceConfig.policy.frameworks,
+      {ComplianceFramework.thailandPdpa},
+    );
+    expect(
+      find.descendant(
+        of: find.byKey(const ValueKey('appbar.complianceRegionBadge')),
+        matching: find.text('TH'),
+      ),
+      findsOneWidget,
+    );
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('Art. 7 consent grant and withdraw gate regulated operations',
       (tester) async {
     await _pumpExplorer(tester);

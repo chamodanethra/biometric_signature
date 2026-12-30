@@ -86,6 +86,9 @@ enum ComplianceFramework {
   /// Malaysian Personal Data Protection Act 2010 as amended by the PDPA
   /// (Amendment) Act 2024.
   malaysiaPdpa,
+
+  /// Thailand Personal Data Protection Act B.E. 2562 (PDPA).
+  thailandPdpa,
 }
 
 /// Supported compliance regions mapped from ISO-3166-1 alpha-2 and selected
@@ -149,7 +152,10 @@ enum ComplianceRegion {
   indonesia,
 
   /// Malaysia.
-  malaysia;
+  malaysia,
+
+  /// Thailand.
+  thailand;
 
   static const Set<String> _euEeaCodes = <String>{
     // EU-27
@@ -218,6 +224,8 @@ enum ComplianceRegion {
         return 'ID';
       case ComplianceRegion.malaysia:
         return 'MY';
+      case ComplianceRegion.thailand:
+        return 'TH';
     }
   }
 
@@ -264,6 +272,8 @@ enum ComplianceRegion {
         return 'Indonesia';
       case ComplianceRegion.malaysia:
         return 'Malaysia';
+      case ComplianceRegion.thailand:
+        return 'Thailand';
     }
   }
 
@@ -315,6 +325,8 @@ enum ComplianceRegion {
         return const <ComplianceFramework>{ComplianceFramework.indonesiaPdp};
       case ComplianceRegion.malaysia:
         return const <ComplianceFramework>{ComplianceFramework.malaysiaPdpa};
+      case ComplianceRegion.thailand:
+        return const <ComplianceFramework>{ComplianceFramework.thailandPdpa};
     }
   }
 
@@ -383,6 +395,9 @@ enum ComplianceRegion {
     }
     if (normalized == 'MY') {
       return ComplianceRegion.malaysia;
+    }
+    if (normalized == 'TH') {
+      return ComplianceRegion.thailand;
     }
     if (normalized == 'UNRESTRICTED' ||
         normalized == 'GLOBAL' ||
