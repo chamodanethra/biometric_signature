@@ -89,6 +89,10 @@ enum ComplianceFramework {
 
   /// Thailand Personal Data Protection Act B.E. 2562 (PDPA).
   thailandPdpa,
+
+  /// Hong Kong Personal Data (Privacy) Ordinance (Cap. 486, PDPO) and PCPD
+  /// Guidance on Collection and Use of Biometric Data.
+  hkPdpo,
 }
 
 /// Supported compliance regions mapped from ISO-3166-1 alpha-2 and selected
@@ -155,7 +159,10 @@ enum ComplianceRegion {
   malaysia,
 
   /// Thailand.
-  thailand;
+  thailand,
+
+  /// Hong Kong (distinct from mainland China and Taiwan).
+  hongKong;
 
   static const Set<String> _euEeaCodes = <String>{
     // EU-27
@@ -226,6 +233,8 @@ enum ComplianceRegion {
         return 'MY';
       case ComplianceRegion.thailand:
         return 'TH';
+      case ComplianceRegion.hongKong:
+        return 'HK';
     }
   }
 
@@ -274,6 +283,8 @@ enum ComplianceRegion {
         return 'Malaysia';
       case ComplianceRegion.thailand:
         return 'Thailand';
+      case ComplianceRegion.hongKong:
+        return 'Hong Kong';
     }
   }
 
@@ -327,6 +338,8 @@ enum ComplianceRegion {
         return const <ComplianceFramework>{ComplianceFramework.malaysiaPdpa};
       case ComplianceRegion.thailand:
         return const <ComplianceFramework>{ComplianceFramework.thailandPdpa};
+      case ComplianceRegion.hongKong:
+        return const <ComplianceFramework>{ComplianceFramework.hkPdpo};
     }
   }
 
@@ -398,6 +411,9 @@ enum ComplianceRegion {
     }
     if (normalized == 'TH') {
       return ComplianceRegion.thailand;
+    }
+    if (normalized == 'HK') {
+      return ComplianceRegion.hongKong;
     }
     if (normalized == 'UNRESTRICTED' ||
         normalized == 'GLOBAL' ||

@@ -110,6 +110,7 @@ class CompliancePolicy {
       case ComplianceRegion.indonesia:
       case ComplianceRegion.malaysia:
       case ComplianceRegion.thailand:
+      case ComplianceRegion.hongKong:
         return _privacyBaseline(frameworks: region.defaultFrameworks);
     }
   }
@@ -208,6 +209,7 @@ class CompliancePolicy {
       case ComplianceFramework.indonesiaPdp:
       case ComplianceFramework.malaysiaPdpa:
       case ComplianceFramework.thailandPdpa:
+      case ComplianceFramework.hkPdpo:
         return _privacyBaseline(frameworks: <ComplianceFramework>{framework});
     }
   }

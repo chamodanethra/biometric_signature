@@ -42,6 +42,7 @@ the PCI DSS v4.0.1 requirement mapping and cryptographic inventory, and
 | `indonesia` | `ID` | `ID` | `indonesiaPdp` | Privacy baseline\* | `null` |
 | `malaysia` | `MY` | `MY` | `malaysiaPdpa` | Privacy baseline\* | `null` |
 | `thailand` | `TH` | `TH` | `thailandPdpa` | Privacy baseline\* | `null` |
+| `hongKong` | `HK` | `HK` | `hkPdpo` | Privacy baseline\* | `null` |
 
 \* **Privacy baseline** sets:
 - `requireAuthentication: true`
@@ -60,7 +61,7 @@ the PCI DSS v4.0.1 requirement mapping and cryptographic inventory, and
   - `US` and all other supported `US-*` codes apply `CompliancePolicy.forRegion(ComplianceRegion.us)` (`{ccpaCpra, bipa}`, 1095-day advisory) as a conservative cross-state baseline covering California CCPA/CPRA, Illinois BIPA, and other state biometric privacy statutes (e.g., Texas CUBI, Washington). For US federal/high-assurance authentication, compose `ComplianceFramework.nist80063Aal3`.
 - **Canada (`CA-QC`):** Maps to `ComplianceRegion.canada` (`{pipeda}`). Quebec Law 25 imposes additional obligations (e.g., biometric database notice/registration with the CAI, privacy impact assessments, and stricter consent rules) that host apps must evaluate separately with counsel alongside the plugin's privacy baseline.
 - **EU/EEA:** All 27 EU member states, the 3 EEA states (`IS`, `LI`, `NO`), and aggregate aliases (`EU`, `EEA`) map to `ComplianceRegion.eu` (`{gdpr}`). Note that EU payment services also require Strong Customer Authentication — compose `ComplianceFramework.psd2Sca`.
-- **China (`CN` — PIPL):** Maps to `ComplianceRegion.china` (`{pipl}`), aligned to the Personal Information Protection Law of the PRC. Under PIPL, biometric data is sensitive personal information subject to specific-purpose/strict-necessity checks and separate consent (Arts. 28–30), erasure duties (Art. 47), and technical security measures (Art. 51). Host apps remain responsible for cross-border transfer assessments/mechanisms where applicable (Arts. 38–40); the plugin itself performs zero network I/O and stores keys and metadata locally on-device. Note that `CN` is distinct from `HK` and `TW`.
+- **China (`CN` — PIPL):** Maps to `ComplianceRegion.china` (`{pipl}`), aligned to the Personal Information Protection Law of the PRC. Under PIPL, biometric data is sensitive personal information subject to specific-purpose/strict-necessity checks and separate consent (Arts. 28–30), erasure duties (Art. 47), and technical security measures (Art. 51). Host apps remain responsible for cross-border transfer assessments/mechanisms where applicable (Arts. 38–40); the plugin itself performs zero network I/O and stores keys and metadata locally on-device. Note that `CN` is distinct from `HK` (which has its own `ComplianceRegion.hongKong` / `hkPdpo` preset) and from `TW` (not mapped).
 - **UAE (`ComplianceConfig.forRegionCode`):**
   - `AE` maps to `ComplianceRegion.uae` (`{uaePdpl}`, Federal Decree-Law No. 45 of 2021 on the Protection of Personal Data).
   - `AE-DIFC` routes to `CompliancePolicy.forFramework(ComplianceFramework.difcDpl)` (`{difcDpl}`, DIFC Data Protection Law No. 5 of 2020).
@@ -73,13 +74,14 @@ the PCI DSS v4.0.1 requirement mapping and cryptographic inventory, and
 - **Indonesia (`ID` — UU PDP):** Maps to `ComplianceRegion.indonesia` (`{indonesiaPdp}`), aligned to Law No. 27 of 2022 on Personal Data Protection (*Undang-Undang Pelindungan Data Pribadi*). Under UU PDP, biometric data is specific personal data (Art. 4(2)) requiring a lawful basis such as explicit consent (Art. 20), technical and organizational security safeguards (Arts. 35–39), and erasure/destruction support (Arts. 43–44). Host apps must evaluate data protection impact assessments, DPO obligations, notification timelines, and cross-border transfer requirements independently with legal counsel.
 - **Malaysia (`MY` — PDPA 2010 / 2024 Amendment):** Maps to `ComplianceRegion.malaysia` (`{malaysiaPdpa}`), aligned to Malaysia's Personal Data Protection Act 2010 as amended by the Personal Data Protection (Amendment) Act 2024. The 2024 amendment explicitly classifies biometric data as sensitive personal data requiring explicit consent, introduces mandatory breach notification and DPO appointment duties, and reinforces security and deletion obligations. Host apps must evaluate regulatory guidance, breach timelines, DPO thresholds, and cross-border transfer conditions independently with legal counsel.
 - **Thailand (`TH` — PDPA B.E. 2562):** Maps to `ComplianceRegion.thailand` (`{thailandPdpa}`), aligned to Thailand's Personal Data Protection Act B.E. 2562 (2019). Under the PDPA, biometric data is sensitive personal data requiring explicit consent unless a statutory exemption applies (Sec. 26); the Act also covers data-subject access and erasure rights (Secs. 30–33) and appropriate security safeguards (Sec. 37). Host apps must evaluate PDPC sub-regulations, breach notification rules, and cross-border transfer requirements independently with legal counsel.
+- **Hong Kong (`HK` — PDPO):** Maps to `ComplianceRegion.hongKong` (`{hkPdpo}`), aligned to Hong Kong's Personal Data (Privacy) Ordinance (Cap. 486) and the PCPD's *Guidance on Collection and Use of Biometric Data* (distinct from mainland `CN` / PIPL). The six Data Protection Principles cover purpose/manner of collection (DPP1), accuracy/retention (DPP2), prescribed-consent use limits (DPP3), security safeguards (DPP4), transparency (DPP5), and access/correction (DPP6). Host apps must evaluate proportionality, alternative-means, and cross-border guidance independently with legal counsel.
 - **India (DPDP Act 2023), Brazil (LGPD), Singapore (PDPA), Japan (APPI), South Korea (PIPA), Australia (Privacy Act 1988 / APPs), Switzerland (FADP / revDSG), UK (UK GDPR):** All map to the privacy baseline with their respective `ComplianceFramework` tag so audit events, inventories, and erasure receipts record the active regime accurately. Verify local rules on explicit vs. deemed consent, data localization, retention, and regulatory notification independently with legal counsel.
 
 ---
 
 ## 2. Composable Framework Overlays (`ComplianceFramework`)
 
-All 28 values of `ComplianceFramework` and their `CompliancePolicy.forFramework(...)` flags:
+All 29 values of `ComplianceFramework` and their `CompliancePolicy.forFramework(...)` flags:
 
 | `ComplianceFramework` | Auth Req. | Hardware Backed | Unlocked Device | Enrollment Binding | No Device Cred. Fallback | No Legacy PKCS#1 | No String Decrypt | No PII in Metadata | Explicit Consent | Prefer HW KeyTypes | Retention Advisory |
 | --- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
@@ -106,6 +108,7 @@ All 28 values of `ComplianceFramework` and their `CompliancePolicy.forFramework(
 | `indonesiaPdp` | Yes | — | — | Yes | — | Yes | — | Yes | Yes | Yes | — |
 | `malaysiaPdpa` | Yes | — | — | Yes | — | Yes | — | Yes | Yes | Yes | — |
 | `thailandPdpa` | Yes | — | — | Yes | — | Yes | — | Yes | Yes | Yes | — |
+| `hkPdpo` | Yes | — | — | Yes | — | Yes | — | Yes | Yes | Yes | — |
 | **`pciDss`** | **Yes** | **Yes** | **Yes** | **Yes** | — | **Yes** | — | **Yes** | — | **Yes** | — |
 | **`psd2Sca`** | **Yes** | **Yes** | — | **Yes** | **Yes** | **Yes** | — | — | — | **Yes** | — |
 | **`nist80063Aal3`** | **Yes** | **Yes** | **Yes** | **Yes** | **Yes** | **Yes** | — | — | — | **Yes** | — |
