@@ -7,6 +7,7 @@ import android.system.OsConstants
 import java.io.File
 import java.io.IOException
 import java.io.RandomAccessFile
+import java.security.MessageDigest
 
 // Older versions allowed backslashes and non-NUL controls in aliases. These
 // are ordinary filename characters on Android. Keep those single-component
@@ -101,6 +102,45 @@ private fun setOwnerReadWriteOnly(file: File) {
         Os.chmod(file.path, 0x180) // 0600
     } catch (_: Exception) {
     } catch (_: LinkageError) {
+    }
+}
+
+// Before Android 36.1 KeyInfo cannot report setUnlockedDeviceRequired.
+// Keep a creation receipt bound to this generation, never just the alias.
+// This is local provisioning metadata, not hardware attestation.
+internal class UnlockReceipts(private val directory: File) {
+    private fun name(alias: String?) = "biometric_unlock.${storedAliasId(alias)}.sha256"
+
+    private fun digest(publicKey: ByteArray) =
+        MessageDigest.getInstance("SHA-256").digest(publicKey)
+
+    fun record(alias: String?, publicKey: ByteArray, sync: (File) -> Unit = ::syncXWingDirectory) {
+        resolveSafeFile(directory, name(alias)).writeDurably(sync) { it.write(digest(publicKey)) }
+    }
+
+    fun matches(alias: String?, publicKey: ByteArray): Boolean {
+        val file = resolveSafeFile(directory, name(alias))
+        if (file.length() != 32L) return false
+        return file.inputStream().use { input ->
+            val stored = ByteArray(32)
+            java.io.DataInputStream(input).readFully(stored)
+            stored.contentEquals(digest(publicKey))
+        }
+    }
+
+    fun delete(alias: String?) {
+        resolveSafeFile(directory, name(alias)).wipeAndDeleteIfPresent()
+        resolveSafeFile(directory, name(alias), temporary = true).wipeAndDeleteIfPresent()
+    }
+
+    fun deleteAll() {
+        val pattern = Regex("""biometric_unlock\.[0-9a-f]{64}\.sha256(\.tmp)?""")
+        val files = directory.listFiles() ?: throw IOException("Could not list unlock receipts")
+        for (file in files) {
+            if (pattern.matches(file.name)) {
+                resolveSafeFile(directory, file.name).wipeAndDeleteIfPresent()
+            }
+        }
     }
 }
 

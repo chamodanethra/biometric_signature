@@ -78,21 +78,14 @@ String complianceFrameworkLabel(ComplianceFramework framework) =>
 /// Manages live [ComplianceConfig] state, zero-PII audit events, GDPR Art. 7
 /// consent, Art. 15 key inventory export, and Art. 17 verified erasure.
 class ComplianceController extends ExplorerController {
-  /// Creates the controller, adopting the process-wide
+  /// Creates the controller, adopting the isolate-local
   /// [BiometricSignature.complianceConfig] and wrapping its `auditSink` so
   /// events stream into the UI immediately.
   ComplianceController(super.state) {
     final initial = BiometricSignature.complianceConfig;
     _upstreamAuditSink = initial.auditSink;
-    _config = initial;
-    _selectedOverlays.addAll(
-      initial.policy.frameworks.intersection(complianceOverlayOptions.toSet()),
-    );
-    _installConfig(
-      region: initial.region,
-      basePolicy: initial.policy,
-      consentVerifier: initial.consentVerifier,
-    );
+    _selectedOverlays.addAll(initial.additionalFrameworks);
+    _installConfig(initial);
   }
 
   /// Maximum number of audit events kept in memory (ring buffer).
@@ -108,11 +101,10 @@ class ComplianceController extends ExplorerController {
   static const String defaultConsentVersion = 'explorer-v1';
 
   /// Default purpose recorded by [grantConsent].
-  static const String defaultConsentPurpose = 'biometric_key_operations';
+  static const String defaultConsentPurpose = 'auth';
 
   ComplianceAuditSink? _upstreamAuditSink;
   late ComplianceConfig _config;
-  late ComplianceConfig _installedConfig;
   final Set<ComplianceFramework> _selectedOverlays = <ComplianceFramework>{};
   final List<ComplianceAuditEvent> _auditEvents = <ComplianceAuditEvent>[];
 
@@ -134,8 +126,12 @@ class ComplianceController extends ExplorerController {
       List<ComplianceAuditEvent>.unmodifiable(_auditEvents);
 
   /// Currently valid in-memory consent record, if any.
-  BiometricConsentRecord? get activeConsent =>
-      BiometricSignature.activeConsent();
+  BiometricConsentRecord? get activeConsent => BiometricSignature.activeConsent(
+        region: region,
+        purpose: _config.consentScope.purpose,
+        consentVersion: _config.consentScope.consentVersion,
+        pseudonymousSubjectId: _config.consentScope.pseudonymousSubjectId,
+      );
 
   /// Last exported GDPR Art. 15 key inventory metadata.
   ComplianceKeyInventory? lastInventory;
@@ -145,27 +141,9 @@ class ComplianceController extends ExplorerController {
 
   bool _controllerDisposed = false;
 
-  void _installConfig({
-    required ComplianceRegion region,
-    CompliancePolicy? basePolicy,
-    ConsentVerifier? consentVerifier,
-  }) {
-    final next = basePolicy != null
-        ? ComplianceConfig.custom(
-            region: region,
-            policy: basePolicy,
-            consentVerifier: consentVerifier,
-            auditSink: _handleAuditEvent,
-          )
-        : ComplianceConfig.forRegion(
-            region,
-            additionalFrameworks: _selectedOverlays,
-            consentVerifier: consentVerifier,
-            auditSink: _handleAuditEvent,
-          );
-    _config = next;
-    _installedConfig = next;
-    BiometricSignature.initialize(next);
+  void _installConfig(ComplianceConfig config) {
+    _config = config.withAuditSink(_handleAuditEvent);
+    BiometricSignature.initialize(_config);
   }
 
   void _handleAuditEvent(ComplianceAuditEvent event) {
@@ -182,10 +160,12 @@ class ComplianceController extends ExplorerController {
   /// any consent verifier, and the live audit sink.
   void selectRegion(ComplianceRegion nextRegion) {
     if (nextRegion == _config.region) return;
-    _installConfig(
-      region: nextRegion,
+    _installConfig(ComplianceConfig.forRegion(
+      nextRegion,
+      additionalFrameworks: _selectedOverlays,
+      consentScope: _config.consentScope,
       consentVerifier: _config.consentVerifier,
-    );
+    ));
     notifyListeners();
   }
 
@@ -196,22 +176,22 @@ class ComplianceController extends ExplorerController {
         ? _selectedOverlays.add(framework)
         : _selectedOverlays.remove(framework);
     if (!changed) return;
-    _installConfig(
-      region: _config.region,
-      consentVerifier: _config.consentVerifier,
-    );
+    _installConfig(_config.withOverlays(_selectedOverlays));
     notifyListeners();
   }
 
   /// Records explicit GDPR Art. 7 biometric consent in memory.
   void grantConsent({
-    String consentVersion = defaultConsentVersion,
-    String purpose = defaultConsentPurpose,
+    String? consentVersion,
+    String? purpose,
   }) {
     BiometricSignature.recordConsent(
       BiometricConsentRecord(
-        consentVersion: consentVersion,
-        purpose: purpose,
+        consentVersion: consentVersion ??
+            _config.consentScope.consentVersion ??
+            defaultConsentVersion,
+        purpose: purpose ?? _config.consentScope.purpose,
+        pseudonymousSubjectId: _config.consentScope.pseudonymousSubjectId,
         region: _config.region,
       ),
     );
@@ -237,7 +217,7 @@ class ComplianceController extends ExplorerController {
       run(eraseAllOp, () async {
         lastErasureReceipt =
             await api.eraseAllUserData(revokeConsent: revokeConsent);
-        state.forgetAll();
+        if (lastErasureReceipt!.verifiedRemoved) state.forgetAll();
       });
 
   /// Clears captured audit events from the UI ring buffer.
@@ -250,15 +230,8 @@ class ComplianceController extends ExplorerController {
   @override
   void dispose() {
     _controllerDisposed = true;
-    if (identical(BiometricSignature.complianceConfig, _installedConfig)) {
-      BiometricSignature.initialize(
-        ComplianceConfig.custom(
-          region: _config.region,
-          policy: _config.policy,
-          consentVerifier: _config.consentVerifier,
-          auditSink: _upstreamAuditSink,
-        ),
-      );
+    if (identical(BiometricSignature.complianceConfig, _config)) {
+      BiometricSignature.initialize(_config.withAuditSink(_upstreamAuditSink));
     }
     super.dispose();
   }

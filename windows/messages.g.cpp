@@ -3,7 +3,7 @@
 
 #undef _HAS_EXCEPTIONS
 
-#include "messages.g.h"
+#include "messages.h"
 
 #include <flutter/basic_message_channel.h>
 #include <flutter/binary_messenger.h>
@@ -712,7 +712,8 @@ KeyInfo::KeyInfo(
   const KeySecurityLevel* security_level,
   const bool* requires_authentication,
   const bool* invalidated_by_biometric_enrollment,
-  const bool* allows_device_credentials)
+  const bool* allows_device_credentials,
+  const bool* unlocked_device_required)
  : exists_(exists ? std::optional<bool>(*exists) : std::nullopt),
     is_valid_(is_valid ? std::optional<bool>(*is_valid) : std::nullopt),
     key_type_(key_type ? std::optional<KeyType>(*key_type) : std::nullopt),
@@ -724,7 +725,8 @@ KeyInfo::KeyInfo(
     security_level_(security_level ? std::optional<KeySecurityLevel>(*security_level) : std::nullopt),
     requires_authentication_(requires_authentication ? std::optional<bool>(*requires_authentication) : std::nullopt),
     invalidated_by_biometric_enrollment_(invalidated_by_biometric_enrollment ? std::optional<bool>(*invalidated_by_biometric_enrollment) : std::nullopt),
-    allows_device_credentials_(allows_device_credentials ? std::optional<bool>(*allows_device_credentials) : std::nullopt) {}
+    allows_device_credentials_(allows_device_credentials ? std::optional<bool>(*allows_device_credentials) : std::nullopt),
+    unlocked_device_required_(unlocked_device_required ? std::optional<bool>(*unlocked_device_required) : std::nullopt) {}
 
 const bool* KeyInfo::exists() const {
   return exists_ ? &(*exists_) : nullptr;
@@ -882,9 +884,22 @@ void KeyInfo::set_allows_device_credentials(bool value_arg) {
 }
 
 
+const bool* KeyInfo::unlocked_device_required() const {
+  return unlocked_device_required_ ? &(*unlocked_device_required_) : nullptr;
+}
+
+void KeyInfo::set_unlocked_device_required(const bool* value_arg) {
+  unlocked_device_required_ = value_arg ? std::optional<bool>(*value_arg) : std::nullopt;
+}
+
+void KeyInfo::set_unlocked_device_required(bool value_arg) {
+  unlocked_device_required_ = value_arg;
+}
+
+
 EncodableList KeyInfo::ToEncodableList() const {
   EncodableList list;
-  list.reserve(12);
+  list.reserve(13);
   list.push_back(exists_ ? EncodableValue(*exists_) : EncodableValue());
   list.push_back(is_valid_ ? EncodableValue(*is_valid_) : EncodableValue());
   list.push_back(key_type_ ? CustomEncodableValue(*key_type_) : EncodableValue());
@@ -897,6 +912,7 @@ EncodableList KeyInfo::ToEncodableList() const {
   list.push_back(requires_authentication_ ? EncodableValue(*requires_authentication_) : EncodableValue());
   list.push_back(invalidated_by_biometric_enrollment_ ? EncodableValue(*invalidated_by_biometric_enrollment_) : EncodableValue());
   list.push_back(allows_device_credentials_ ? EncodableValue(*allows_device_credentials_) : EncodableValue());
+  list.push_back(unlocked_device_required_ ? EncodableValue(*unlocked_device_required_) : EncodableValue());
   return list;
 }
 
@@ -949,6 +965,10 @@ KeyInfo KeyInfo::FromEncodableList(const EncodableList& list) {
   auto& encodable_allows_device_credentials = list[11];
   if (!encodable_allows_device_credentials.IsNull()) {
     decoded.set_allows_device_credentials(std::get<bool>(encodable_allows_device_credentials));
+  }
+  auto& encodable_unlocked_device_required = list[12];
+  if (!encodable_unlocked_device_required.IsNull()) {
+    decoded.set_unlocked_device_required(std::get<bool>(encodable_unlocked_device_required));
   }
   return decoded;
 }
@@ -1279,12 +1299,32 @@ CreateSignatureConfig::CreateSignatureConfig(
   const std::string* prompt_description,
   const std::string* cancel_button_text,
   const bool* allow_device_credentials,
-  const std::string* fallback_button_text)
+  const std::string* fallback_button_text,
+  const KeyUseRequirements* key_use_requirements)
  : prompt_subtitle_(prompt_subtitle ? std::optional<std::string>(*prompt_subtitle) : std::nullopt),
     prompt_description_(prompt_description ? std::optional<std::string>(*prompt_description) : std::nullopt),
     cancel_button_text_(cancel_button_text ? std::optional<std::string>(*cancel_button_text) : std::nullopt),
     allow_device_credentials_(allow_device_credentials ? std::optional<bool>(*allow_device_credentials) : std::nullopt),
-    fallback_button_text_(fallback_button_text ? std::optional<std::string>(*fallback_button_text) : std::nullopt) {}
+    fallback_button_text_(fallback_button_text ? std::optional<std::string>(*fallback_button_text) : std::nullopt),
+    key_use_requirements_(key_use_requirements ? std::make_unique<KeyUseRequirements>(*key_use_requirements) : nullptr) {}
+
+CreateSignatureConfig::CreateSignatureConfig(const CreateSignatureConfig& other)
+ : prompt_subtitle_(other.prompt_subtitle_ ? std::optional<std::string>(*other.prompt_subtitle_) : std::nullopt),
+    prompt_description_(other.prompt_description_ ? std::optional<std::string>(*other.prompt_description_) : std::nullopt),
+    cancel_button_text_(other.cancel_button_text_ ? std::optional<std::string>(*other.cancel_button_text_) : std::nullopt),
+    allow_device_credentials_(other.allow_device_credentials_ ? std::optional<bool>(*other.allow_device_credentials_) : std::nullopt),
+    fallback_button_text_(other.fallback_button_text_ ? std::optional<std::string>(*other.fallback_button_text_) : std::nullopt),
+    key_use_requirements_(other.key_use_requirements_ ? std::make_unique<KeyUseRequirements>(*other.key_use_requirements_) : nullptr) {}
+
+CreateSignatureConfig& CreateSignatureConfig::operator=(const CreateSignatureConfig& other) {
+  prompt_subtitle_ = other.prompt_subtitle_;
+  prompt_description_ = other.prompt_description_;
+  cancel_button_text_ = other.cancel_button_text_;
+  allow_device_credentials_ = other.allow_device_credentials_;
+  fallback_button_text_ = other.fallback_button_text_;
+  key_use_requirements_ = other.key_use_requirements_ ? std::make_unique<KeyUseRequirements>(*other.key_use_requirements_) : nullptr;
+  return *this;
+}
 
 const std::string* CreateSignatureConfig::prompt_subtitle() const {
   return prompt_subtitle_ ? &(*prompt_subtitle_) : nullptr;
@@ -1351,14 +1391,28 @@ void CreateSignatureConfig::set_fallback_button_text(std::string_view value_arg)
 }
 
 
+const KeyUseRequirements* CreateSignatureConfig::key_use_requirements() const {
+  return key_use_requirements_.get();
+}
+
+void CreateSignatureConfig::set_key_use_requirements(const KeyUseRequirements* value_arg) {
+  key_use_requirements_ = value_arg ? std::make_unique<KeyUseRequirements>(*value_arg) : nullptr;
+}
+
+void CreateSignatureConfig::set_key_use_requirements(const KeyUseRequirements& value_arg) {
+  key_use_requirements_ = std::make_unique<KeyUseRequirements>(value_arg);
+}
+
+
 EncodableList CreateSignatureConfig::ToEncodableList() const {
   EncodableList list;
-  list.reserve(5);
+  list.reserve(6);
   list.push_back(prompt_subtitle_ ? EncodableValue(*prompt_subtitle_) : EncodableValue());
   list.push_back(prompt_description_ ? EncodableValue(*prompt_description_) : EncodableValue());
   list.push_back(cancel_button_text_ ? EncodableValue(*cancel_button_text_) : EncodableValue());
   list.push_back(allow_device_credentials_ ? EncodableValue(*allow_device_credentials_) : EncodableValue());
   list.push_back(fallback_button_text_ ? EncodableValue(*fallback_button_text_) : EncodableValue());
+  list.push_back(key_use_requirements_ ? CustomEncodableValue(*key_use_requirements_) : EncodableValue());
   return list;
 }
 
@@ -1384,6 +1438,10 @@ CreateSignatureConfig CreateSignatureConfig::FromEncodableList(const EncodableLi
   if (!encodable_fallback_button_text.IsNull()) {
     decoded.set_fallback_button_text(std::get<std::string>(encodable_fallback_button_text));
   }
+  auto& encodable_key_use_requirements = list[5];
+  if (!encodable_key_use_requirements.IsNull()) {
+    decoded.set_key_use_requirements(std::any_cast<const KeyUseRequirements&>(std::get<CustomEncodableValue>(encodable_key_use_requirements)));
+  }
   return decoded;
 }
 
@@ -1398,14 +1456,38 @@ DecryptConfig::DecryptConfig(
   const bool* allow_device_credentials,
   const std::vector<uint8_t>* info,
   const std::string* fallback_button_text,
-  const bool* allow_legacy_rsa_pkcs1)
+  const bool* allow_legacy_rsa_pkcs1,
+  const KeyUseRequirements* key_use_requirements)
  : prompt_subtitle_(prompt_subtitle ? std::optional<std::string>(*prompt_subtitle) : std::nullopt),
     prompt_description_(prompt_description ? std::optional<std::string>(*prompt_description) : std::nullopt),
     cancel_button_text_(cancel_button_text ? std::optional<std::string>(*cancel_button_text) : std::nullopt),
     allow_device_credentials_(allow_device_credentials ? std::optional<bool>(*allow_device_credentials) : std::nullopt),
     info_(info ? std::optional<std::vector<uint8_t>>(*info) : std::nullopt),
     fallback_button_text_(fallback_button_text ? std::optional<std::string>(*fallback_button_text) : std::nullopt),
-    allow_legacy_rsa_pkcs1_(allow_legacy_rsa_pkcs1 ? std::optional<bool>(*allow_legacy_rsa_pkcs1) : std::nullopt) {}
+    allow_legacy_rsa_pkcs1_(allow_legacy_rsa_pkcs1 ? std::optional<bool>(*allow_legacy_rsa_pkcs1) : std::nullopt),
+    key_use_requirements_(key_use_requirements ? std::make_unique<KeyUseRequirements>(*key_use_requirements) : nullptr) {}
+
+DecryptConfig::DecryptConfig(const DecryptConfig& other)
+ : prompt_subtitle_(other.prompt_subtitle_ ? std::optional<std::string>(*other.prompt_subtitle_) : std::nullopt),
+    prompt_description_(other.prompt_description_ ? std::optional<std::string>(*other.prompt_description_) : std::nullopt),
+    cancel_button_text_(other.cancel_button_text_ ? std::optional<std::string>(*other.cancel_button_text_) : std::nullopt),
+    allow_device_credentials_(other.allow_device_credentials_ ? std::optional<bool>(*other.allow_device_credentials_) : std::nullopt),
+    info_(other.info_ ? std::optional<std::vector<uint8_t>>(*other.info_) : std::nullopt),
+    fallback_button_text_(other.fallback_button_text_ ? std::optional<std::string>(*other.fallback_button_text_) : std::nullopt),
+    allow_legacy_rsa_pkcs1_(other.allow_legacy_rsa_pkcs1_ ? std::optional<bool>(*other.allow_legacy_rsa_pkcs1_) : std::nullopt),
+    key_use_requirements_(other.key_use_requirements_ ? std::make_unique<KeyUseRequirements>(*other.key_use_requirements_) : nullptr) {}
+
+DecryptConfig& DecryptConfig::operator=(const DecryptConfig& other) {
+  prompt_subtitle_ = other.prompt_subtitle_;
+  prompt_description_ = other.prompt_description_;
+  cancel_button_text_ = other.cancel_button_text_;
+  allow_device_credentials_ = other.allow_device_credentials_;
+  info_ = other.info_;
+  fallback_button_text_ = other.fallback_button_text_;
+  allow_legacy_rsa_pkcs1_ = other.allow_legacy_rsa_pkcs1_;
+  key_use_requirements_ = other.key_use_requirements_ ? std::make_unique<KeyUseRequirements>(*other.key_use_requirements_) : nullptr;
+  return *this;
+}
 
 const std::string* DecryptConfig::prompt_subtitle() const {
   return prompt_subtitle_ ? &(*prompt_subtitle_) : nullptr;
@@ -1498,9 +1580,22 @@ void DecryptConfig::set_allow_legacy_rsa_pkcs1(bool value_arg) {
 }
 
 
+const KeyUseRequirements* DecryptConfig::key_use_requirements() const {
+  return key_use_requirements_.get();
+}
+
+void DecryptConfig::set_key_use_requirements(const KeyUseRequirements* value_arg) {
+  key_use_requirements_ = value_arg ? std::make_unique<KeyUseRequirements>(*value_arg) : nullptr;
+}
+
+void DecryptConfig::set_key_use_requirements(const KeyUseRequirements& value_arg) {
+  key_use_requirements_ = std::make_unique<KeyUseRequirements>(value_arg);
+}
+
+
 EncodableList DecryptConfig::ToEncodableList() const {
   EncodableList list;
-  list.reserve(7);
+  list.reserve(8);
   list.push_back(prompt_subtitle_ ? EncodableValue(*prompt_subtitle_) : EncodableValue());
   list.push_back(prompt_description_ ? EncodableValue(*prompt_description_) : EncodableValue());
   list.push_back(cancel_button_text_ ? EncodableValue(*cancel_button_text_) : EncodableValue());
@@ -1508,6 +1603,7 @@ EncodableList DecryptConfig::ToEncodableList() const {
   list.push_back(info_ ? EncodableValue(*info_) : EncodableValue());
   list.push_back(fallback_button_text_ ? EncodableValue(*fallback_button_text_) : EncodableValue());
   list.push_back(allow_legacy_rsa_pkcs1_ ? EncodableValue(*allow_legacy_rsa_pkcs1_) : EncodableValue());
+  list.push_back(key_use_requirements_ ? CustomEncodableValue(*key_use_requirements_) : EncodableValue());
   return list;
 }
 
@@ -1540,6 +1636,10 @@ DecryptConfig DecryptConfig::FromEncodableList(const EncodableList& list) {
   auto& encodable_allow_legacy_rsa_pkcs1 = list[6];
   if (!encodable_allow_legacy_rsa_pkcs1.IsNull()) {
     decoded.set_allow_legacy_rsa_pkcs1(std::get<bool>(encodable_allow_legacy_rsa_pkcs1));
+  }
+  auto& encodable_key_use_requirements = list[7];
+  if (!encodable_key_use_requirements.IsNull()) {
+    decoded.set_key_use_requirements(std::any_cast<const KeyUseRequirements&>(std::get<CustomEncodableValue>(encodable_key_use_requirements)));
   }
   return decoded;
 }
@@ -1778,6 +1878,86 @@ SimplePromptResult SimplePromptResult::FromEncodableList(const EncodableList& li
   return decoded;
 }
 
+// KeyUseRequirements
+
+KeyUseRequirements::KeyUseRequirements(
+  bool authentication,
+  bool hardware,
+  bool unlocked,
+  bool enrollment,
+  bool biometric_only)
+ : authentication_(authentication),
+    hardware_(hardware),
+    unlocked_(unlocked),
+    enrollment_(enrollment),
+    biometric_only_(biometric_only) {}
+
+bool KeyUseRequirements::authentication() const {
+  return authentication_;
+}
+
+void KeyUseRequirements::set_authentication(bool value_arg) {
+  authentication_ = value_arg;
+}
+
+
+bool KeyUseRequirements::hardware() const {
+  return hardware_;
+}
+
+void KeyUseRequirements::set_hardware(bool value_arg) {
+  hardware_ = value_arg;
+}
+
+
+bool KeyUseRequirements::unlocked() const {
+  return unlocked_;
+}
+
+void KeyUseRequirements::set_unlocked(bool value_arg) {
+  unlocked_ = value_arg;
+}
+
+
+bool KeyUseRequirements::enrollment() const {
+  return enrollment_;
+}
+
+void KeyUseRequirements::set_enrollment(bool value_arg) {
+  enrollment_ = value_arg;
+}
+
+
+bool KeyUseRequirements::biometric_only() const {
+  return biometric_only_;
+}
+
+void KeyUseRequirements::set_biometric_only(bool value_arg) {
+  biometric_only_ = value_arg;
+}
+
+
+EncodableList KeyUseRequirements::ToEncodableList() const {
+  EncodableList list;
+  list.reserve(5);
+  list.push_back(EncodableValue(authentication_));
+  list.push_back(EncodableValue(hardware_));
+  list.push_back(EncodableValue(unlocked_));
+  list.push_back(EncodableValue(enrollment_));
+  list.push_back(EncodableValue(biometric_only_));
+  return list;
+}
+
+KeyUseRequirements KeyUseRequirements::FromEncodableList(const EncodableList& list) {
+  KeyUseRequirements decoded(
+    std::get<bool>(list[0]),
+    std::get<bool>(list[1]),
+    std::get<bool>(list[2]),
+    std::get<bool>(list[3]),
+    std::get<bool>(list[4]));
+  return decoded;
+}
+
 
 PigeonInternalCodecSerializer::PigeonInternalCodecSerializer() {}
 
@@ -1869,6 +2049,9 @@ EncodableValue PigeonInternalCodecSerializer::ReadValueOfType(
       }
     case 149: {
         return CustomEncodableValue(SimplePromptResult::FromEncodableList(std::get<EncodableList>(ReadValue(stream))));
+      }
+    case 150: {
+        return CustomEncodableValue(KeyUseRequirements::FromEncodableList(std::get<EncodableList>(ReadValue(stream))));
       }
     default:
       return flutter::StandardCodecSerializer::ReadValueOfType(type, stream);
@@ -1982,6 +2165,11 @@ void PigeonInternalCodecSerializer::WriteValue(
     if (custom_value->type() == typeid(SimplePromptResult)) {
       stream->WriteByte(149);
       WriteValue(EncodableValue(std::any_cast<SimplePromptResult>(*custom_value).ToEncodableList()), stream);
+      return;
+    }
+    if (custom_value->type() == typeid(KeyUseRequirements)) {
+      stream->WriteByte(150);
+      WriteValue(EncodableValue(std::any_cast<KeyUseRequirements>(*custom_value).ToEncodableList()), stream);
       return;
     }
   }

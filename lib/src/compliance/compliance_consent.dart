@@ -3,9 +3,57 @@ import 'dart:async';
 import 'compliance_region.dart';
 import 'pii_detector.dart';
 
+String? _subject(String? value) {
+  if (value == null) return null;
+  final id = value.trim();
+  if (id.isEmpty || containsPii(id)) {
+    throw ArgumentError('Use a nonblank pseudonymous subject identifier');
+  }
+  return id;
+}
+
+/// Identifies the permission a client needs. Use a separate client for each
+/// purpose or account. An unscoped subject only matches an unscoped grant.
+class ConsentScope {
+  /// Default for single-account authentication flows.
+  static const authentication = ConsentScope._('auth', null, null);
+
+  /// Pin [consentVersion] when an updated notice requires fresh consent.
+  factory ConsentScope({
+    required String purpose,
+    String? consentVersion,
+    String? pseudonymousSubjectId,
+  }) {
+    if (purpose.trim().isEmpty || consentVersion?.trim().isEmpty == true) {
+      throw ArgumentError('Consent purpose and version must not be blank');
+    }
+    return ConsentScope._(purpose.trim(), consentVersion?.trim(),
+        _subject(pseudonymousSubjectId));
+  }
+
+  const ConsentScope._(
+      this.purpose, this.consentVersion, this.pseudonymousSubjectId);
+
+  /// Specific processing purpose.
+  final String purpose;
+
+  /// Required notice version, or null to accept the current grant.
+  final String? consentVersion;
+
+  /// Opaque subject identifier. Never included in audit events.
+  final String? pseudonymousSubjectId;
+
+  /// Checks scope, notice and time. The caller checks the bound region.
+  bool accepts(BiometricConsentRecord record, DateTime now) =>
+      record.purpose == purpose &&
+      record.pseudonymousSubjectId == pseudonymousSubjectId &&
+      (consentVersion == null || record.consentVersion == consentVersion) &&
+      record.isValidAt(now);
+}
+
 /// Record of explicit user consent for biometric key operations.
 ///
-/// The plugin stores this only in memory for the current process lifecycle;
+/// The plugin stores this only in memory for the current isolate;
 /// apps are responsible for persisting consent records securely if required.
 class BiometricConsentRecord {
   /// Creates a validated [BiometricConsentRecord].
@@ -36,30 +84,13 @@ class BiometricConsentRecord {
         'purpose must not be empty',
       );
     }
-    String? normalizedSubjectId;
-    if (pseudonymousSubjectId != null) {
-      final trimmedSubject = pseudonymousSubjectId.trim();
-      if (trimmedSubject.isEmpty) {
-        throw ArgumentError.value(
-          '',
-          'pseudonymousSubjectId',
-          'pseudonymousSubjectId must not be empty or whitespace-only',
-        );
-      }
-      if (containsPii(trimmedSubject)) {
-        throw ArgumentError(
-          'pseudonymousSubjectId must not contain raw email addresses or payment card numbers',
-        );
-      }
-      normalizedSubjectId = trimmedSubject;
-    }
     return BiometricConsentRecord._(
       consentVersion: trimmedVersion,
       purpose: trimmedPurpose,
       grantedAt: (grantedAt ?? DateTime.now().toUtc()).toUtc(),
       region: region,
       expiresAt: expiresAt?.toUtc(),
-      pseudonymousSubjectId: normalizedSubjectId,
+      pseudonymousSubjectId: _subject(pseudonymousSubjectId),
     );
   }
 
@@ -149,6 +180,8 @@ class ConsentCheckRequest {
     required Set<ComplianceFramework> frameworks,
     required this.operation,
     this.purpose,
+    this.consentVersion,
+    this.pseudonymousSubjectId,
   }) : frameworks = Set<ComplianceFramework>.unmodifiable(frameworks);
 
   /// Effective compliance region for the operation.
@@ -160,14 +193,21 @@ class ConsentCheckRequest {
   /// Operation name being evaluated (e.g. `createKeys`, `createSignature`).
   final String operation;
 
-  /// Optional processing purpose hint.
+  /// Required processing purpose supplied by the client.
   final String? purpose;
+
+  /// Required notice version if configured.
+  final String? consentVersion;
+
+  /// Required pseudonymous subject, or null for unscoped grants.
+  final String? pseudonymousSubjectId;
 }
 
 /// Callback invoked to verify explicit user consent prior to a gated operation.
 ///
-/// Return a valid [BiometricConsentRecord] to permit the operation, or `null`
-/// (or an expired record) to block it with `BiometricError.invalidInput`.
+/// Return a current record matching the request's region, purpose, subject
+/// and required notice. Null, mismatches and errors block the operation with
+/// `BiometricError.invalidInput`. Verifier error details are never logged.
 typedef ConsentVerifier = FutureOr<BiometricConsentRecord?> Function(
   ConsentCheckRequest request,
 );

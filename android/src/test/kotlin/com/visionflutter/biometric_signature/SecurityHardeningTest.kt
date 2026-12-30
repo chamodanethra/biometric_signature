@@ -18,6 +18,56 @@ class SecurityHardeningTest {
     @get:Rule val scratch = TemporaryFolder()
 
     @Test
+    fun `stored key guard rejects missing or incompatible properties before use`() {
+        val requirements = KeyUseRequirements(
+            authentication = true, hardware = true, unlocked = true,
+            enrollment = true, biometricOnly = true
+        )
+        val valid = KeyDescription(KeySecurityLevel.TRUSTED_ENVIRONMENT, true, true, false)
+        assertTrue(requirements.accepts(valid, true))
+        assertFalse(requirements.accepts(valid, null))
+        assertFalse(requirements.accepts(valid, false))
+        for (key in listOf(
+            KeyDescription.UNKNOWN,
+            valid.copy(requiresAuthentication = false),
+            valid.copy(invalidatedByBiometricEnrollment = false),
+            valid.copy(allowsDeviceCredentials = true),
+            valid.copy(allowsDeviceCredentials = null),
+            valid.copy(securityLevel = KeySecurityLevel.SOFTWARE),
+            valid.copy(securityLevel = null)
+        )) {
+            assertFalse(requirements.accepts(key, true))
+        }
+        val baseline = requirements.copy(hardware = false, unlocked = false, biometricOnly = false)
+        assertTrue(baseline.accepts(valid.copy(securityLevel = KeySecurityLevel.SOFTWARE), null))
+        assertFalse(baseline.accepts(valid.copy(allowsDeviceCredentials = true), null))
+    }
+
+    @Test
+    fun `unlock receipts are generation specific and removed during single and bulk erasure`() {
+        val dir = scratch.newFolder("receipts")
+        val receipts = UnlockReceipts(dir)
+        val first = byteArrayOf(1, 2)
+        val replacement = byteArrayOf(3, 4)
+        assertFalse(receipts.matches(null, first))
+        receipts.record(null, first) {}
+        receipts.record("named", replacement) {}
+        assertTrue(receipts.matches(null, first))
+        assertFalse(receipts.matches(null, replacement))
+        assertFalse(receipts.matches("named", first))
+        receipts.delete(null)
+        assertFalse(receipts.matches(null, first))
+        assertTrue(receipts.matches("named", replacement))
+        val marker = dir.listFiles()!!.single()
+        marker.copyTo(File(dir, marker.name + ".tmp"))
+        marker.writeBytes(byteArrayOf(1))
+        assertFalse(receipts.matches("named", replacement))
+        val unrelated = File(dir, "biometric_unlock.notes").apply { writeText("keep") }
+        receipts.deleteAll()
+        assertEquals(listOf(unrelated), dir.listFiles()!!.toList())
+    }
+
+    @Test
     fun `validateNewKeyAlias accepts default and safe aliases`() {
         assertNull(Constants.validateNewKeyAlias(null))
         assertNull(Constants.validateNewKeyAlias("payment_key"))

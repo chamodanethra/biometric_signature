@@ -18,6 +18,7 @@ class ComplianceKeyInventoryEntry {
     this.decryptionAlgorithm,
     this.securityLevel,
     this.requiresAuthentication,
+    this.unlockedDeviceRequired,
     this.invalidatedByBiometricEnrollment,
     this.allowsDeviceCredentials,
     this.hasAttestationChain = false,
@@ -47,6 +48,9 @@ class ComplianceKeyInventoryEntry {
   /// Whether user authentication is required to use this key.
   final bool? requiresAuthentication;
 
+  /// Whether unlocked-device protection could be confirmed.
+  final bool? unlockedDeviceRequired;
+
   /// Whether biometric enrollment changes invalidate this key.
   final bool? invalidatedByBiometricEnrollment;
 
@@ -69,6 +73,8 @@ class ComplianceKeyInventoryEntry {
       if (securityLevel != null) 'securityLevel': securityLevel!.name,
       if (requiresAuthentication != null)
         'requiresAuthentication': requiresAuthentication,
+      if (unlockedDeviceRequired != null)
+        'unlockedDeviceRequired': unlockedDeviceRequired,
       if (invalidatedByBiometricEnrollment != null)
         'invalidatedByBiometricEnrollment': invalidatedByBiometricEnrollment,
       if (allowsDeviceCredentials != null)

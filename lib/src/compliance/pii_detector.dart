@@ -5,33 +5,41 @@
 /// such as `TX-0A1B2C3D`.
 library;
 
+// Look for a local-part suffix rather than retrying an unbounded prefix at
+// every offset. Include internationalized names and domains.
 final RegExp _emailPattern = RegExp(
-  r'[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}',
+  r'[\p{L}\p{M}\p{N}._%+\-]@(?:[\p{L}\p{M}\p{N}\-]+\.)+[\p{L}\p{M}]{2,}',
+  unicode: true,
 );
 
-// Matches contiguous or space/hyphen-separated digit sequences bounded away
-// from adjacent ASCII letters/digits so IDs like `TX-0A1B2C3D` never match.
-final RegExp _panCandidatePattern = RegExp(
-  r'(?<![A-Za-z0-9])(?:\d[ \-]?){12,18}\d(?![A-Za-z0-9])',
-);
+bool _digit(int c) => c >= 48 && c <= 57;
+bool _alphanumeric(int c) =>
+    _digit(c) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122);
 
-/// Returns `true` if [value] contains an email address or a Luhn-valid
-/// 13–19 digit PAN-like sequence.
+/// Best-effort detection of email addresses and Luhn-valid 13–19 digit
+/// sequences. Metadata must still be kept free of personal data by the app.
 bool containsPii(String value) {
-  if (value.isEmpty) {
-    return false;
-  }
-  if (_emailPattern.hasMatch(value)) {
-    return true;
-  }
-  for (final match in _panCandidatePattern.allMatches(value)) {
-    final candidate = match.group(0);
-    if (candidate == null) {
-      continue;
-    }
-    final digits = candidate.replaceAll(RegExp(r'[^0-9]'), '');
-    if (digits.length >= 13 && digits.length <= 19 && _isLuhnValid(digits)) {
-      return true;
+  if (_emailPattern.hasMatch(value)) return true;
+  // Try every bounded end, including a space before an unrelated quantity.
+  // Examine at most 19 digits per candidate and never split a contiguous ID.
+  for (var start = 0; start < value.length; start++) {
+    if (!_digit(value.codeUnitAt(start)) ||
+        (start > 0 && _alphanumeric(value.codeUnitAt(start - 1)))) continue;
+    var digits = '';
+    for (var i = start; i < value.length && digits.length < 19; i++) {
+      final c = value.codeUnitAt(i);
+      if (!_digit(c)) break;
+      digits += value[i];
+      if (i + 1 == value.length || !_alphanumeric(value.codeUnitAt(i + 1))) {
+        if (digits.length >= 13 && _isLuhnValid(digits)) return true;
+        if (i + 1 == value.length) break;
+        final separator = value.codeUnitAt(i + 1);
+        if (separator != 32 &&
+            separator != 45 &&
+            separator != 0xa0 &&
+            separator != 0x202f) break;
+        i++;
+      }
     }
   }
   return false;

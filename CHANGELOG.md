@@ -1,3 +1,11 @@
+## [Unreleased]
+
+- Added optional regional policies, framework overlays, consent checks, audit events, inventory export and verified erasure. Existing 14.3.0 clients keep their defaults. Rebuild native plugins together with Dart after upgrading.
+- Initialize each isolate or use a configured client. Grants match the region, purpose, account and any required notice version. Verifier errors deny access without exposing exception details. Bulk erasure revokes local consent before attempting cleanup by default.
+- Checked key protections at signing and decryption, including previously created keys. Rotate incompatible or unverifiable keys to a new alias before retiring old keys. Windows Hello cannot meet the regional enrollment-binding requirement.
+- Preserved subdivision settings when changing Explorer overlays. Added international email and card-number screening and isolated pending requests from changes to caller-owned data.
+- For users of earlier development builds, remove `const` from `CompliancePolicy(...)` so the constructor can copy framework sets. See the [migration and consent guide](doc/REGIONAL_COMPLIANCE.md#deploying-a-stricter-policy).
+
 ## [14.3.0] - 2026-12-29
 
 This minor release adds opt-in key protection policies and helpers for clearing decrypted bytes. It also tightens input checks, updates native key storage and error handling, and fixes a way to lose a key on Android. Android now uses the stable `androidx.biometric` 1.4.0, which needs newer SDK and build tool versions.

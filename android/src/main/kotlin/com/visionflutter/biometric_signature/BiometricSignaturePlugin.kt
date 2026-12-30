@@ -677,8 +677,9 @@ class BiometricSignaturePlugin : FlutterPlugin, BiometricSignatureApi, ActivityA
                 withContext(Dispatchers.IO) {
                     // A signer from another generation must never vouch for
                     // an incomplete or differently bound decryption key.
-                    xWingKeyStore.load(keyAlias)
-                    keyManager.inferKeyModeFromKeystore(keyAlias) ?: throw KeyNotFoundException("Signing key not found")
+                    val xWing = xWingKeyStore.load(keyAlias)
+                    val mode = keyManager.inferKeyModeFromKeystore(keyAlias) ?: throw KeyNotFoundException("Signing key not found")
+                    config?.keyUseRequirements?.let { keyManager.enforceKeyUse(keyAlias, it, xWing, mode) }
                 }
                 val allowDeviceCredentials = config?.allowDeviceCredentials ?: false
 
@@ -903,7 +904,12 @@ class BiometricSignaturePlugin : FlutterPlugin, BiometricSignatureApi, ActivityA
                 // An alias with an X-Wing key decrypts with it and with
                 // nothing else, whatever its signing key could do.
                 val xWingKey = withContext(Dispatchers.IO) {
-                    xWingKeyStore.load(keyAlias)
+                    val stored = xWingKeyStore.load(keyAlias)
+                    config?.keyUseRequirements?.let {
+                        val mode = keyManager.inferKeyModeFromKeystore(keyAlias) ?: throw KeyNotFoundException("Keys not found")
+                        keyManager.enforceKeyUse(keyAlias, it, stored, mode)
+                    }
+                    stored
                 }
                 if (xWingKey != null) {
                     decryptWithXWingKey(xWingKey, encryptedBytes, config, info, promptMessage, asText, callback)
@@ -1232,7 +1238,8 @@ class BiometricSignaturePlugin : FlutterPlugin, BiometricSignatureApi, ActivityA
                         securityLevel = description.securityLevel,
                         requiresAuthentication = description.requiresAuthentication,
                         invalidatedByBiometricEnrollment = description.invalidatedByBiometricEnrollment,
-                        allowsDeviceCredentials = description.allowsDeviceCredentials
+                        allowsDeviceCredentials = description.allowsDeviceCredentials,
+                        unlockedDeviceRequired = keyManager.requiresUnlock(keyAlias, entry)
                     )
                 }
                 callback(Result.success(keyInfo))

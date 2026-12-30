@@ -1,9 +1,12 @@
 # PCI DSS v4.0.1 & PCI SSF Alignment Guide
 
-> This guide describes controls in `biometric_signature` **14.3.0** that
-> integrators can evaluate with their assessor. The plugin is a client
+> This guide covers `biometric_signature` 14.3.0 and the **unreleased** regional
+> controls that integrators can evaluate with their assessor. The plugin is a client
 > library. It does not establish PCI compliance for your application,
 > backend or operating environment.
+
+The regional policy and consent APIs below are **unreleased** additions after
+14.3.0. Existing applications retain their defaults until they opt in.
 
 Review the [known limitations](#5-known-limitations) before choosing a key
 policy. For privacy regulations and composable policy enforcement across
@@ -111,20 +114,28 @@ Include these constraints in your review of the deployment and applicable contro
 
 Use this checklist before shipping a PCI-scoped integration:
 
-- [ ] **Req 3.5 / 3.6 / 6.2 / 8.3 — Global regional & PCI policy enforcement:** Initialize the composable compliance engine at app startup so omitted config fields default safely and explicit downgrades fail closed (see [`REGIONAL_COMPLIANCE.md`](REGIONAL_COMPLIANCE.md)):
+- [ ] **Regional and PCI policy (unreleased)** — Configure every isolate that uses the plugin. The EU preset requires explicit consent. Collect the user's decision and persist the grant before creating the payment key. Supply a verifier that reads the current record for this subject, region, purpose and notice. A missing grant blocks creation. See the [regional guide](REGIONAL_COMPLIANCE.md).
   ```dart
-  BiometricSignature.initialize(
-    ComplianceConfig.forRegionCode(
-      'EU', // or any supported ISO-3166 code (e.g. 'US-IL', 'GB', 'SG')
-      additionalFrameworks: const <ComplianceFramework>{
-        ComplianceFramework.pciDss,
-      },
-    ),
-  );
+  void configurePayments(String subjectId, ConsentVerifier verifyGrant) {
+    BiometricSignature.initialize(
+      ComplianceConfig.forRegionCode(
+        'EU',
+        additionalFrameworks: const {ComplianceFramework.pciDss},
+        consentScope: ConsentScope(
+          purpose: 'payments',
+          consentVersion: 'v1',
+          pseudonymousSubjectId: subjectId,
+        ),
+        consentVerifier: verifyGrant,
+      ),
+    );
+  }
   ```
 - [ ] **Req 3.5 / 3.6 / 8.3 — Hardened key creation:** Request strong key types in preference order and fail closed when hardware backing or unlocked-device enforcement cannot be met:
   ```dart
+  // After the user approves and verifyGrant can read the persisted grant.
   // Import dart:io for Platform. Choose an unused alias for each rotation.
+  final biometricSignature = BiometricSignature();
   final created = await biometricSignature.createKeys(
     keyAlias: 'payment_auth_v1',
     config: CreateKeysConfig(

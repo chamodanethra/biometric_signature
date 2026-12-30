@@ -1120,6 +1120,19 @@ void BiometricSignaturePlugin::CreateSignatureInternal(
     return;
   }
 
+  // Hello always authenticates in an unlocked session, but cannot attest
+  // TPM storage, enrollment binding or biometric-only authentication.
+  const auto* requirements = config ? config->key_use_requirements() : nullptr;
+  if (requirements && (requirements->hardware() || requirements->enrollment() ||
+                       requirements->biometric_only())) {
+    WipeBytes(shared_payload->data);
+    SignatureResult response;
+    response.set_error("Stored key does not meet the active policy");
+    response.set_code(BiometricError::kNotSupported);
+    result(response);
+    return;
+  }
+
   const auto key_name = KeyNameFromAliasMarker(AliasMarkerFor(key_alias));
 
   // Bring Flutter window to foreground so Windows Hello dialog appears properly
@@ -1515,6 +1528,7 @@ void BiometricSignaturePlugin::GetKeyInfo(
           // Windows Hello always authenticates. It doesn't say whether the
           // TPM holds the key, so the security level stays unset.
           response.set_requires_authentication(true);
+          response.set_unlocked_device_required(true);
           response.set_key_type(KeyType::kRsa2048);
           response.set_is_hybrid_mode(false);
           response.set_public_key(public_key_formatted);

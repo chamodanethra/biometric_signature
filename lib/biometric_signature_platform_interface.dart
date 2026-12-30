@@ -297,3 +297,9 @@ class _PigeonBiometricSignature extends BiometricSignaturePlatform {
     return (await _api.supportedKeyTypes(typesToCheck?.toList())).toSet();
   }
 }
+
+/// The bundled backends inspect the key inside their serialized operation.
+/// Other implementations are checked against their reported metadata.
+extension NativeKeyUseChecks on BiometricSignaturePlatform {
+  bool get checksKeyUseNatively => this is _PigeonBiometricSignature;
+}

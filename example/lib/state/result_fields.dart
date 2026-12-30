@@ -118,6 +118,7 @@ List<ResultField> resultFields(Object? result) {
       add('decryptionAlgorithm', r.decryptionAlgorithm);
       add('securityLevel', r.securityLevel);
       add('requiresAuthentication', r.requiresAuthentication);
+      add('unlockedDeviceRequired', r.unlockedDeviceRequired);
       add('invalidatedByBiometricEnrollment',
           r.invalidatedByBiometricEnrollment);
       add('allowsDeviceCredentials', r.allowsDeviceCredentials);

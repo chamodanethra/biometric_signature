@@ -1,10 +1,18 @@
+import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
+import 'dart:isolate';
 import 'dart:typed_data';
 
 import 'package:biometric_signature/biometric_signature.dart';
 import 'package:biometric_signature/biometric_signature_platform_interface.dart';
+import 'package:flutter/foundation.dart'
+    show TargetPlatform, debugDefaultTargetPlatformOverride;
+import 'package:flutter/services.dart' show PlatformException;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:plugin_platform_interface/plugin_platform_interface.dart';
+
+import 'fixtures/gdpr_integration.dart' as guide;
 
 class _RecordingMockPlatform
     with MockPlatformInterfaceMixin
@@ -27,6 +35,11 @@ class _RecordingMockPlatform
   DecryptConfig? lastDecryptBytesConfig;
   SimplePromptConfig? lastSimplePromptConfig;
 
+  KeyInfo? overrideInfo;
+  Uint8List? lastSignBytes;
+  Uint8List? lastDecryptBytes;
+  bool failInventoryAfterDelete = false;
+  bool _throwNextInventory = false;
   bool failDeleteKeys = false;
   bool failDeleteAllKeys = false;
   bool leaveAliasAfterDelete = false;
@@ -101,6 +114,7 @@ class _RecordingMockPlatform
     String? promptMessage,
   ) async {
     createSignatureFromBytesCalls++;
+    lastSignBytes = payload;
     lastCreateSignatureConfig = config;
     return SignatureResult(
       signature: 'SECRET_BYTES_SIG',
@@ -134,6 +148,7 @@ class _RecordingMockPlatform
     String? promptMessage,
   ) async {
     decryptBytesCalls++;
+    lastDecryptBytes = payload;
     lastDecryptBytesConfig = config;
     return DecryptResult(
       decryptedBytes:
@@ -158,6 +173,7 @@ class _RecordingMockPlatform
   @override
   Future<bool> deleteAllKeys() async {
     deleteAllKeysCalls++;
+    _throwNextInventory = failInventoryAfterDelete;
     if (failDeleteAllKeys) {
       return false;
     }
@@ -174,6 +190,7 @@ class _RecordingMockPlatform
     bool checkValidity,
     KeyFormat keyFormat,
   ) async {
+    if (overrideInfo != null) return overrideInfo!;
     if (!createdAliases.contains(keyAlias)) {
       return KeyInfo(exists: false);
     }
@@ -187,6 +204,7 @@ class _RecordingMockPlatform
       decryptionAlgorithm: DecryptionAlgorithm.classical,
       securityLevel: reportedSecurityLevel,
       requiresAuthentication: true,
+      unlockedDeviceRequired: lastCreateKeysConfig?.unlockedDeviceRequired,
       invalidatedByBiometricEnrollment: true,
       allowsDeviceCredentials: false,
       attestationCertificateChain: attestedAliases.contains(keyAlias)
@@ -202,6 +220,10 @@ class _RecordingMockPlatform
 
   @override
   Future<List<String?>> listKeyAliases() async {
+    if (_throwNextInventory) {
+      _throwNextInventory = false;
+      throw PlatformException(code: 'notAvailable');
+    }
     final named = createdAliases.whereType<String>().toList()..sort();
     return <String?>[
       if (createdAliases.contains(null)) null,
@@ -240,13 +262,394 @@ void main() {
   setUp(() {
     BiometricSignature.resetCompliance();
     fakePlatform = _RecordingMockPlatform();
-    BiometricSignaturePlatform.instance = fakePlatform;
     scope = BiometricSignaturePluginScope();
+    BiometricSignaturePlatform.instance = fakePlatform;
   });
 
   tearDown(() {
     BiometricSignature.resetCompliance();
     scope.dispose();
+  });
+
+  group('Regional lifecycle regressions', () {
+    final eu = ComplianceRegion.eu;
+    late BiometricSignature api;
+    late List<ComplianceAuditEvent> events;
+
+    BiometricConsentRecord grant({
+      ComplianceRegion region = ComplianceRegion.eu,
+      String purpose = 'auth',
+      String? subject,
+      String version = 'v1',
+    }) =>
+        BiometricConsentRecord(
+          consentVersion: version,
+          purpose: purpose,
+          region: region,
+          pseudonymousSubjectId: subject,
+        );
+
+    setUp(() {
+      events = [];
+      api = BiometricSignature();
+      BiometricSignature.initialize(
+          ComplianceConfig.forRegion(eu, auditSink: events.add));
+    });
+
+    test('published GDPR startup and account removal preserve unrelated keys',
+        () async {
+      final documented = File('doc/GDPR_COMPLIANCE.md')
+          .readAsStringSync()
+          .replaceAll('\r\n', '\n')
+          .split('## 6. Hardened GDPR Integration Guide')
+          .last
+          .split('```dart\n')[1]
+          .split('\n```')
+          .first;
+      expect(
+          documented,
+          File('test/fixtures/gdpr_integration.dart')
+              .readAsStringSync()
+              .replaceAll('\r\n', '\n')
+              .trim());
+
+      fakePlatform.createdAliases.addAll([null, 'unrelated']);
+      guide.configureGdpr(
+        subjectId: 'account1',
+        durableConsentVerifier: (request) => grant(
+            purpose: request.purpose!,
+            version: request.consentVersion!,
+            subject: request.pseudonymousSubjectId),
+        auditSink: events.add,
+      );
+      expect(events, isEmpty);
+      expect(fakePlatform.createdAliases, {null, 'unrelated'});
+      expect(fakePlatform.createKeysCalls, 0);
+      await guide.enrollDevice('new_key');
+      expect(fakePlatform.lastCreateKeysConfig?.failIfExists, isTrue);
+      await guide.inspectInstallation();
+      await guide.removeAccountKey('new_key', confirmed: false);
+      await guide.resetInstallation(confirmedForAllAccounts: false);
+      expect(fakePlatform.deleteAllKeysCalls, 0);
+      expect(fakePlatform.deleteKeysCalls, 0);
+      expect(fakePlatform.createdAliases, contains('new_key'));
+      await guide.removeAccountKey('new_key', confirmed: true);
+      expect(fakePlatform.createdAliases, {null, 'unrelated'});
+      await guide.resetInstallation(confirmedForAllAccounts: true);
+      expect(fakePlatform.createdAliases, isEmpty);
+    });
+
+    test('purpose, region, account, version and withdrawal are independent',
+        () async {
+      final payments = BiometricSignature(
+          complianceConfig: ComplianceConfig.forRegion(eu,
+              consentScope: ConsentScope(
+                  purpose: 'payments',
+                  consentVersion: 'v2',
+                  pseudonymousSubjectId: 'account1')));
+      Future<bool> allowed() async =>
+          (await payments.simplePrompt(promptMessage: 'Approve')).success ==
+          true;
+
+      BiometricSignature.recordConsent(grant());
+      BiometricSignature.recordConsent(grant(
+          purpose: 'payments',
+          subject: 'account1',
+          version: 'v2',
+          region: ComplianceRegion.japan));
+      BiometricSignature.recordConsent(
+          grant(purpose: 'payments', subject: 'account2', version: 'v2'));
+      BiometricSignature.recordConsent(
+          grant(purpose: 'payments', subject: 'account1'));
+      expect(await allowed(), isFalse);
+      BiometricSignature.recordConsent(
+          grant(purpose: 'payments', subject: 'account1', version: 'v2'));
+      expect(await allowed(), isTrue);
+      BiometricSignature.revokeConsent(
+          region: eu, purpose: 'payments', pseudonymousSubjectId: 'account1');
+      expect(await allowed(), isFalse);
+      expect(
+          BiometricSignature.activeConsent(
+              purpose: 'payments', pseudonymousSubjectId: 'account2'),
+          isNotNull);
+      expect((await api.simplePrompt(promptMessage: 'Login')).success, isTrue);
+      BiometricSignature.revokeConsent(purpose: 'auth');
+      expect((await api.simplePrompt(promptMessage: 'Login')).success, isFalse);
+      expect(jsonEncode(events.map((e) => e.toJson()).toList()),
+          isNot(contains('account1')));
+    });
+
+    test('records without a region are bound when recorded', () async {
+      BiometricSignature.recordConsent(
+          BiometricConsentRecord(consentVersion: 'v1', purpose: 'auth'));
+      BiometricSignature.initialize(ComplianceConfig.forRegionCode('JP'));
+      expect(
+          (await api.simplePrompt(promptMessage: 'Sign in')).success, isFalse);
+      expect(fakePlatform.simplePromptCalls, 0);
+    });
+
+    test('verifier must match scope and cannot leak exceptions into the audit',
+        () async {
+      BiometricSignature.recordConsent(grant());
+      BiometricConsentRecord? answer;
+      late ConsentCheckRequest request;
+      BiometricSignature.initialize(ComplianceConfig.forRegion(eu,
+          consentScope: ConsentScope(
+              purpose: 'sign',
+              consentVersion: 'v1',
+              pseudonymousSubjectId: 'user1'),
+          auditSink: events.add, consentVerifier: (check) async {
+        request = check;
+        return answer ?? (throw StateError('private verifier detail'));
+      }));
+      for (final record in <BiometricConsentRecord?>[
+        null,
+        grant(purpose: 'sign', subject: 'user1', region: ComplianceRegion.uk),
+        grant(purpose: 'sign', subject: 'user1', version: 'v0'),
+        grant(purpose: 'sign', subject: 'user2'),
+        grant(subject: 'user1'),
+      ]) {
+        answer = record;
+        events.clear();
+        final result = await api.simplePrompt(promptMessage: 'Confirm');
+        expect(result.code, BiometricError.invalidInput);
+        expect(result.error, isNot(contains('private verifier detail')));
+        expect(events.single.outcome, ComplianceAuditOutcome.consentRequired);
+        expect(jsonEncode(events.single.toJson()),
+            isNot(contains('private verifier detail')));
+      }
+      expect(request.purpose, 'sign');
+      expect(request.consentVersion, 'v1');
+      expect(request.pseudonymousSubjectId, 'user1');
+      expect(fakePlatform.simplePromptCalls, 0);
+      answer = grant(purpose: 'sign', subject: 'user1');
+      expect(
+          (await api.simplePrompt(promptMessage: 'Confirm')).success, isTrue);
+    });
+
+    test('local withdrawal before dispatch blocks prompts and signatures',
+        () async {
+      BiometricSignature.recordConsent(grant());
+      fakePlatform.createdAliases.add(null);
+      final prompt = api.simplePrompt(promptMessage: 'Confirm');
+      final signature = api.createSignature(payload: 'text');
+      BiometricSignature.revokeConsent();
+      expect((await prompt).code, BiometricError.invalidInput);
+      expect((await signature).code, BiometricError.invalidInput);
+      expect(fakePlatform.simplePromptCalls, 0);
+      expect(fakePlatform.createSignatureCalls, 0);
+      expect(
+          events.where((event) =>
+              event.outcome == ComplianceAuditOutcome.consentRequired),
+          hasLength(2));
+    });
+
+    test('Windows cannot promise enrollment binding or biometric-only prompts',
+        () async {
+      debugDefaultTargetPlatformOverride = TargetPlatform.windows;
+      addTearDown(() => debugDefaultTargetPlatformOverride = null);
+      BiometricSignature.recordConsent(grant());
+      expect(api.validateCreateKeys().violations.single.ruleId,
+          'requireBiometricEnrollmentBinding');
+      expect((await api.createKeys()).code, BiometricError.invalidInput);
+      BiometricSignature.initialize(ComplianceConfig.forRegion(eu,
+          additionalFrameworks: {ComplianceFramework.psd2Sca}));
+      expect((await api.simplePrompt(promptMessage: 'Confirm')).code,
+          BiometricError.invalidInput);
+      expect(fakePlatform.createKeysCalls, 0);
+      expect(fakePlatform.simplePromptCalls, 0);
+      BiometricSignature.resetCompliance();
+      expect((await api.createKeys()).code, BiometricError.success);
+      expect(
+          (await api.simplePrompt(promptMessage: 'Confirm')).success, isTrue);
+    });
+
+    test('revocation cancels a verifier already in progress', () async {
+      final pending = Completer<BiometricConsentRecord?>();
+      BiometricSignature.initialize(ComplianceConfig.forRegion(eu,
+          consentVerifier: (_) => pending.future));
+      final operation = api.createKeys();
+      BiometricSignature.revokeConsent();
+      pending.complete(grant());
+      expect((await operation).code, BiometricError.invalidInput);
+      expect(fakePlatform.createKeysCalls, 0);
+    });
+
+    test(
+        'snapshots configs, byte payloads, HPKE info and attestation challenges',
+        () async {
+      final pending = Completer<BiometricConsentRecord?>();
+      BiometricSignature.initialize(ComplianceConfig.forRegion(eu,
+          additionalFrameworks: {ComplianceFramework.psd2Sca},
+          consentVerifier: (_) => pending.future));
+      fakePlatform.createdAliases.add(null);
+      final prompt = SimplePromptConfig(allowDeviceCredentials: false);
+      final sign = CreateSignatureConfig(allowDeviceCredentials: false);
+      final bytes = Uint8List.fromList([1, 2, 3]);
+      final decrypt = DecryptConfig(
+          allowDeviceCredentials: false,
+          allowLegacyRsaPkcs1: false,
+          info: bytes);
+      final create = CreateKeysConfig(attestationChallenge: bytes);
+      final operations = [
+        api.simplePrompt(promptMessage: 'Confirm', config: prompt),
+        api.createSignatureFromBytes(payload: bytes, config: sign),
+        api.decryptBytes(payload: bytes, config: decrypt),
+        api.createKeys(config: create, keyAlias: 'new'),
+      ];
+      prompt.allowDeviceCredentials = true;
+      sign.allowDeviceCredentials = true;
+      sign.promptSubtitle = 'private@example.org';
+      decrypt.allowLegacyRsaPkcs1 = true;
+      create.requireAuthentication = false;
+      bytes.fillRange(0, bytes.length, 0);
+      pending.complete(grant());
+      await Future.wait(operations);
+      expect(
+          fakePlatform.lastSimplePromptConfig!.allowDeviceCredentials, isFalse);
+      expect(fakePlatform.lastCreateSignatureConfig!.allowDeviceCredentials,
+          isFalse);
+      expect(fakePlatform.lastCreateSignatureConfig!.promptSubtitle, isNull);
+      expect(fakePlatform.lastSignBytes, [1, 2, 3]);
+      expect(fakePlatform.lastDecryptBytes, [1, 2, 3]);
+      expect(fakePlatform.lastDecryptBytesConfig!.allowLegacyRsaPkcs1, isFalse);
+      expect(fakePlatform.lastDecryptBytesConfig!.info, [1, 2, 3]);
+      expect(
+          fakePlatform.lastCreateKeysConfig!.attestationChallenge, [1, 2, 3]);
+      expect(fakePlatform.lastCreateKeysConfig!.requireAuthentication, isTrue);
+    });
+
+    test('enrollment conflicts are rejected in validation and creation',
+        () async {
+      BiometricSignature.recordConsent(grant());
+      final config = CreateKeysConfig(useDeviceCredentials: true);
+      expect(api.validateCreateKeys(config: config).violations.single.ruleId,
+          'requireBiometricEnrollmentBinding');
+      expect((await api.createKeys(config: config)).code,
+          BiometricError.invalidInput);
+      expect(fakePlatform.createKeysCalls, 0);
+    });
+
+    test('strict key use rejects unknown or weaker metadata on all four paths',
+        () async {
+      BiometricSignature.initialize(ComplianceConfig.forRegion(eu,
+          additionalFrameworks: {ComplianceFramework.pciDss},
+          auditSink: events.add));
+      BiometricSignature.recordConsent(grant());
+      fakePlatform.createdAliases.add(null);
+      final bytes = Uint8List.fromList([1]);
+      for (final info in [
+        KeyInfo(exists: true, requiresAuthentication: false),
+        KeyInfo(
+            exists: true,
+            requiresAuthentication: true,
+            securityLevel: KeySecurityLevel.software),
+        KeyInfo(exists: true, requiresAuthentication: true),
+        KeyInfo(
+            exists: true,
+            requiresAuthentication: true,
+            securityLevel: KeySecurityLevel.strongBox),
+        KeyInfo(
+            exists: true,
+            requiresAuthentication: true,
+            securityLevel: KeySecurityLevel.strongBox,
+            unlockedDeviceRequired: true,
+            invalidatedByBiometricEnrollment: false),
+      ]) {
+        fakePlatform.overrideInfo = info;
+        events.clear();
+        expect((await api.createSignature(payload: 'text')).code,
+            BiometricError.notSupported);
+        expect((await api.createSignatureFromBytes(payload: bytes)).code,
+            BiometricError.notSupported);
+        expect(
+            (await api.decrypt(
+                    payload: 'YQ==', payloadFormat: PayloadFormat.base64))
+                .code,
+            BiometricError.notSupported);
+        expect((await api.decryptBytes(payload: bytes)).code,
+            BiometricError.notSupported);
+        expect(events, hasLength(4));
+        expect(
+            events.every(
+                (e) => e.outcome == ComplianceAuditOutcome.policyBlocked),
+            isTrue);
+      }
+      expect(
+          fakePlatform.createSignatureCalls +
+              fakePlatform.createSignatureFromBytesCalls +
+              fakePlatform.decryptCalls +
+              fakePlatform.decryptBytesCalls,
+          0);
+      expect((await api.eraseKeyData()).verifiedRemoved, isTrue);
+    });
+
+    test(
+        'failed verification after deletion still honors the revocation option',
+        () async {
+      for (final revoke in [false, true]) {
+        BiometricSignature.recordConsent(grant());
+        fakePlatform.createdAliases.add(null);
+        fakePlatform.failInventoryAfterDelete = true;
+        await expectLater(api.eraseAllUserData(revokeConsent: revoke),
+            throwsA(isA<PlatformException>()));
+        expect(fakePlatform.createdAliases, isEmpty);
+        expect(BiometricSignature.activeConsent() == null, revoke);
+        expect(events.last.outcome, ComplianceAuditOutcome.failed);
+      }
+    });
+
+    test('policy labels are immutable even when the source set changes', () {
+      final source = {ComplianceFramework.gdpr};
+      final policy = CompliancePolicy(frameworks: source);
+      final hash = policy.hashCode;
+      source.clear();
+      expect(policy.frameworks, {ComplianceFramework.gdpr});
+      expect(policy.hashCode, hash);
+      expect(policy.frameworks.clear, throwsUnsupportedError);
+    });
+
+    test('international email and separated test PAN with adjacent numbers',
+        () {
+      for (final value in [
+        'δοκιμή@example.org',
+        '用户@例子.公司',
+        'Card 4111 1111 1111 1111 2 items',
+        '2 4111-1111-1111-1111 items',
+        '4111\u202f1111\u202f1111\u202f1111'
+      ]) {
+        expect(
+            api.validateCreateKeys(promptMessage: value).isCompliant, isFalse,
+            reason: value);
+        expect(
+            () => BiometricConsentRecord(
+                consentVersion: 'v1',
+                purpose: 'auth',
+                pseudonymousSubjectId: value),
+            throwsArgumentError);
+      }
+      expect(api.validateCreateKeys(promptMessage: 'TX-0A1B2C3D').isCompliant,
+          isTrue);
+    });
+
+    test(
+        'background isolates initialize independently and cannot inherit consent',
+        () async {
+      BiometricSignature.recordConsent(grant());
+      final state = await Isolate.run(() {
+        final initial = BiometricSignature.complianceConfig.region;
+        BiometricSignature.initialize(ComplianceConfig.forRegionCode('JP'));
+        return (
+          initial,
+          BiometricSignature.complianceConfig.region,
+          BiometricSignature.activeConsent()
+        );
+      });
+      expect(
+          state, (ComplianceRegion.unrestricted, ComplianceRegion.japan, null));
+      expect(BiometricSignature.complianceConfig.region, eu);
+      expect(BiometricSignature.activeConsent(), isNotNull);
+    });
   });
 
   group('ComplianceRegion', () {
@@ -580,7 +983,7 @@ void main() {
           ComplianceFramework.pciDss,
           ComplianceFramework.psd2Sca,
         },
-        policyOverrides: const CompliancePolicy(
+        policyOverrides: CompliancePolicy(
           maxKeyRetentionAdvisory: Duration(days: 365),
         ),
       );
@@ -604,7 +1007,7 @@ void main() {
 
       // Merging with a longer retention keeps the shorter duration.
       final mergedLonger = p.merge(
-        const CompliancePolicy(maxKeyRetentionAdvisory: Duration(days: 1095)),
+        CompliancePolicy(maxKeyRetentionAdvisory: Duration(days: 1095)),
       );
       expect(mergedLonger.maxKeyRetentionAdvisory, const Duration(days: 365));
       // Merging with unrestricted never weakens any flag.
@@ -1263,6 +1666,7 @@ void main() {
       final decryptCfg = DecryptConfig();
       await api.decryptBytes(
         payload: Uint8List.fromList([1, 2, 3]),
+        keyAlias: 'payment_key',
         config: decryptCfg,
       );
       expect(decryptCfg.allowDeviceCredentials, isNull);
@@ -1272,7 +1676,8 @@ void main() {
       expect(fakePlatform.lastDecryptBytesConfig!.allowLegacyRsaPkcs1, isFalse);
 
       final sigCfg = CreateSignatureConfig();
-      await api.createSignature(payload: 'hello', config: sigCfg);
+      await api.createSignature(
+          payload: 'hello', keyAlias: 'payment_key', config: sigCfg);
       expect(sigCfg.allowDeviceCredentials, isNull);
       expect(fakePlatform.lastCreateSignatureConfig!.allowDeviceCredentials,
           isFalse);
@@ -1301,7 +1706,7 @@ void main() {
             ComplianceFramework.pciDss,
             ComplianceFramework.psd2Sca,
           },
-          policyOverrides: const CompliancePolicy(
+          policyOverrides: CompliancePolicy(
             forbidImmutableStringDecrypt: true,
           ),
           auditSink: events.add,
@@ -1359,7 +1764,8 @@ void main() {
       expect(badDecryptBytesCreds.code, BiometricError.invalidInput);
       expect(fakePlatform.decryptBytesCalls, 0);
 
-      // decryptBytes without downgrades is still allowed.
+      // decryptBytes without downgrades is still allowed on a matching key.
+      expect((await api.createKeys()).code, BiometricError.success);
       final okDecryptBytes = await api.decryptBytes(
         payload: Uint8List.fromList([1, 2]),
       );
@@ -1449,10 +1855,13 @@ void main() {
         ComplianceAuditOutcome.consentRequired,
       );
 
+      await BiometricSignature(complianceConfig: ComplianceConfig.unrestricted)
+          .createKeys();
       // Custom verifier returning expired record -> blocked.
       final verifierApi = BiometricSignature(
         complianceConfig: ComplianceConfig.forRegion(
           ComplianceRegion.uk,
+          consentScope: ConsentScope(purpose: 'sign'),
           consentVerifier: (request) async {
             expect(request.region, ComplianceRegion.uk);
             expect(request.operation, 'createSignature');
@@ -1460,6 +1869,7 @@ void main() {
               return BiometricConsentRecord(
                 consentVersion: 'v1',
                 purpose: 'sign',
+                region: ComplianceRegion.uk,
                 grantedAt:
                     DateTime.now().toUtc().subtract(const Duration(days: 2)),
                 expiresAt:
@@ -1469,6 +1879,7 @@ void main() {
             return BiometricConsentRecord(
               consentVersion: 'v2',
               purpose: 'sign',
+              region: ComplianceRegion.uk,
             );
           },
         ),

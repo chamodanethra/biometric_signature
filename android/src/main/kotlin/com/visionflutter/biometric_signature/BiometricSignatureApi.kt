@@ -888,7 +888,12 @@ data class KeyInfo (
    * iOS/macOS for keys created before version 11.1.0, which didn't record
    * the setting.
    */
-  val allowsDeviceCredentials: Boolean? = null
+  val allowsDeviceCredentials: Boolean? = null,
+  /**
+   * Whether the platform can confirm the key requires an unlocked device.
+   * Null when the setting is unknown.
+   */
+  val unlockedDeviceRequired: Boolean? = null
 )
  {
   companion object {
@@ -905,7 +910,8 @@ data class KeyInfo (
       val requiresAuthentication = pigeonVar_list[9] as Boolean?
       val invalidatedByBiometricEnrollment = pigeonVar_list[10] as Boolean?
       val allowsDeviceCredentials = pigeonVar_list[11] as Boolean?
-      return KeyInfo(exists, isValid, keyType, isHybridMode, publicKey, decryptingPublicKey, decryptionAlgorithm, attestationCertificateChain, securityLevel, requiresAuthentication, invalidatedByBiometricEnrollment, allowsDeviceCredentials)
+      val unlockedDeviceRequired = pigeonVar_list[12] as Boolean?
+      return KeyInfo(exists, isValid, keyType, isHybridMode, publicKey, decryptingPublicKey, decryptionAlgorithm, attestationCertificateChain, securityLevel, requiresAuthentication, invalidatedByBiometricEnrollment, allowsDeviceCredentials, unlockedDeviceRequired)
     }
   }
   fun toList(): List<Any?> {
@@ -922,6 +928,7 @@ data class KeyInfo (
       requiresAuthentication,
       invalidatedByBiometricEnrollment,
       allowsDeviceCredentials,
+      unlockedDeviceRequired,
     )
   }
   override fun equals(other: Any?): Boolean {
@@ -1251,7 +1258,9 @@ data class CreateSignatureConfig (
    * Apple requires a known biometric-only key and ignores this label during
    * legacy RSA migration.
    */
-  val fallbackButtonText: String? = null
+  val fallbackButtonText: String? = null,
+  /** Set by the compliance layer for checks inside the native key operation. */
+  val keyUseRequirements: KeyUseRequirements? = null
 )
  {
   companion object {
@@ -1261,7 +1270,8 @@ data class CreateSignatureConfig (
       val cancelButtonText = pigeonVar_list[2] as String?
       val allowDeviceCredentials = pigeonVar_list[3] as Boolean?
       val fallbackButtonText = pigeonVar_list[4] as String?
-      return CreateSignatureConfig(promptSubtitle, promptDescription, cancelButtonText, allowDeviceCredentials, fallbackButtonText)
+      val keyUseRequirements = pigeonVar_list[5] as KeyUseRequirements?
+      return CreateSignatureConfig(promptSubtitle, promptDescription, cancelButtonText, allowDeviceCredentials, fallbackButtonText, keyUseRequirements)
     }
   }
   fun toList(): List<Any?> {
@@ -1271,6 +1281,7 @@ data class CreateSignatureConfig (
       cancelButtonText,
       allowDeviceCredentials,
       fallbackButtonText,
+      keyUseRequirements,
     )
   }
   override fun equals(other: Any?): Boolean {
@@ -1341,7 +1352,9 @@ data class DecryptConfig (
    * to `false`, RSAES-PKCS1-v1_5 decryption fallback is strictly disabled even
    * for legacy keys, reducing exposure to padding-oracle attacks.
    */
-  val allowLegacyRsaPkcs1: Boolean? = null
+  val allowLegacyRsaPkcs1: Boolean? = null,
+  /** Set by the compliance layer for checks inside the native key operation. */
+  val keyUseRequirements: KeyUseRequirements? = null
 )
  {
   companion object {
@@ -1353,7 +1366,8 @@ data class DecryptConfig (
       val info = pigeonVar_list[4] as ByteArray?
       val fallbackButtonText = pigeonVar_list[5] as String?
       val allowLegacyRsaPkcs1 = pigeonVar_list[6] as Boolean?
-      return DecryptConfig(promptSubtitle, promptDescription, cancelButtonText, allowDeviceCredentials, info, fallbackButtonText, allowLegacyRsaPkcs1)
+      val keyUseRequirements = pigeonVar_list[7] as KeyUseRequirements?
+      return DecryptConfig(promptSubtitle, promptDescription, cancelButtonText, allowDeviceCredentials, info, fallbackButtonText, allowLegacyRsaPkcs1, keyUseRequirements)
     }
   }
   fun toList(): List<Any?> {
@@ -1365,6 +1379,7 @@ data class DecryptConfig (
       info,
       fallbackButtonText,
       allowLegacyRsaPkcs1,
+      keyUseRequirements,
     )
   }
   override fun equals(other: Any?): Boolean {
@@ -1522,6 +1537,51 @@ data class SimplePromptResult (
 
   override fun hashCode(): Int = toList().hashCode()
 }
+
+/**
+ * Opt-in checks on the stored key before signing or decrypting.
+ * A missing requirement object preserves the original native behavior.
+ *
+ * Generated class from Pigeon that represents data sent in messages.
+ */
+data class KeyUseRequirements (
+  val authentication: Boolean,
+  val hardware: Boolean,
+  val unlocked: Boolean,
+  val enrollment: Boolean,
+  val biometricOnly: Boolean
+)
+ {
+  companion object {
+    fun fromList(pigeonVar_list: List<Any?>): KeyUseRequirements {
+      val authentication = pigeonVar_list[0] as Boolean
+      val hardware = pigeonVar_list[1] as Boolean
+      val unlocked = pigeonVar_list[2] as Boolean
+      val enrollment = pigeonVar_list[3] as Boolean
+      val biometricOnly = pigeonVar_list[4] as Boolean
+      return KeyUseRequirements(authentication, hardware, unlocked, enrollment, biometricOnly)
+    }
+  }
+  fun toList(): List<Any?> {
+    return listOf(
+      authentication,
+      hardware,
+      unlocked,
+      enrollment,
+      biometricOnly,
+    )
+  }
+  override fun equals(other: Any?): Boolean {
+    if (other !is KeyUseRequirements) {
+      return false
+    }
+    if (this === other) {
+      return true
+    }
+    return BiometricSignatureApiPigeonUtils.deepEquals(toList(), other.toList())  }
+
+  override fun hashCode(): Int = toList().hashCode()
+}
 private open class BiometricSignatureApiPigeonCodec : StandardMessageCodec() {
   override fun readValueOfType(type: Byte, buffer: ByteBuffer): Any? {
     return when (type) {
@@ -1630,6 +1690,11 @@ private open class BiometricSignatureApiPigeonCodec : StandardMessageCodec() {
           SimplePromptResult.fromList(it)
         }
       }
+      150.toByte() -> {
+        return (readValue(buffer) as? List<Any?>)?.let {
+          KeyUseRequirements.fromList(it)
+        }
+      }
       else -> super.readValueOfType(type, buffer)
     }
   }
@@ -1717,6 +1782,10 @@ private open class BiometricSignatureApiPigeonCodec : StandardMessageCodec() {
       }
       is SimplePromptResult -> {
         stream.write(149)
+        writeValue(stream, value.toList())
+      }
+      is KeyUseRequirements -> {
+        stream.write(150)
         writeValue(stream, value.toList())
       }
       else -> super.writeValue(stream, value)

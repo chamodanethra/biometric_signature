@@ -91,6 +91,54 @@ void main() {
     addTearDown(BiometricSignature.resetCompliance);
   });
 
+  for (final code in ['US-CA', 'US-IL', 'AE-DIFC', 'AE-ADGM']) {
+    test('toggling overlays preserves $code and custom requirements', () {
+      final original = ComplianceConfig.forRegionCode(code,
+          policyOverrides: CompliancePolicy(forbidImmutableStringDecrypt: true),
+          additionalFrameworks: {ComplianceFramework.hipaa});
+      BiometricSignature.initialize(original);
+      final state = ExplorerState();
+      addTearDown(state.dispose);
+      final controller = state.compliance;
+      controller.toggleOverlay(ComplianceFramework.pciDss, true);
+      expect(controller.policy.frameworks,
+          {...original.policy.frameworks, ComplianceFramework.pciDss});
+      expect(controller.policy.maxKeyRetentionAdvisory,
+          original.policy.maxKeyRetentionAdvisory);
+      controller.toggleOverlay(ComplianceFramework.pciDss, false);
+      expect(controller.policy, original.policy);
+    });
+  }
+
+  test(
+      'opt-in policy rejects a silent software key while unrestricted clients keep working',
+      () async {
+    final fake = SoftwareBiometricPlatform(
+        androidSecurityLevel: KeySecurityLevel.software);
+    BiometricSignaturePlatform.instance = fake;
+    final api = BiometricSignature();
+    final legacy =
+        BiometricSignature(complianceConfig: ComplianceConfig.unrestricted);
+    expect(
+        (await api.createKeys(
+                config: CreateKeysConfig(
+                    keyTypes: [KeyType.ecdsaP256],
+                    requireAuthentication: false)))
+            .code,
+        BiometricError.success);
+    BiometricSignature.initialize(ComplianceConfig.forRegionCode('EU',
+        additionalFrameworks: {ComplianceFramework.pciDss}));
+    BiometricSignature.recordConsent(BiometricConsentRecord(
+        purpose: 'auth', consentVersion: 'v1', region: ComplianceRegion.eu));
+    expect((await api.createSignature(payload: 'test')).code,
+        BiometricError.notSupported);
+    expect(
+        fake.calls.where((call) => call.method == 'createSignature'), isEmpty);
+    expect((await legacy.createSignature(payload: 'test')).code,
+        BiometricError.success);
+    expect((await api.eraseKeyData()).verifiedRemoved, isTrue);
+  });
+
   testWidgets('region switching and PCI DSS overlay update config and badge',
       (tester) async {
     await _pumpExplorer(tester);

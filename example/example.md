@@ -216,7 +216,8 @@ invalidated (`isValid: false`) keys without a prompt — call it on launch.
 
 ## 8. Regional compliance & GDPR
 
-Configure a process-wide regional policy and optional framework overlays once at startup:
+These APIs are unreleased after 14.3.0. Configure the regional policy in each
+isolate that uses the plugin. This single-account example uses in-memory grants.
 
 ```dart
 import 'package:biometric_signature/biometric_signature.dart';
@@ -231,6 +232,10 @@ void main() {
     ComplianceConfig.forRegionCode(
       regionCode,
       additionalFrameworks: const {ComplianceFramework.pciDss},
+      consentScope: ConsentScope(
+        purpose: 'biometric_authentication',
+        consentVersion: 'v1',
+      ),
       auditSink: (event) {
         // Zero-PII audit event (never contains raw aliases, keys, or payloads).
         debugPrint(event.toJson().toString());
@@ -241,28 +246,34 @@ void main() {
 }
 ```
 
-Record explicit consent before regulated biometric operations, export a non-secret key
-inventory (GDPR Art. 15), and erase all plugin-managed keys with verification (GDPR Art. 17):
+Call this only after the user accepts the matching notice. For production use a
+durable verifier and propagate withdrawal to all isolates.
 
 ```dart
-// GDPR Art. 7 explicit consent
-BiometricSignature.recordConsent(
-  BiometricConsentRecord(
-    consentVersion: 'v1',
-    purpose: 'biometric_authentication',
-    region: BiometricSignature.complianceConfig.region,
-  ),
-);
+void onUserAccepted() {
+  BiometricSignature.recordConsent(
+    BiometricConsentRecord(
+      consentVersion: 'v1',
+      purpose: 'biometric_authentication',
+      region: BiometricSignature.complianceConfig.region,
+    ),
+  );
+}
+```
 
-final biometric = BiometricSignature();
+Inspection and deletion are separate user actions. Inventory covers all aliases.
+For account removal, revoke the affected consent and remove only the account's
+keys. Reserve `eraseAllUserData` for a confirmed reset across **all** accounts.
 
-// GDPR Art. 15 non-secret key inventory
-final inventory = await biometric.exportKeyInventory();
-// inventory.biometricDataStoredByPlugin is always false.
+```dart
+Future<ComplianceKeyInventory> inspectKeys() =>
+    BiometricSignature().exportKeyInventory();
 
-// GDPR Art. 17 verified erasure (also revokes in-memory consent by default)
-final receipt = await biometric.eraseAllUserData();
-// receipt.verifiedRemoved confirms post-deletion inventory is empty.
+Future<void> removeKey(String alias, {required bool confirmed}) async {
+  if (!confirmed) return;
+  final receipt = await BiometricSignature().eraseKeyData(keyAlias: alias);
+  if (!receipt.verifiedRemoved) throw StateError('Key removal incomplete');
+}
 ```
 
 ## Scenario apps

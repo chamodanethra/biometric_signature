@@ -1,6 +1,6 @@
 # GDPR Alignment Guide
 
-> This guide describes technical controls in `biometric_signature` **14.3.0**
+> This guide describes the **unreleased** regional controls after `biometric_signature` 14.3.0
 > that integrators can evaluate with their Data Protection Officer (DPO) and
 > legal counsel. The plugin is a client-side library. It is **neither a data
 > controller nor a data processor** under the GDPR, and using it does not
@@ -76,13 +76,13 @@ information:
 
 | GDPR Article | Requirement Summary | Plugin Controls & Technical Support | Host App / Controller Responsibility |
 | --- | --- | --- | --- |
-| **Art. 5(1)(a)–(c), (e), (f)** — Principles *(minimization, storage limitation, integrity/confidentiality)* | Process minimally, retain only as needed, protect against unauthorized access. | • Zero production debug logging (verified by `tool/check_security_supply_chain.sh`).<br>• `forbidPiiInMetadata` blocks raw email addresses and Luhn-valid 13–19 digit PAN-like sequences in `keyAlias`, prompt strings, and `BiometricConsentRecord.pseudonymousSubjectId` without false positives on alphanumeric IDs such as `TX-0A1B2C3D`.<br>• `ComplianceAuditEvent` reports `aliasScope` (`'default'` or `'named'`) only — never raw aliases, payloads, plaintexts, signatures, or public keys.<br>• `maxKeyRetentionAdvisory` surfaces retention guidance (e.g., 1095 days on `bipa`/`us` presets) in `ComplianceKeyInventory`.<br>• Error sanitization strips internal paths, aliases, and OS exception details across Dart, Android, Apple (non-`DEBUG`), and Windows. | Define retention schedules, rotate/delete stale keys on device and backend, avoid putting personal data in payloads/prompts/aliases, and enforce account-level retention on servers. |
+| **Art. 5(1)(a)–(c), (e), (f)** — Principles *(minimization, storage limitation, integrity/confidentiality)* | Process minimally, retain only as needed, protect against unauthorized access. | • Zero production debug logging (verified by `tool/check_security_supply_chain.sh`).<br>• `forbidPiiInMetadata` uses best-effort pattern checks for international email addresses and Luhn-valid 13–19 digit PAN-like sequences in `keyAlias`, prompt strings, and `BiometricConsentRecord.pseudonymousSubjectId`.<br>• `ComplianceAuditEvent` reports `aliasScope` (`'default'` or `'named'`) only — never raw aliases, payloads, plaintexts, signatures, or public keys.<br>• `maxKeyRetentionAdvisory` surfaces retention guidance (e.g., 1095 days on `bipa`/`us` presets) in `ComplianceKeyInventory`.<br>• Error sanitization strips internal paths, aliases, and OS exception details across Dart, Android, Apple (non-`DEBUG`), and Windows. | Define retention schedules, rotate/delete stale keys on device and backend, avoid putting personal data in payloads/prompts/aliases, and enforce account-level retention on servers. |
 | **Art. 6** — Lawfulness of processing | Every processing operation requires a valid legal basis. | • Opt-in compliance initialization (`BiometricSignature.initialize(...)`) lets the app enforce policy guardrails aligned to the chosen region and basis.<br>• Uninitialized default (`ComplianceConfig.unrestricted`) preserves legacy behavior so existing apps are unaffected until opted in. | Document and verify the Art. 6 lawful basis (e.g., explicit consent, contract performance, legal obligation) for key registration, authentication, and logging. |
-| **Art. 7** — Conditions for consent | Consent must be freely given, specific, informed, unambiguous, and withdrawable. | • When `requireExplicitConsent` is enabled (default in `eu` / `gdpr` and other privacy presets), biometric operations check either a supplied `ConsentVerifier` callback or the active in-memory `BiometricConsentRecord` before invoking platform APIs.<br>• Missing or expired consent fails closed with `BiometricError.invalidInput` and emits `ComplianceAuditOutcome.consentRequired` (`policyRule: 'requireExplicitConsent'`).<br>• `BiometricSignature.recordConsent(...)`, `activeConsent({purpose})`, and `revokeConsent({purpose})` manage process-lifecycle records with `consentVersion`, `purpose`, UTC `grantedAt`, optional `expiresAt`, optional `region`, and optional non-PII `pseudonymousSubjectId`. | Present an informed, unbundled consent UI before calling `recordConsent(...)`; **persist consent records and withdrawal timestamps durably** (plugin storage is in-memory only); honor withdrawal by revoking consent and deleting keys if consent is the sole basis. |
+| **Art. 7** — Conditions for consent | Consent must be freely given, specific, informed, unambiguous, and withdrawable. | A configured `ConsentVerifier` is authoritative. Otherwise the plugin uses an isolate-local grant. Both must match the active region, purpose, subject and any pinned notice version. Missing, expired, future, mismatched or unverifiable grants yield `BiometricError.invalidInput` and one `consentRequired` audit event. | Present separate choices, persist grants and withdrawals, and propagate withdrawal to each isolate. Use `revokeConsent` to invalidate local grants and pending checks. Delete affected keys when required. |
 | **Art. 9** — Special categories *(biometric data)* | Additional safeguards for biometric data processing. | • Raw biometric templates stay strictly inside OS secure hardware (never exposed to Dart or network).<br>• Explicit consent gating (`requireExplicitConsent`) and `forbidPiiInMetadata` help minimize exposure.<br>• `ComplianceKeyInventory.biometricDataStoredByPlugin` is always `false`. | Confirm with DPO/counsel whether Art. 9 applies to your end-to-end flow and establish a valid Art. 9(2) condition (typically Art. 9(2)(a) explicit consent or applicable national law) plus non-biometric fallback where required. |
 | **Art. 13** — Information to be provided | Transparent notice at collection (controller identity, purposes, retention, rights). | • Prompt strings accept concise, localized text (up to 512 UTF-16 code units; direction marks `\u061C`, `\u200E`, `\u200F` allowed for Arabic/Hebrew/Persian; control characters, line breaks, and bidi overrides rejected). | Display full privacy notice covering controller identity, purpose, legal basis, retention, recipients, cross-border transfers, and data-subject rights (not just inside the OS biometric prompt). |
-| **Art. 15** — Right of access | Confirm processing and provide metadata/copies on request. | • `exportKeyInventory({bool checkValidity = false})` returns a `ComplianceKeyInventory` (`generatedAtUtc`, `region`, `frameworks`, `biometricDataStoredByPlugin: false`, optional `maxKeyRetentionAdvisory`, and per-key non-secret `ComplianceKeyInventoryEntry` metadata: `aliasScope`, `exists`, `isValid`, `keyType`, `isHybridMode`, `decryptionAlgorithm`, `securityLevel`, `requiresAuthentication`, `invalidatedByBiometricEnrollment`, `allowsDeviceCredentials`, `hasAttestationChain`). No raw aliases, public/private keys, or attestation bytes are exported. | Combine the plugin inventory with backend records (registered public keys, enrollment dates, audit logs, consent history) to fulfill a full Art. 15 Data Subject Access Request (DSAR). |
-| **Art. 17** — Right to erasure | Delete personal data without undue delay when grounds apply. | • `eraseKeyData({String? keyAlias})` deletes a single key and returns a verified `DataErasureReceipt` (`scope: 'single'`).<br>• `eraseAllUserData({bool revokeConsent = true})` deletes all keys across all aliases, verifies `remainingKeyCount == 0` (`verifiedRemoved`), optionally revokes all in-memory consent records, and returns a `DataErasureReceipt` (`scope: 'all'`).<br>• **Native erasure scope:**<br>&nbsp;&nbsp;– **Android:** Removes Keystore signers, master/wrap/binding keys, EC wrapped/public files & `.tmp` files across `noBackupFilesDir` and legacy `filesDir`, plus X-Wing record, alias index, and `.tmp` files using symlink-safe chunked 4 KiB zero-overwrite (`deleteAllXWingFiles` wipes records before indexes; failed-write temp files are wiped in `writeDurably`).<br>&nbsp;&nbsp;– **iOS / macOS:** Enumerates and deletes ML-DSA, X-Wing, protected seeds (`XWingSeedStore.deleteAll()`), EC, and wrapped/legacy RSA Keychain items, verifies `keyAliases().isEmpty`, and runs `removeOrphanMetadata()` across `DomainState`, `InvalidationSetting`, `KeyMetadata`, and macOS `MLDSAKeyStore.markerServiceName`. Deliberately avoids blindly deleting unscoped items from the shared macOS login keychain.<br>&nbsp;&nbsp;– **Windows:** Deletes `kDefaultKeyName` (`BiometricSignatureKey`), any leftover `kTempPromptKeyName` (`BiometricSignatureTemp`) from `SimplePrompt` under `kTempPromptMutationKey`, and all validated named markers across HKCU and packaged `ApplicationData.LocalSettings` (keeping `__default__` readable and leaving the empty, zero-PII HKCU `Aliases` subkey to prevent concurrent registry deletion races). | Delete the user's registered public keys, challenges, enrollment records, and linked logs on the **backend** and any third-party processors; retry if `DataErasureReceipt.verifiedRemoved` is `false`. Note: on Android, older X-Wing digest-only remnants without an alias index cannot be enumerated by `listKeyAliases()` (delete by original alias if known). |
+| **Art. 15** — Right of access | Confirm processing and provide metadata/copies on request. | • `exportKeyInventory({bool checkValidity = false})` returns a `ComplianceKeyInventory` (`generatedAtUtc`, `region`, `frameworks`, `biometricDataStoredByPlugin: false`, optional `maxKeyRetentionAdvisory`, and per-key non-secret `ComplianceKeyInventoryEntry` metadata: `aliasScope`, `exists`, `isValid`, `keyType`, `isHybridMode`, `decryptionAlgorithm`, `securityLevel`, `requiresAuthentication`, `unlockedDeviceRequired`, `invalidatedByBiometricEnrollment`, `allowsDeviceCredentials`, `hasAttestationChain`). No raw aliases, public/private keys, or attestation bytes are exported. | Combine the plugin inventory with backend records (registered public keys, enrollment dates, audit logs, consent history) to fulfill a full Art. 15 Data Subject Access Request (DSAR). |
+| **Art. 17** — Right to erasure | Delete personal data without undue delay when grounds apply. | • `eraseKeyData({String? keyAlias})` deletes a single key and returns a verified `DataErasureReceipt` (`scope: 'single'`).<br>• `eraseAllUserData({bool revokeConsent = true})` deletes all keys across all aliases, verifies `remainingKeyCount == 0` (`verifiedRemoved`), by default revokes all in-memory consent in this isolate **before** inventory or deletion (even on failure), and returns a `DataErasureReceipt` (`scope: 'all'`).<br>• **Native erasure scope:**<br>&nbsp;&nbsp;– **Android:** Removes Keystore signers, master/wrap/binding keys, unlock receipts, EC wrapped/public files & `.tmp` files across `noBackupFilesDir` and legacy `filesDir`, plus X-Wing record, alias index, and `.tmp` files using symlink-safe chunked 4 KiB zero-overwrite (`deleteAllXWingFiles` wipes records before indexes; failed-write temp files are wiped in `writeDurably`).<br>&nbsp;&nbsp;– **iOS / macOS:** Enumerates and deletes ML-DSA, X-Wing, protected seeds (`XWingSeedStore.deleteAll()`), EC, and wrapped/legacy RSA Keychain items, verifies `keyAliases().isEmpty`, and runs `removeOrphanMetadata()` across `DomainState`, `InvalidationSetting`, `KeyMetadata`, and macOS `MLDSAKeyStore.markerServiceName`. Deliberately avoids blindly deleting unscoped items from the shared macOS login keychain.<br>&nbsp;&nbsp;– **Windows:** Deletes `kDefaultKeyName` (`BiometricSignatureKey`), any leftover `kTempPromptKeyName` (`BiometricSignatureTemp`) from `SimplePrompt` under `kTempPromptMutationKey`, and all validated named markers across HKCU and packaged `ApplicationData.LocalSettings` (keeping `__default__` readable and leaving the empty, zero-PII HKCU `Aliases` subkey to prevent concurrent registry deletion races). | Delete the user's registered public keys, challenges, enrollment records, and linked logs on the **backend** and any third-party processors; retry if `DataErasureReceipt.verifiedRemoved` is `false`. Note: on Android, older X-Wing digest-only remnants without an alias index cannot be enumerated by `listKeyAliases()` (delete by original alias if known). |
 | **Art. 25** — Data protection by design & by default | Embed privacy safeguards by default and minimize exposed data. | • `ComplianceConfig.forRegion(ComplianceRegion.eu)` enables `requireAuthentication`, `requireBiometricEnrollmentBinding`, `forbidLegacyRsaPkcs1`, `forbidPiiInMetadata`, `requireExplicitConsent`, and `preferHardwareKeyTypes` (`[mlDsa65, ecdsaP256, rsa3072, rsa2048]`).<br>• Policy checks apply defaults to omitted (`null`) fields on a **new** config copy without mutating caller objects, and reject explicit downgrades with `BiometricError.invalidInput` (`ComplianceAuditOutcome.policyBlocked`).<br>• `validateCreateKeys(...)` supports pre-flight compliance checks without prompting.<br>• Optional `forbidImmutableStringDecrypt` blocks `decrypt()` so callers must use mutable `decryptBytes()` / `withDecryptedBytes()`.<br>• Android stores new key files in `noBackupFilesDir` (`0600`, `fsync`); Apple sets `kSecAttrSynchronizable: false` and `ThisDeviceOnly`. | Initialize `BiometricSignature.initialize(...)` at app startup before any key call; set `android:allowBackup="false"` (or explicit `dataExtractionRules`), configure macOS `keychain-access-groups`, and consider enabling `forbidImmutableStringDecrypt: true` when decrypting sensitive data. |
 | **Art. 30** — Records of processing activities *(RoPA)* | Maintain records of processing categories, purposes, and safeguards. | • `ComplianceAuditSink` receives zero-PII `ComplianceAuditEvent` records (`timestampUtc`, `operation`, `region`, `frameworks`, `outcome`, `errorCode`, `aliasScope`, `policyRule`, `securityLevel`) with `toJson()`. Sink exceptions are isolated so logging errors never disrupt crypto or erasure. | Forward non-PII events to your governance/audit pipeline as appropriate and maintain formal Art. 30 RoPA documentation covering purposes, categories, recipients, retention, and safeguards. |
 | **Art. 32** — Security of processing | Risk-appropriate technical measures (encryption, resilience, testing). | • Modern asymmetric signing (`mlDsa65`/`mlDsa87`, `ecdsaP384`, `ecdsaP256`, `rsa3072`, `rsa2048`), RSA-OAEP / ECIES / X-Wing preview decryption, optional `requireHardwareBacked` and `unlockedDeviceRequired`, enrollment invalidation binding, best-effort memory wiping (`withDecryptedBytes`, `zeroizeBytes`, `memset_s`, `SecureZeroMemory`), compiler/linker hardening, and CycloneDX 1.5 SBOM generation. See [`PCI_DSS_COMPLIANCE.md`](PCI_DSS_COMPLIANCE.md#1-pci-dss-v401-requirement-mapping) and [`#2-cryptographic-inventory`](PCI_DSS_COMPLIANCE.md#2-cryptographic-inventory-pci-dss-v401-req-36-37-1233). | Enforce TLS 1.2+/1.3, server-side challenge-response verification, Android attestation chain validation, key rotation/revocation, app lockfiles, and regular security testing. |
@@ -112,7 +112,7 @@ Use these technical facts and residual risks when drafting your DPIA:
 1. **Data processed locally:** Asymmetric keys (hardware-backed where supported), wrapped software decryption keys/seeds (Android `noBackupFilesDir`, Apple Keychain `ThisDeviceOnly`), Windows Hello `KeyCredentialManager` entries, optional Android X.509 attestation chains, optional in-memory `BiometricConsentRecord`, and ephemeral payloads/signatures.
 2. **Data NOT processed by the plugin:** Raw fingerprints, face images/templates, voiceprints, iris scans, location, advertising IDs, or network telemetry.
 3. **Platform limitations to record in residual risk:**
-   - **Windows Hello:** Supports RSA-2048 only and does not expose TPM attestation; `requireHardwareBacked: true` returns `BiometricError.notSupported`. Full Windows MSVC/WinRT compilation of the `deleteAllKeys` temp-key fix was verified via cross-platform C++ tests (`tool/windows_alias_index_tests.cpp`) and requires MSVC/WinRT validation on a Windows build host.
+   - **Windows Hello** supports RSA-2048 only. It cannot confirm enrollment binding or hardware backing. Regional key creation fails preflight when binding is required. The portable `tool/windows_alias_index_tests.cpp` suite covers alias helpers only. The Windows CI job builds the full Explorer with MSVC and WinRT.
    - **Apple RSA keys:** Software keys wrapped by Secure Enclave ECIES (`securityLevel: software`). Prefer `[KeyType.mlDsa65, KeyType.ecdsaP256]` and compose `ComplianceFramework.pciDss` / `psd2Sca` where hardware backing is mandatory.
    - **Android 12–14 `unlockedDeviceRequired`:** Platform Keystore bugs can cause `passcodeNotSet` or delete keys when screen lock is removed (see [`PCI_DSS_COMPLIANCE.md`](PCI_DSS_COMPLIANCE.md#5-known-limitations)). That is why the baseline `eu` (`gdpr`) preset leaves `requireHardwareBacked` and `requireUnlockedDevice` `false` while letting integrators opt in via overlays (`pciDss`, `nist80063Aal3`, or `policyOverrides`).
    - **macOS Keychain without entitlement:** Falls back to legacy file-based Keychain without `keychain-access-groups`; `deleteAllKeys()` intentionally does not delete unscoped items from the shared login keychain.
@@ -125,75 +125,79 @@ Use these technical facts and residual risks when drafting your DPIA:
 
 ## 6. Hardened GDPR Integration Guide
 
+Call only `configureGdpr` at startup in each isolate using the plugin. Use an opaque
+account identifier. The host collects consent and persists the grant **before**
+enrollment. The verifier must return that account's current record for the requested
+purpose, version and region (`ComplianceRegion.eu` here). A local `recordConsent`
+call cannot override a configured verifier.
+
 ```dart
 import 'package:biometric_signature/biometric_signature.dart';
 
-Future<void> configureGdpr({
+void configureGdpr({
+  required String subjectId,
   required ConsentVerifier durableConsentVerifier,
   required ComplianceAuditSink auditSink,
-  bool requireStrongHardware = false,
-}) async {
-  // 1. Initialize once at app startup (EU-27, IS, LI, NO, EU, EEA all map to `eu`).
-  //    Compose `pciDss` or `psd2Sca` when hardware-backed keys are required.
+}) {
   BiometricSignature.initialize(
     ComplianceConfig.forRegionCode(
       'DE',
-      additionalFrameworks: requireStrongHardware
-          ? const <ComplianceFramework>{ComplianceFramework.psd2Sca}
-          : const <ComplianceFramework>{},
-      policyOverrides: const CompliancePolicy(
-        forbidImmutableStringDecrypt: true,
+      consentScope: ConsentScope(
+        purpose: 'device-key-authentication',
+        consentVersion: '2026-01',
+        pseudonymousSubjectId: subjectId,
       ),
+      policyOverrides: CompliancePolicy(forbidImmutableStringDecrypt: true),
       consentVerifier: durableConsentVerifier,
       auditSink: auditSink,
     ),
   );
+}
 
-  // 2. After showing your Art. 13 notice & obtaining explicit Art. 7/9 consent:
-  BiometricSignature.recordConsent(
-    BiometricConsentRecord(
-      consentVersion: '2026-01',
-      purpose: 'device-key-authentication',
-      region: ComplianceRegion.eu,
-      pseudonymousSubjectId: 'subj_9f81c2', // No emails or PANs allowed.
-      expiresAt: DateTime.now().toUtc().add(const Duration(days: 365)),
-    ),
-  );
-
-  final biometric = BiometricSignature();
-
-  // 3. Pre-flight check without prompting the user.
-  final check = biometric.validateCreateKeys(
-    keyAlias: 'auth_key_v1',
-    config: CreateKeysConfig(failIfExists: true),
-  );
-  if (!check.isCompliant) {
-    throw StateError('Non-compliant config: ${check.violations.first.ruleId}');
-  }
-
-  // 4. Create keys (policy fills omitted defaults: auth required, enrollment
-  //    binding enabled, preferred hardware key types order).
-  final created = await biometric.createKeys(
-    keyAlias: 'auth_key_v1',
-    config: CreateKeysConfig(failIfExists: true),
+// Call only after the user agrees and your verifier can read the grant.
+Future<void> enrollDevice(String newAlias) async {
+  final client = BiometricSignature();
+  final config = CreateKeysConfig(failIfExists: true);
+  final check = client.validateCreateKeys(keyAlias: newAlias, config: config);
+  if (!check.isCompliant) throw StateError(check.violations.first.ruleId);
+  final created = await client.createKeys(
+    keyAlias: newAlias,
+    config: config,
     promptMessage: 'Confirm biometric key setup',
   );
   if (created.code != BiometricError.success) {
-    throw StateError('Key creation failed: ${created.code.name}');
-  }
-
-  // 5. Art. 15 non-secret inventory export (combine with backend DSAR data).
-  final inventory = await biometric.exportKeyInventory(checkValidity: true);
-  // inventory.biometricDataStoredByPlugin is always false.
-  assert(!inventory.biometricDataStoredByPlugin);
-
-  // 6. Art. 17 erasure on account deletion or consent withdrawal.
-  final receipt = await biometric.eraseAllUserData(revokeConsent: true);
-  if (!receipt.verifiedRemoved) {
-    // Schedule retry and surface incomplete local cleanup.
-    throw StateError(
-      'Erasure incomplete: ${receipt.remainingKeyCount} keys remain',
-    );
+    throw StateError('Enrollment failed (${created.code?.name ?? "unknown"})');
   }
 }
+
+// This inventory covers the entire installation.
+Future<ComplianceKeyInventory> inspectInstallation() =>
+    BiometricSignature().exportKeyInventory(checkValidity: true);
+
+// Resolve the alias from the authenticated account's own records.
+Future<void> removeAccountKey(String alias, {required bool confirmed}) async {
+  if (!confirmed) return;
+  final receipt = await BiometricSignature().eraseKeyData(keyAlias: alias);
+  if (!receipt.verifiedRemoved) throw StateError('Key removal incomplete');
+}
+
+// Reserve this action for an explicit reset of ALL accounts.
+Future<void> resetInstallation({required bool confirmedForAllAccounts}) async {
+  if (!confirmedForAllAccounts) return;
+  final receipt = await BiometricSignature().eraseAllUserData();
+  if (!receipt.verifiedRemoved) throw StateError('Device reset incomplete');
+}
 ```
+
+Treat inspection, removal and reset as separate, authorized user actions. On a
+shared installation, keep a host-side account-to-alias mapping and remove only
+the affected account's aliases. Never share another account's inventory.
+`eraseKeyData` leaves consent intact. `eraseAllUserData` spans **every alias**,
+including the default key. By default it clears this isolate's grants before any
+I/O. Pass `revokeConsent: false` only when retaining them is intentional.
+
+Persist withdrawal in your own store first, then notify other isolates and call
+`BiometricSignature.revokeConsent` with the affected region, purpose and subject.
+Handle thrown inventory errors and incomplete receipts by retrying cleanup.
+Remove corresponding backend records separately. See the [regional guide](REGIONAL_COMPLIANCE.md)
+for worker initialization and existing key migration.

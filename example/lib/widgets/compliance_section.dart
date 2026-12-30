@@ -193,7 +193,7 @@ class _ConsentSubsection extends StatelessWidget {
                 ? 'Active policy blocks biometric operations until explicit '
                     'consent is recorded.'
                 : 'Consent is optional under the active policy, or can be '
-                    'recorded ahead of switching to a regulated region.',
+                    'recorded for this region.',
             style: theme.textTheme.bodySmall?.copyWith(
               color: theme.colorScheme.onSurfaceVariant,
             ),
@@ -245,7 +245,9 @@ class _PolicyRulesSubsection extends StatelessWidget {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        Text('Enforced policy rules', style: theme.textTheme.titleSmall),
+        Text('Requested policy rules', style: theme.textTheme.titleSmall),
+        const Text(
+            'Check the inventory for actual key properties. Windows Hello cannot confirm enrollment binding.'),
         const SizedBox(height: 6),
         for (final (label, enforced) in rules)
           Padding(
@@ -257,7 +259,7 @@ class _PolicyRulesSubsection extends StatelessWidget {
                 ),
                 const SizedBox(width: 8),
                 StatusChip(
-                  label: enforced ? 'Enforced' : 'Off',
+                  label: enforced ? 'Required' : 'Off',
                   kind: enforced ? StatusKind.success : StatusKind.neutral,
                   showIcon: false,
                 ),

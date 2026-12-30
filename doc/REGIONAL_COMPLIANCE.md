@@ -2,8 +2,8 @@
 
 > This guide documents the regional presets, ISO-3166 region mappings,
 > composable framework overlays, and custom policy API in
-> `biometric_signature` **14.3.0**. These controls provide technical guardrails
-> aligned to regional privacy and security standards; they do **not**
+> the **unreleased** development branch after `biometric_signature` 14.3.0. These controls provide technical guardrails
+> aligned to regional privacy and security standards. They do **not**
 > constitute legal advice or certify compliance in any jurisdiction.
 
 See [`GDPR_COMPLIANCE.md`](GDPR_COMPLIANCE.md) for the GDPR article-by-article
@@ -53,7 +53,7 @@ the PCI DSS v4.0.1 requirement mapping and cryptographic inventory, and
 - `forbidPiiInMetadata: true`
 - `requireExplicitConsent: true`
 - `preferHardwareKeyTypes: true` (supplies `[KeyType.mlDsa65, KeyType.ecdsaP256, KeyType.rsa3072, KeyType.rsa2048]` when `CreateKeysConfig.keyTypes` is `null`)
-- Leaves `requireHardwareBacked: false`, `requireUnlockedDevice: false`, `forbidDeviceCredentialsFallback: false`, and `forbidImmutableStringDecrypt: false` so baseline regional privacy policies work cleanly on Windows Hello and Android 12–14 without unintended breakage. Compose security overlays (`pciDss`, `psd2Sca`, `nist80063Aal3`, `samaCsf`, `hipaa`) or `policyOverrides` when stricter device guarantees are required.
+- Leaves `requireHardwareBacked: false`, `requireUnlockedDevice: false`, `forbidDeviceCredentialsFallback: false`, and `forbidImmutableStringDecrypt: false`. Enrollment binding still rules out keys that allow device credentials and platforms that cannot bind a key to the current enrollment. Compose security overlays (`pciDss`, `psd2Sca`, `nist80063Aal3`, `samaCsf`, `hipaa`) or `policyOverrides` when stricter device guarantees are required.
 
 ### Notable Subdivision & National Nuances
 
@@ -123,14 +123,38 @@ All 31 values of `ComplianceFramework` and their `CompliancePolicy.forFramework(
 
 *(Note: `forbidImmutableStringDecrypt` defaults to `false` in all presets and overlays. Enable it explicitly via `policyOverrides` or `copyWith` when you want to reject `decrypt()` and require `decryptBytes()` / `withDecryptedBytes()`.)*
 
-> **Platform trade-off:** Overlays that set `requireHardwareBacked: true`
-> (`pciDss`, `psd2Sca`, `nist80063Aal3`, `samaCsf`) fail closed on Windows Hello
-> (`BiometricError.notSupported`, because Windows Hello does not expose TPM
-> backing) and on Apple RSA keys (software keys wrapped by Secure Enclave).
-> Overlays that set `requireUnlockedDevice: true` (`pciDss`, `nist80063Aal3`,
-> `samaCsf`, `hipaa`) fail closed on Android API < 28 and inherit Android 12–14
-> Keystore caveats documented in
-> [`PCI_DSS_COMPLIANCE.md`](PCI_DSS_COMPLIANCE.md#5-known-limitations).
+### Deploying a stricter policy
+
+Apps that omit initialization and per-instance overrides retain the 14.3.0
+defaults. Rebuild the app with matching Dart and native code when upgrading.
+Enabling a policy never changes, deletes or silently replaces an existing key.
+
+- `validateCreateKeys` checks the proposed options. It neither verifies consent
+  nor inspects an existing key. Enrollment binding requires authentication and
+  rules out `useDeviceCredentials: true`. Incompatible options return
+  `invalidInput` before creation. Windows Hello cannot guarantee current-set
+  binding, so these presets reject key creation on Windows. Unrestricted
+  Windows clients can continue using Hello.
+- Both signing methods and both decryption methods check required properties
+  before key use. The bundled plugins check inside the native operation.
+  Android checks the wrapping key as well for hybrid keys. Third-party platform
+  implementations use a separate `getKeyInfo` check and must serialize changes
+  to the alias themselves. A software key cannot satisfy a hardware requirement.
+  This includes the plugin's wrapped Apple RSA keys.
+- Missing evidence or an incompatible key blocks use. Handle `notSupported` by
+  offering enrollment on a supported device with a **new alias** and
+  `failIfExists: true`. Verify the replacement with your server and migrate data
+  before retiring the old key. Erasure and inventory remain available even if
+  the key cannot be used. A missing key or unreadable inventory can also return
+  `keyNotFound` or `notAvailable`.
+- Android's unlocked-device setting needs API 28 or later. See the
+  [Android 12–14 limitations](PCI_DSS_COMPLIANCE.md#5-known-limitations).
+  Before [Android 36.1](https://developer.android.com/reference/android/security/keystore/KeyInfo#isUnlockedDeviceRequired())
+  the public getter is unavailable. For new keys that require an unlocked
+  device, the plugin attempts to store a local receipt in `noBackupFilesDir`
+  bound to the signing public key. It is removed
+  with the alias and provides no remote attestation. Keys without
+  sufficient evidence need rotation if this property becomes mandatory.
 
 ---
 
@@ -143,9 +167,13 @@ All 31 values of `ComplianceFramework` and their `CompliancePolicy.forFramework(
 3. **`maxKeyRetentionAdvisory`:** **Shortest non-null `Duration`** (`a <= b ? a : b`; if one is `null`, keeps the non-null one).
 
 `ComplianceConfig.forRegion(...)` and `ComplianceConfig.forRegionCode(...)` apply merges in order:
-1. Base policy for the region (or `ccpaCpra` / `bipa` for `US-CA` / `US-IL`).
-2. Each entry in `additionalFrameworks`.
-3. Optional `policyOverrides`.
+1. Base policy for the region or subdivision, including `US-CA`, `US-IL`, `AE-DIFC` and `AE-ADGM`.
+2. Optional `policyOverrides`.
+3. Each entry in `additionalFrameworks`.
+
+`CompliancePolicy` copies the caller's framework set into an immutable snapshot.
+Use `config.withOverlays(newSet)` to replace optional overlays. This preserves
+the original subdivision, overrides, consent settings and audit sink.
 
 Because merging is strictest-wins, passing `policyOverrides: CompliancePolicy(requireAuthentication: false)` **cannot** turn off a flag that the region or framework requires. Use `ComplianceConfig.custom(...)` with `copyWith(...)` only when you intentionally define a standalone policy (and document the risk decision with counsel/assessors).
 
@@ -165,53 +193,72 @@ Composing `ComplianceRegion.eu` with `{ComplianceFramework.pciDss, ComplianceFra
 
 ---
 
-## 4. Global & Per-Instance Configuration
+## 4. Isolate defaults, clients and consent
 
-### Global Initialization (Recommended)
-
-Call `BiometricSignature.initialize(...)` once during app startup before creating or using keys:
+A new [Dart isolate](https://docs.flutter.dev/perf/isolates#limitations-of-isolates)
+starts unrestricted. Its default config, audit sink and in-memory grants are
+independent. Route plugin work through one configured isolate or initialize
+**each** worker before its first call. In a spawned Flutter worker, pass the
+root isolate's `RootIsolateToken.instance!` and register the messenger first.
+Supply a verifier and sink that work in that isolate.
 
 ```dart
 import 'package:biometric_signature/biometric_signature.dart';
+import 'package:flutter/services.dart';
 
-void initCompliance(String isoRegionCode) {
+void initCompliance(String code, String subjectId, ConsentVerifier verify,
+    ComplianceAuditSink audit) {
   BiometricSignature.initialize(
     ComplianceConfig.forRegionCode(
-      isoRegionCode, // e.g. 'FR', 'GB', 'US-IL', 'CA-QC', 'BR', 'IN', 'SG', 'JP', 'KR', 'AU'
-      additionalFrameworks: const <ComplianceFramework>{
-        ComplianceFramework.pciDss,
-        ComplianceFramework.psd2Sca,
-      },
-      policyOverrides: const CompliancePolicy(
-        forbidImmutableStringDecrypt: true,
-        maxKeyRetentionAdvisory: Duration(days: 365),
+      code,
+      consentScope: ConsentScope(
+        purpose: 'payments',
+        consentVersion: 'v2',
+        pseudonymousSubjectId: subjectId,
       ),
-      auditSink: (event) {
-        // Zero-PII structured event: safe for operational telemetry.
-        // Never contains raw key aliases, payloads, signatures, or plaintext.
-        final json = event.toJson();
-        reportAuditEvent(json);
-      },
+      additionalFrameworks: const {ComplianceFramework.pciDss},
+      policyOverrides: CompliancePolicy(forbidImmutableStringDecrypt: true),
+      consentVerifier: verify,
+      auditSink: audit,
     ),
   );
 }
+
+void initWorker(RootIsolateToken token, String code, String subjectId,
+    ConsentVerifier verify, ComplianceAuditSink audit) {
+  BackgroundIsolateBinaryMessenger.ensureInitialized(token);
+  initCompliance(code, subjectId, verify, audit);
+}
 ```
 
-### Per-Instance Override
+`BiometricSignature()` reads the current default on each call. Use
+`BiometricSignature(complianceConfig: config)` for a client bound to a specific
+account or purpose. Retire those clients when the account changes. In tests,
+`BiometricSignature.resetCompliance()` clears local grants and restores the
+unrestricted default.
 
-```dart
-final strictClient = BiometricSignature(
-  complianceConfig: ComplianceConfig.forRegion(
-    ComplianceRegion.us,
-    additionalFrameworks: const <ComplianceFramework>{
-      ComplianceFramework.hipaa,
-      ComplianceFramework.nist80063Aal3,
-    },
-  ),
-);
-```
+### Choosing and withdrawing a grant
 
-When `complianceConfig` is omitted (`BiometricSignature()`), the instance dynamically reads `BiometricSignature.complianceConfig`. Use `BiometricSignature.resetCompliance()` in tests (`addTearDown`) to restore `ComplianceConfig.unrestricted` and clear in-memory consents.
+- The default `ConsentScope.authentication` uses purpose `auth`, an unscoped
+  subject and no version pin. For multiple accounts use opaque subject IDs.
+  Pin the notice version whenever a new notice requires fresh consent.
+- With a `consentVerifier`, the plugin consults **only** that callback. Check
+  `request.operation` and `request.frameworks` as needed, including subdivision
+  rules. Return a current record with an explicit matching region, purpose,
+  subject and required version. Exceptions, null and mismatches fail closed
+  with `invalidInput` and one `consentRequired` event, without exception text.
+- Without a verifier, call `recordConsent` only after an informed choice.
+  An omitted region binds to the current isolate's default at recording time.
+  The newest record for a region, purpose and subject replaces the previous
+  notice. Grants expire at `expiresAt` and disappear when the isolate exits.
+  `activeConsent` without a purpose is for display only.
+- Persist withdrawal in the authoritative store, then notify each live isolate.
+  Call `BiometricSignature.revokeConsent(region: region, purpose: 'payments',
+  pseudonymousSubjectId: subjectId)` there. Omitted filters match all values.
+  Withdrawal invalidates pending checks. It cannot cancel an operation already
+  dispatched to the OS. A verifier must also reject subsequent requests.
+  See the [GDPR integration](GDPR_COMPLIANCE.md#6-hardened-gdpr-integration-guide)
+  for the difference between removing one alias and resetting every account.
 
 ---
 
@@ -233,7 +280,7 @@ BiometricSignature.initialize(
     region: ComplianceRegion.singapore,
     policy: customPolicy,
     consentVerifier: (request) async {
-      // Look up durable consent matching request.region / request.frameworks / request.operation.
+      // Match the request scope and region, then check operation and frameworks.
       return loadValidConsentFromStore(request);
     },
     auditSink: (event) {
@@ -250,7 +297,7 @@ When the active configuration is not on the `unrestricted` fast path (`region ==
 
 1. **Defaults applied non-mutatingly:** Omitted (`null`) fields on `CreateKeysConfig`, `CreateSignatureConfig`, `DecryptConfig`, and `SimplePromptConfig` are populated on a **new copy** according to the active policy. Caller-owned config instances are never mutated.
 2. **Explicit downgrades fail closed:** Passing `false` for a required flag (e.g., `requireHardwareBacked: false` under `pciDss`), `true` for a forbidden flag (e.g., `useDeviceCredentials: true` under `psd2Sca`, `allowLegacyRsaPkcs1: true` under any privacy/security preset), or calling `decrypt()` when `forbidImmutableStringDecrypt: true` returns `BiometricError.invalidInput` before prompting and emits `ComplianceAuditOutcome.policyBlocked` with the matching `policyRule`.
-3. **Metadata PII blocking:** When `forbidPiiInMetadata: true`, email addresses and Luhn-valid 13–19 digit PAN-like sequences (bounded away from adjacent ASCII letters/digits) in `keyAlias` or prompt strings fail closed with `BiometricError.invalidInput` (`policyRule: 'forbidPiiInMetadata'`).
-4. **Consent gating:** When `requireExplicitConsent: true`, operations check `consentVerifier` (if provided) or `BiometricSignature.activeConsent()`, rejecting missing or expired records with `BiometricError.invalidInput` (`ComplianceAuditOutcome.consentRequired`, `policyRule: 'requireExplicitConsent'`).
-5. **Pre-flight validation:** Call `biometricSignature.validateCreateKeys(...)` to inspect `ComplianceValidationResult` (`isCompliant`, `violations`, `resolvedConfig`) without prompting or invoking native code.
+3. **Metadata screening** covers common internationalized email addresses and bounded, Luhn-valid 13–19 ASCII digit card patterns in aliases and prompts, including a card followed by a separate quantity. These heuristics can miss obfuscated data and flag innocent numbers. Keep personal data out of all metadata. Subject IDs are also screened when created.
+4. **Consent** follows the matching rules in section 4. The plugin snapshots request options, lists and byte buffers before asynchronous verification.
+5. **Preflight** reports proposed settings in `resolvedConfig`. Check `getKeyInfo` for stored properties. A missing property is unknown.
 6. **Zero-PII audit events:** Every gated operation plus `deleteKeys`, `deleteAllKeys`, `eraseKeyData`, `eraseAllData`, `exportInventory`, `recordConsent`, and `revokeConsent` emits a `ComplianceAuditEvent` containing `timestampUtc`, `operation`, `region`, `frameworks`, `outcome`, optional `errorCode`, optional `aliasScope` (`'default'` or `'named'`), optional `policyRule`, and optional `securityLevel`.

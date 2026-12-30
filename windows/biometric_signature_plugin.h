@@ -2,7 +2,7 @@
 #define FLUTTER_PLUGIN_BIOMETRIC_SIGNATURE_PLUGIN_H_
 
 #include <flutter/plugin_registrar_windows.h>
-#include "messages.g.h"
+#include "messages.h"
 
 #include <memory>
 #include <string>

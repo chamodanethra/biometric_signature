@@ -1161,6 +1161,9 @@ class SoftwareBiometricPlatform extends BiometricSignaturePlatform {
       attestationCertificateChain: key.attestationChain,
       securityLevel: _securityLevelFor(key),
       requiresAuthentication: key.requireAuthentication,
+      unlockedDeviceRequired: key.unlockedDeviceRequired ||
+          simulatedPlatform == DevicePlatform.windows ||
+          (simulatedPlatform.isApple && key.requireAuthentication),
       invalidatedByBiometricEnrollment: policyApplies
           ? key.invalidatedByEnrollment && !key.useDeviceCredentials
           : null,

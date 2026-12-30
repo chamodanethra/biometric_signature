@@ -188,19 +188,33 @@ Any of these can have an **X-Wing decryption key** beside it (created with `Decr
 establish PCI DSS, GDPR, or other regulatory compliance for an application or
 its operating environment.
 
-Opt in to process-wide regional presets and composable security overlays at
-startup (behavior is unchanged when uninitialized):
+**Unreleased after 14.3.0.** Regional policies are optional. Existing clients
+keep their defaults until they opt in. Initialize each isolate that uses the
+plugin, or route calls through one configured isolate.
 
 ```dart
-BiometricSignature.initialize(
-  ComplianceConfig.forRegionCode(
-    'EU', // EU-27/EEA, GB, CH, US/US-*, CA/CA-QC, BR, IN, SG, JP, KR, AU
-    additionalFrameworks: const <ComplianceFramework>{
-      ComplianceFramework.pciDss,
-    },
-  ),
-);
+void configurePayments(String subjectId, ConsentVerifier verifyGrant) {
+  BiometricSignature.initialize(
+    ComplianceConfig.forRegionCode(
+      'EU',
+      additionalFrameworks: const {ComplianceFramework.pciDss},
+      consentScope: ConsentScope(
+        purpose: 'payments',
+        consentVersion: 'v1',
+        pseudonymousSubjectId: subjectId,
+      ),
+      consentVerifier: verifyGrant,
+    ),
+  );
+}
 ```
+
+Obtain and persist consent before enrollment. The verifier must return a current
+record for the matching region, purpose, account and notice. Without a verifier,
+`recordConsent` stores a grant in the current isolate only. Existing keys must
+meet the active policy before signing or decryption. Plan for key rotation and
+check [platform limits](doc/REGIONAL_COMPLIANCE.md#deploying-a-stricter-policy)
+before enabling a preset.
 
 - **[`doc/PCI_DSS_COMPLIANCE.md`](doc/PCI_DSS_COMPLIANCE.md)** — PCI DSS
   v4.0.1 requirement mapping, cryptographic and software inventories,
@@ -2447,3 +2461,18 @@ Then check these changes:
   from `0–9`, `A–F` and `a–f`. Use at most 65,535 bytes for `DecryptConfig.info`.
 - Invalid input returns `invalidInput` before a prompt. Handle failures by
   error code because native error messages now omit more internal details.
+
+#### Opting into regional policies after 14.3.0 (unreleased)
+
+Rebuild the app so the Dart and native message definitions match. Existing
+key aliases, storage formats and default client behavior remain supported.
+If you used an earlier build of this branch, remove `const` from calls to
+`CompliancePolicy(...)`. The constructor now copies its framework set.
+
+Before enabling a preset, decide which isolates and accounts it covers,
+configure the appropriate consent verifier, and check the properties of
+existing keys. A policy change never upgrades a key in place. Use a fresh
+alias with `failIfExists: true`, verify the replacement and migrate any data
+before deleting the old key. See the [regional guide](doc/REGIONAL_COMPLIANCE.md)
+for platform limits and the [GDPR example](doc/GDPR_COMPLIANCE.md#6-hardened-gdpr-integration-guide)
+for separate enrollment and removal actions.

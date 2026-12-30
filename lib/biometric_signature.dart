@@ -2,6 +2,8 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:typed_data';
 
+import 'package:flutter/foundation.dart'
+    show TargetPlatform, defaultTargetPlatform;
 import 'package:flutter/services.dart' show PlatformException;
 
 import 'biometric_signature_platform_interface.dart';
@@ -44,7 +46,11 @@ export 'src/compliance/compliance_audit.dart'
         ComplianceOperation;
 export 'src/compliance/compliance_config.dart' show ComplianceConfig;
 export 'src/compliance/compliance_consent.dart'
-    show BiometricConsentRecord, ConsentCheckRequest, ConsentVerifier;
+    show
+        BiometricConsentRecord,
+        ConsentCheckRequest,
+        ConsentScope,
+        ConsentVerifier;
 export 'src/compliance/compliance_policy.dart' show CompliancePolicy;
 export 'src/compliance/compliance_region.dart'
     show ComplianceFramework, ComplianceRegion;
@@ -74,12 +80,21 @@ void zeroizeBytes(Uint8List bytes) {
   }
 }
 
+typedef _AccessCheck = ({
+  ComplianceConfig config,
+  ComplianceOperation operation,
+  String? aliasScope,
+  int generation,
+  BiometricConsentRecord? grant,
+  BiometricError? keyFailure,
+});
+
 /// High-level API for interacting with the Biometric Signature plugin.
 class BiometricSignature {
   /// Creates a [BiometricSignature] client.
   ///
   /// When [complianceConfig] is omitted (`null`), the client dynamically reads
-  /// the process-wide [BiometricSignature.complianceConfig].
+  /// the isolate-local [BiometricSignature.complianceConfig].
   BiometricSignature({ComplianceConfig? complianceConfig})
       : _instanceComplianceConfig = complianceConfig;
 
@@ -87,79 +102,83 @@ class BiometricSignature {
 
   static ComplianceConfig _globalComplianceConfig =
       ComplianceConfig.unrestricted;
-  static final Map<String, BiometricConsentRecord> _consentsByPurpose =
-      <String, BiometricConsentRecord>{};
-  static String? _latestConsentPurpose;
+  // Each scope has at most one current notice. Replacing a record cannot
+  // resurrect its previous version on expiry or withdrawal.
+  static final _consents =
+      <(ComplianceRegion, String, String?), BiometricConsentRecord>{};
+  static int _revocationGeneration = 0;
 
-  /// Configures the process-wide compliance configuration for all instances
-  /// that do not supply a per-instance [ComplianceConfig].
+  /// Configures clients in this isolate that have no per-instance override.
+  /// Initialize each background isolate separately before using the plugin.
   static void initialize(ComplianceConfig config) {
     _globalComplianceConfig = config;
   }
 
-  /// The active process-wide compliance configuration.
+  /// The default configuration in the current isolate.
   static ComplianceConfig get complianceConfig => _globalComplianceConfig;
 
-  /// Resets the global compliance configuration to
-  /// [ComplianceConfig.unrestricted] and clears all in-memory consent records.
+  /// Restores unrestricted behavior and forgets this isolate's grants.
   static void resetCompliance() {
     _globalComplianceConfig = ComplianceConfig.unrestricted;
-    _consentsByPurpose.clear();
-    _latestConsentPurpose = null;
+    _consents.clear();
+    _revocationGeneration++;
   }
 
-  /// Records an explicit in-memory [BiometricConsentRecord], keyed by its
-  /// [BiometricConsentRecord.purpose].
+  /// Records permission for one purpose, subject and region. An omitted
+  /// region is bound to the current isolate's region at recording time.
   static void recordConsent(BiometricConsentRecord record) {
-    _consentsByPurpose[record.purpose] = record;
-    _latestConsentPurpose = record.purpose;
-    _emitAudit(
-      _globalComplianceConfig,
-      ComplianceOperation.recordConsent,
-      ComplianceAuditOutcome.succeeded,
+    final key = (
+      record.region ?? complianceConfig.region,
+      record.purpose,
+      record.pseudonymousSubjectId
     );
+    _consents.remove(key);
+    _consents[key] = record;
+    _emitAudit(complianceConfig, ComplianceOperation.recordConsent,
+        ComplianceAuditOutcome.succeeded);
   }
 
-  /// Revokes in-memory consent for [purpose], or all consent records when
-  /// [purpose] is `null`.
-  static void revokeConsent({String? purpose}) {
-    if (purpose == null) {
-      _consentsByPurpose.clear();
-      _latestConsentPurpose = null;
-    } else {
-      final key = purpose.trim();
-      _consentsByPurpose.remove(key);
-      if (_latestConsentPurpose == key) {
-        _latestConsentPurpose =
-            _consentsByPurpose.isEmpty ? null : _consentsByPurpose.keys.last;
-      }
-    }
-    _emitAudit(
-      _globalComplianceConfig,
-      ComplianceOperation.revokeConsent,
-      ComplianceAuditOutcome.succeeded,
-    );
+  /// Withdraws matching in-memory grants. Omitted filters match all values.
+  /// Also invalidate in-flight consent decisions. Durable verifiers must
+  /// separately honor withdrawal in their own store.
+  static void revokeConsent({
+    String? purpose,
+    ComplianceRegion? region,
+    String? pseudonymousSubjectId,
+  }) {
+    _revocationGeneration++;
+    _consents.removeWhere((key, _) =>
+        (region == null || region == key.$1) &&
+        (purpose == null || purpose.trim() == key.$2) &&
+        (pseudonymousSubjectId == null ||
+            pseudonymousSubjectId.trim() == key.$3));
+    _emitAudit(complianceConfig, ComplianceOperation.revokeConsent,
+        ComplianceAuditOutcome.succeeded);
   }
 
-  /// Returns the currently valid in-memory consent record for [purpose], or
-  /// the most recently recorded valid consent when [purpose] is `null`.
-  static BiometricConsentRecord? activeConsent({String? purpose}) {
+  /// Inspects the latest active grant in this region for this subject.
+  /// Omit [purpose] for display only. Operations always specify a purpose.
+  static BiometricConsentRecord? activeConsent({
+    String? purpose,
+    ComplianceRegion? region,
+    String? pseudonymousSubjectId,
+    String? consentVersion,
+  }) {
     final now = DateTime.now().toUtc();
+    final boundRegion = region ?? complianceConfig.region;
+    final subject = pseudonymousSubjectId?.trim();
+    bool valid(BiometricConsentRecord record) =>
+        (consentVersion == null ||
+            record.consentVersion == consentVersion.trim()) &&
+        record.isValidAt(now);
     if (purpose != null) {
-      final record = _consentsByPurpose[purpose.trim()];
-      return (record != null && record.isValidAt(now)) ? record : null;
+      final record = _consents[(boundRegion, purpose.trim(), subject)];
+      return record != null && valid(record) ? record : null;
     }
-    final latestKey = _latestConsentPurpose;
-    if (latestKey != null) {
-      final record = _consentsByPurpose[latestKey];
-      if (record != null && record.isValidAt(now)) {
-        return record;
-      }
-    }
-    for (final record in _consentsByPurpose.values.toList().reversed) {
-      if (record.isValidAt(now)) {
-        return record;
-      }
+    for (final entry in _consents.entries.toList().reversed) {
+      if (entry.key.$1 == boundRegion &&
+          entry.key.$3 == subject &&
+          valid(entry.value)) return entry.value;
     }
     return null;
   }
@@ -248,25 +267,164 @@ class BiometricSignature {
   static const String _consentRequiredMessage =
       'Explicit, valid biometric consent is required under active compliance policy';
 
-  static Future<bool> _hasValidConsent(
+  Future<_AccessCheck> _checkAccess(
+    ComplianceConfig cfg,
+    ComplianceOperation operation, {
+    String? keyAlias,
+    KeyUseRequirements? requirements,
+  }) async {
+    final generation = _revocationGeneration;
+    final scope = cfg.consentScope;
+    final verifier = cfg.consentVerifier;
+    BiometricConsentRecord? grant;
+    if (cfg.policy.requireExplicitConsent) {
+      if (verifier == null) {
+        grant = activeConsent(
+          purpose: scope.purpose,
+          region: cfg.region,
+          consentVersion: scope.consentVersion,
+          pseudonymousSubjectId: scope.pseudonymousSubjectId,
+        );
+      } else {
+        try {
+          grant = await verifier(ConsentCheckRequest(
+            region: cfg.region,
+            frameworks: cfg.policy.frameworks,
+            operation: operation.name,
+            purpose: scope.purpose,
+            consentVersion: scope.consentVersion,
+            pseudonymousSubjectId: scope.pseudonymousSubjectId,
+          ));
+        } catch (_) {
+          // Treat verifier errors like missing grants. Never expose the error.
+        }
+      }
+    }
+    BiometricError? keyFailure;
+    if (requirements != null &&
+        !BiometricSignaturePlatform.instance.checksKeyUseNatively &&
+        _consentIsCurrent(cfg, generation, grant)) {
+      keyFailure =
+          await _checkStoredKey(cfg, operation, keyAlias, requirements);
+    }
+    return (
+      config: cfg,
+      operation: operation,
+      aliasScope: operation == ComplianceOperation.simplePrompt
+          ? null
+          : _aliasScope(keyAlias),
+      generation: generation,
+      grant: grant,
+      keyFailure: keyFailure,
+    );
+  }
+
+  bool _consentIsCurrent(
+      ComplianceConfig cfg, int generation, BiometricConsentRecord? grant) {
+    if (!cfg.policy.requireExplicitConsent) return true;
+    if (generation != _revocationGeneration ||
+        !identical(_effectiveComplianceConfig, cfg) ||
+        grant == null ||
+        !cfg.consentScope.accepts(grant, DateTime.now().toUtc())) return false;
+    if (cfg.consentVerifier != null) return grant.region == cfg.region;
+    return identical(grant,
+        _consents[(cfg.region, grant.purpose, grant.pseudonymousSubjectId)]);
+  }
+
+  // Run synchronously after the last await, immediately before dispatch.
+  // A verifier or a third-party metadata read can outlive a withdrawal.
+  ({BiometricError code, String message})? _accessFailure(_AccessCheck check) {
+    if (check.keyFailure != null) {
+      return (
+        code: check.keyFailure!,
+        message: 'Required key properties could not be verified'
+      );
+    }
+    if (_consentIsCurrent(check.config, check.generation, check.grant)) {
+      return null;
+    }
+    _emitAudit(
+      check.config,
+      check.operation,
+      ComplianceAuditOutcome.consentRequired,
+      errorCode: BiometricError.invalidInput,
+      aliasScope: check.aliasScope,
+      policyRule: 'requireExplicitConsent',
+    );
+    return (
+      code: BiometricError.invalidInput,
+      message: _consentRequiredMessage
+    );
+  }
+
+  static KeyUseRequirements? _requirements(CompliancePolicy policy) {
+    if (!(policy.requireAuthentication ||
+        policy.requireHardwareBacked ||
+        policy.requireUnlockedDevice ||
+        policy.requireBiometricEnrollmentBinding ||
+        policy.forbidDeviceCredentialsFallback)) return null;
+    return KeyUseRequirements(
+      authentication: policy.requireAuthentication ||
+          policy.requireBiometricEnrollmentBinding,
+      hardware: policy.requireHardwareBacked,
+      unlocked: policy.requireUnlockedDevice,
+      enrollment: policy.requireBiometricEnrollmentBinding,
+      biometricOnly: policy.forbidDeviceCredentialsFallback,
+    );
+  }
+
+  // The bundled native implementations check the key under their operation
+  // lock. Older third-party platforms and test doubles only expose KeyInfo.
+  static Future<BiometricError?> _checkStoredKey(
     ComplianceConfig cfg,
     ComplianceOperation operation,
+    String? keyAlias,
+    KeyUseRequirements requirements,
   ) async {
-    if (!cfg.policy.requireExplicitConsent) {
-      return true;
+    final platform = BiometricSignaturePlatform.instance;
+    BiometricError? failure;
+    String? rule;
+    try {
+      final info = await platform.getKeyInfo(keyAlias, false, KeyFormat.base64);
+      if (info.exists == false) {
+        failure = BiometricError.keyNotFound;
+      } else if (info.exists != true) {
+        failure = BiometricError.notAvailable;
+      } else if (requirements.authentication &&
+          info.requiresAuthentication != true) {
+        rule = 'requireAuthentication';
+      } else if (requirements.hardware &&
+          (info.securityLevel == null ||
+              info.securityLevel == KeySecurityLevel.software)) {
+        rule = 'requireHardwareBacked';
+      } else if (requirements.unlocked && info.unlockedDeviceRequired != true) {
+        rule = 'requireUnlockedDevice';
+      } else if (requirements.enrollment &&
+          (info.invalidatedByBiometricEnrollment != true ||
+              info.allowsDeviceCredentials != false)) {
+        rule = 'requireBiometricEnrollmentBinding';
+      } else if (requirements.biometricOnly &&
+          info.allowsDeviceCredentials != false) {
+        rule = 'forbidDeviceCredentialsFallback';
+      }
+    } on PlatformException {
+      failure = BiometricError.notAvailable;
+    } on UnimplementedError {
+      failure = BiometricError.notSupported;
     }
-    final verifier = cfg.consentVerifier;
-    if (verifier != null) {
-      final record = await verifier(
-        ConsentCheckRequest(
-          region: cfg.region,
-          frameworks: cfg.policy.frameworks,
-          operation: operation.name,
-        ),
-      );
-      return record != null && record.isValidAt(DateTime.now().toUtc());
+    if (rule != null) failure = BiometricError.notSupported;
+    if (failure != null) {
+      _emitAudit(
+          cfg,
+          operation,
+          rule == null
+              ? ComplianceAuditOutcome.failed
+              : ComplianceAuditOutcome.policyBlocked,
+          errorCode: failure,
+          aliasScope: _aliasScope(keyAlias),
+          policyRule: rule);
     }
-    return activeConsent() != null;
+    return failure;
   }
 
   static ({
@@ -299,7 +457,8 @@ class BiometricSignature {
     }
 
     bool? requireAuthentication = config?.requireAuthentication;
-    if (policy.requireAuthentication) {
+    if (policy.requireAuthentication ||
+        policy.requireBiometricEnrollmentBinding) {
       if (requireAuthentication == false) {
         violations.add(
           ComplianceViolation(
@@ -351,7 +510,9 @@ class BiometricSignature {
 
     bool? setInvalidated = config?.setInvalidatedByBiometricEnrollment;
     if (policy.requireBiometricEnrollmentBinding) {
-      if (setInvalidated == false) {
+      if (setInvalidated == false ||
+          config?.useDeviceCredentials == true ||
+          defaultTargetPlatform == TargetPlatform.windows) {
         violations.add(
           ComplianceViolation(
             ruleId: 'requireBiometricEnrollmentBinding',
@@ -360,7 +521,7 @@ class BiometricSignature {
               (o) => o.requireBiometricEnrollmentBinding,
             ),
             message:
-                'setInvalidatedByBiometricEnrollment cannot be false under active compliance policy',
+                'Enrollment binding requires a supported biometric-only key without device credentials',
           ),
         );
       } else {
@@ -370,7 +531,8 @@ class BiometricSignature {
 
     bool? useDeviceCredentials = config?.useDeviceCredentials;
     if (policy.forbidDeviceCredentialsFallback) {
-      if (useDeviceCredentials == true) {
+      if (useDeviceCredentials == true ||
+          defaultTargetPlatform == TargetPlatform.windows) {
         violations.add(
           ComplianceViolation(
             ruleId: 'forbidDeviceCredentialsFallback',
@@ -379,7 +541,7 @@ class BiometricSignature {
               (o) => o.forbidDeviceCredentialsFallback,
             ),
             message:
-                'useDeviceCredentials cannot be true under active compliance policy',
+                'The active policy requires a platform and key without device credential fallback',
           ),
         );
       } else {
@@ -409,7 +571,9 @@ class BiometricSignature {
       cancelButtonText: config?.cancelButtonText,
       failIfExists: config?.failIfExists,
       requireAuthentication: requireAuthentication,
-      attestationChallenge: config?.attestationChallenge,
+      attestationChallenge: config?.attestationChallenge == null
+          ? null
+          : Uint8List.fromList(config!.attestationChallenge!),
       attestationMode: config?.attestationMode,
       fallbackButtonText: config?.fallbackButtonText,
       requireHardwareBacked: requireHardwareBacked,
@@ -436,13 +600,11 @@ class BiometricSignature {
       }
       allowDeviceCredentials ??= false;
     }
-    if (allowDeviceCredentials == config?.allowDeviceCredentials) {
-      return (ruleId: null, message: null, config: config);
-    }
     return (
       ruleId: null,
       message: null,
       config: CreateSignatureConfig(
+        keyUseRequirements: _requirements(policy),
         promptSubtitle: config?.promptSubtitle,
         promptDescription: config?.promptDescription,
         cancelButtonText: config?.cancelButtonText,
@@ -481,19 +643,16 @@ class BiometricSignature {
       }
       allowLegacyRsaPkcs1 ??= false;
     }
-    if (allowDeviceCredentials == config?.allowDeviceCredentials &&
-        allowLegacyRsaPkcs1 == config?.allowLegacyRsaPkcs1) {
-      return (ruleId: null, message: null, config: config);
-    }
     return (
       ruleId: null,
       message: null,
       config: DecryptConfig(
+        keyUseRequirements: _requirements(policy),
         promptSubtitle: config?.promptSubtitle,
         promptDescription: config?.promptDescription,
         cancelButtonText: config?.cancelButtonText,
         allowDeviceCredentials: allowDeviceCredentials,
-        info: config?.info,
+        info: config?.info == null ? null : Uint8List.fromList(config!.info!),
         fallbackButtonText: config?.fallbackButtonText,
         allowLegacyRsaPkcs1: allowLegacyRsaPkcs1,
       ),
@@ -507,18 +666,15 @@ class BiometricSignature {
   ) {
     bool? allowDeviceCredentials = config?.allowDeviceCredentials;
     if (policy.forbidDeviceCredentialsFallback) {
-      if (allowDeviceCredentials == true) {
+      if (allowDeviceCredentials == true ||
+          defaultTargetPlatform == TargetPlatform.windows) {
         return (
           ruleId: 'forbidDeviceCredentialsFallback',
-          message:
-              'allowDeviceCredentials cannot be true under active compliance policy',
+          message: 'The active policy requires a biometric-only prompt',
           config: null,
         );
       }
       allowDeviceCredentials ??= false;
-    }
-    if (allowDeviceCredentials == config?.allowDeviceCredentials) {
-      return (ruleId: null, message: null, config: config);
     }
     return (
       ruleId: null,
@@ -913,19 +1069,13 @@ class BiometricSignature {
           error: first.message,
         );
       }
-      if (!await _hasValidConsent(cfg, ComplianceOperation.createKeys)) {
-        _emitAudit(
-          cfg,
-          ComplianceOperation.createKeys,
-          ComplianceAuditOutcome.consentRequired,
-          errorCode: BiometricError.invalidInput,
-          aliasScope: aliasScope,
-          policyRule: 'requireExplicitConsent',
-        );
-        return KeyCreationResult(
-          code: BiometricError.invalidInput,
-          error: _consentRequiredMessage,
-        );
+      final failure = _accessFailure(await _checkAccess(
+        cfg,
+        ComplianceOperation.createKeys,
+        keyAlias: keyAlias,
+      ));
+      if (failure != null) {
+        return KeyCreationResult(code: failure.code, error: failure.message);
       }
       if (cfg.policy != CompliancePolicy.unrestricted) {
         effectiveConfig = evaluation.resolvedConfig;
@@ -1035,6 +1185,10 @@ class BiometricSignature {
         error: payloadError,
       );
     }
+    final resolved = fastPath
+        ? (ruleId: null, message: null, config: config)
+        : _resolveCreateSignatureConfig(cfg.policy, config);
+    config = resolved.config;
     final aliasError = _validateKeyAlias(keyAlias);
     if (aliasError != null) {
       final failure = await _legacyAliasError(keyAlias!, aliasError);
@@ -1085,7 +1239,6 @@ class BiometricSignature {
         error: _piiViolationMessage,
       );
     }
-    final resolved = _resolveCreateSignatureConfig(cfg.policy, config);
     if (resolved.ruleId != null) {
       _emitAudit(
         cfg,
@@ -1100,19 +1253,14 @@ class BiometricSignature {
         error: resolved.message,
       );
     }
-    if (!await _hasValidConsent(cfg, ComplianceOperation.createSignature)) {
-      _emitAudit(
-        cfg,
-        ComplianceOperation.createSignature,
-        ComplianceAuditOutcome.consentRequired,
-        errorCode: BiometricError.invalidInput,
-        aliasScope: aliasScope,
-        policyRule: 'requireExplicitConsent',
-      );
-      return SignatureResult(
-        code: BiometricError.invalidInput,
-        error: _consentRequiredMessage,
-      );
+    final failure = _accessFailure(await _checkAccess(
+      cfg,
+      ComplianceOperation.createSignature,
+      keyAlias: keyAlias,
+      requirements: resolved.config?.keyUseRequirements,
+    ));
+    if (failure != null) {
+      return SignatureResult(code: failure.code, error: failure.message);
     }
     try {
       final result = await BiometricSignaturePlatform.instance.createSignature(
@@ -1208,6 +1356,11 @@ class BiometricSignature {
         error: payloadError,
       );
     }
+    final resolved = fastPath
+        ? (ruleId: null, message: null, config: config)
+        : _resolveCreateSignatureConfig(cfg.policy, config);
+    config = resolved.config;
+    if (!fastPath) payload = Uint8List.fromList(payload);
     final aliasError = _validateKeyAlias(keyAlias);
     if (aliasError != null) {
       final failure = await _legacyAliasError(keyAlias!, aliasError);
@@ -1258,7 +1411,6 @@ class BiometricSignature {
         error: _piiViolationMessage,
       );
     }
-    final resolved = _resolveCreateSignatureConfig(cfg.policy, config);
     if (resolved.ruleId != null) {
       _emitAudit(
         cfg,
@@ -1273,22 +1425,14 @@ class BiometricSignature {
         error: resolved.message,
       );
     }
-    if (!await _hasValidConsent(
+    final failure = _accessFailure(await _checkAccess(
       cfg,
       ComplianceOperation.createSignatureFromBytes,
-    )) {
-      _emitAudit(
-        cfg,
-        ComplianceOperation.createSignatureFromBytes,
-        ComplianceAuditOutcome.consentRequired,
-        errorCode: BiometricError.invalidInput,
-        aliasScope: aliasScope,
-        policyRule: 'requireExplicitConsent',
-      );
-      return SignatureResult(
-        code: BiometricError.invalidInput,
-        error: _consentRequiredMessage,
-      );
+      keyAlias: keyAlias,
+      requirements: resolved.config?.keyUseRequirements,
+    ));
+    if (failure != null) {
+      return SignatureResult(code: failure.code, error: failure.message);
     }
     try {
       final result =
@@ -1409,6 +1553,10 @@ class BiometricSignature {
         error: 'info must be at most $_maxHpkeInfoBytes bytes',
       );
     }
+    final resolved = fastPath
+        ? (ruleId: null, message: null, config: config)
+        : _resolveDecryptConfig(cfg.policy, config);
+    config = resolved.config;
     final aliasError = _validateKeyAlias(keyAlias);
     if (aliasError != null) {
       final failure = await _legacyAliasError(keyAlias!, aliasError);
@@ -1473,7 +1621,6 @@ class BiometricSignature {
         error: _piiViolationMessage,
       );
     }
-    final resolved = _resolveDecryptConfig(cfg.policy, config);
     if (resolved.ruleId != null) {
       _emitAudit(
         cfg,
@@ -1488,19 +1635,14 @@ class BiometricSignature {
         error: resolved.message,
       );
     }
-    if (!await _hasValidConsent(cfg, ComplianceOperation.decrypt)) {
-      _emitAudit(
-        cfg,
-        ComplianceOperation.decrypt,
-        ComplianceAuditOutcome.consentRequired,
-        errorCode: BiometricError.invalidInput,
-        aliasScope: aliasScope,
-        policyRule: 'requireExplicitConsent',
-      );
-      return DecryptResult(
-        code: BiometricError.invalidInput,
-        error: _consentRequiredMessage,
-      );
+    final failure = _accessFailure(await _checkAccess(
+      cfg,
+      ComplianceOperation.decrypt,
+      keyAlias: keyAlias,
+      requirements: resolved.config?.keyUseRequirements,
+    ));
+    if (failure != null) {
+      return DecryptResult(code: failure.code, error: failure.message);
     }
     try {
       final result = await BiometricSignaturePlatform.instance.decrypt(
@@ -1619,6 +1761,11 @@ class BiometricSignature {
         error: 'info must be at most $_maxHpkeInfoBytes bytes',
       );
     }
+    final resolved = fastPath
+        ? (ruleId: null, message: null, config: config)
+        : _resolveDecryptConfig(cfg.policy, config);
+    config = resolved.config;
+    if (!fastPath) payload = Uint8List.fromList(payload);
     final aliasError = _validateKeyAlias(keyAlias);
     if (aliasError != null) {
       final failure = await _legacyAliasError(keyAlias!, aliasError);
@@ -1660,7 +1807,6 @@ class BiometricSignature {
           error: _piiViolationMessage,
         );
       }
-      final resolved = _resolveDecryptConfig(cfg.policy, config);
       if (resolved.ruleId != null) {
         _emitAudit(
           cfg,
@@ -1675,19 +1821,14 @@ class BiometricSignature {
           error: resolved.message,
         );
       }
-      if (!await _hasValidConsent(cfg, ComplianceOperation.decryptBytes)) {
-        _emitAudit(
-          cfg,
-          ComplianceOperation.decryptBytes,
-          ComplianceAuditOutcome.consentRequired,
-          errorCode: BiometricError.invalidInput,
-          aliasScope: aliasScope,
-          policyRule: 'requireExplicitConsent',
-        );
-        return DecryptResult(
-          code: BiometricError.invalidInput,
-          error: _consentRequiredMessage,
-        );
+      final failure = _accessFailure(await _checkAccess(
+        cfg,
+        ComplianceOperation.decryptBytes,
+        keyAlias: keyAlias,
+        requirements: resolved.config?.keyUseRequirements,
+      ));
+      if (failure != null) {
+        return DecryptResult(code: failure.code, error: failure.message);
       }
       effectiveConfig = resolved.config;
     }
@@ -1950,6 +2091,7 @@ class BiometricSignature {
             decryptionAlgorithm: info.decryptionAlgorithm,
             securityLevel: info.securityLevel,
             requiresAuthentication: info.requiresAuthentication,
+            unlockedDeviceRequired: info.unlockedDeviceRequired,
             invalidatedByBiometricEnrollment:
                 info.invalidatedByBiometricEnrollment,
             allowsDeviceCredentials: info.allowsDeviceCredentials,
@@ -2043,15 +2185,14 @@ class BiometricSignature {
     bool revokeConsent = true,
   }) async {
     final cfg = _effectiveComplianceConfig;
+    // Withdrawal must succeed even when inventory or deletion fails.
+    if (revokeConsent) BiometricSignature.revokeConsent();
     try {
       final priorAliases = await listKeyAliases();
       final deleteSucceeded =
           await BiometricSignaturePlatform.instance.deleteAllKeys();
       final remainingAliases = await listKeyAliases();
       final verifiedRemoved = deleteSucceeded && remainingAliases.isEmpty;
-      if (revokeConsent) {
-        BiometricSignature.revokeConsent();
-      }
       final receipt = DataErasureReceipt(
         erasedAtUtc: DateTime.now().toUtc(),
         region: cfg.region,
@@ -2279,19 +2420,13 @@ class BiometricSignature {
         error: resolved.message,
       );
     }
-    if (!await _hasValidConsent(cfg, ComplianceOperation.simplePrompt)) {
-      _emitAudit(
-        cfg,
-        ComplianceOperation.simplePrompt,
-        ComplianceAuditOutcome.consentRequired,
-        errorCode: BiometricError.invalidInput,
-        policyRule: 'requireExplicitConsent',
-      );
+    final failure = _accessFailure(await _checkAccess(
+      cfg,
+      ComplianceOperation.simplePrompt,
+    ));
+    if (failure != null) {
       return SimplePromptResult(
-        success: false,
-        code: BiometricError.invalidInput,
-        error: _consentRequiredMessage,
-      );
+          success: false, code: failure.code, error: failure.message);
     }
     try {
       final result = await BiometricSignaturePlatform.instance.simplePrompt(

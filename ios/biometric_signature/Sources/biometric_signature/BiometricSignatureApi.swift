@@ -785,6 +785,9 @@ struct KeyInfo: Hashable {
   /// iOS/macOS for keys created before version 11.1.0, which didn't record
   /// the setting.
   var allowsDeviceCredentials: Bool? = nil
+  /// Whether the platform can confirm the key requires an unlocked device.
+  /// Null when the setting is unknown.
+  var unlockedDeviceRequired: Bool? = nil
 
 
   // swift-format-ignore: AlwaysUseLowerCamelCase
@@ -801,6 +804,7 @@ struct KeyInfo: Hashable {
     let requiresAuthentication: Bool? = nilOrValue(pigeonVar_list[9])
     let invalidatedByBiometricEnrollment: Bool? = nilOrValue(pigeonVar_list[10])
     let allowsDeviceCredentials: Bool? = nilOrValue(pigeonVar_list[11])
+    let unlockedDeviceRequired: Bool? = nilOrValue(pigeonVar_list[12])
 
     return KeyInfo(
       exists: exists,
@@ -814,7 +818,8 @@ struct KeyInfo: Hashable {
       securityLevel: securityLevel,
       requiresAuthentication: requiresAuthentication,
       invalidatedByBiometricEnrollment: invalidatedByBiometricEnrollment,
-      allowsDeviceCredentials: allowsDeviceCredentials
+      allowsDeviceCredentials: allowsDeviceCredentials,
+      unlockedDeviceRequired: unlockedDeviceRequired
     )
   }
   func toList() -> [Any?] {
@@ -831,6 +836,7 @@ struct KeyInfo: Hashable {
       requiresAuthentication,
       invalidatedByBiometricEnrollment,
       allowsDeviceCredentials,
+      unlockedDeviceRequired,
     ]
   }
   static func == (lhs: KeyInfo, rhs: KeyInfo) -> Bool {
@@ -1131,6 +1137,8 @@ struct CreateSignatureConfig: Hashable {
   /// Apple requires a known biometric-only key and ignores this label during
   /// legacy RSA migration.
   var fallbackButtonText: String? = nil
+  /// Set by the compliance layer for checks inside the native key operation.
+  var keyUseRequirements: KeyUseRequirements? = nil
 
 
   // swift-format-ignore: AlwaysUseLowerCamelCase
@@ -1140,13 +1148,15 @@ struct CreateSignatureConfig: Hashable {
     let cancelButtonText: String? = nilOrValue(pigeonVar_list[2])
     let allowDeviceCredentials: Bool? = nilOrValue(pigeonVar_list[3])
     let fallbackButtonText: String? = nilOrValue(pigeonVar_list[4])
+    let keyUseRequirements: KeyUseRequirements? = nilOrValue(pigeonVar_list[5])
 
     return CreateSignatureConfig(
       promptSubtitle: promptSubtitle,
       promptDescription: promptDescription,
       cancelButtonText: cancelButtonText,
       allowDeviceCredentials: allowDeviceCredentials,
-      fallbackButtonText: fallbackButtonText
+      fallbackButtonText: fallbackButtonText,
+      keyUseRequirements: keyUseRequirements
     )
   }
   func toList() -> [Any?] {
@@ -1156,6 +1166,7 @@ struct CreateSignatureConfig: Hashable {
       cancelButtonText,
       allowDeviceCredentials,
       fallbackButtonText,
+      keyUseRequirements,
     ]
   }
   static func == (lhs: CreateSignatureConfig, rhs: CreateSignatureConfig) -> Bool {
@@ -1210,6 +1221,8 @@ struct DecryptConfig: Hashable {
   /// to `false`, RSAES-PKCS1-v1_5 decryption fallback is strictly disabled even
   /// for legacy keys, reducing exposure to padding-oracle attacks.
   var allowLegacyRsaPkcs1: Bool? = nil
+  /// Set by the compliance layer for checks inside the native key operation.
+  var keyUseRequirements: KeyUseRequirements? = nil
 
 
   // swift-format-ignore: AlwaysUseLowerCamelCase
@@ -1221,6 +1234,7 @@ struct DecryptConfig: Hashable {
     let info: FlutterStandardTypedData? = nilOrValue(pigeonVar_list[4])
     let fallbackButtonText: String? = nilOrValue(pigeonVar_list[5])
     let allowLegacyRsaPkcs1: Bool? = nilOrValue(pigeonVar_list[6])
+    let keyUseRequirements: KeyUseRequirements? = nilOrValue(pigeonVar_list[7])
 
     return DecryptConfig(
       promptSubtitle: promptSubtitle,
@@ -1229,7 +1243,8 @@ struct DecryptConfig: Hashable {
       allowDeviceCredentials: allowDeviceCredentials,
       info: info,
       fallbackButtonText: fallbackButtonText,
-      allowLegacyRsaPkcs1: allowLegacyRsaPkcs1
+      allowLegacyRsaPkcs1: allowLegacyRsaPkcs1,
+      keyUseRequirements: keyUseRequirements
     )
   }
   func toList() -> [Any?] {
@@ -1241,6 +1256,7 @@ struct DecryptConfig: Hashable {
       info,
       fallbackButtonText,
       allowLegacyRsaPkcs1,
+      keyUseRequirements,
     ]
   }
   static func == (lhs: DecryptConfig, rhs: DecryptConfig) -> Bool {
@@ -1378,6 +1394,50 @@ struct SimplePromptResult: Hashable {
   }
 }
 
+/// Opt-in checks on the stored key before signing or decrypting.
+/// A missing requirement object preserves the original native behavior.
+///
+/// Generated class from Pigeon that represents data sent in messages.
+struct KeyUseRequirements: Hashable {
+  var authentication: Bool
+  var hardware: Bool
+  var unlocked: Bool
+  var enrollment: Bool
+  var biometricOnly: Bool
+
+
+  // swift-format-ignore: AlwaysUseLowerCamelCase
+  static func fromList(_ pigeonVar_list: [Any?]) -> KeyUseRequirements? {
+    let authentication = pigeonVar_list[0] as! Bool
+    let hardware = pigeonVar_list[1] as! Bool
+    let unlocked = pigeonVar_list[2] as! Bool
+    let enrollment = pigeonVar_list[3] as! Bool
+    let biometricOnly = pigeonVar_list[4] as! Bool
+
+    return KeyUseRequirements(
+      authentication: authentication,
+      hardware: hardware,
+      unlocked: unlocked,
+      enrollment: enrollment,
+      biometricOnly: biometricOnly
+    )
+  }
+  func toList() -> [Any?] {
+    return [
+      authentication,
+      hardware,
+      unlocked,
+      enrollment,
+      biometricOnly,
+    ]
+  }
+  static func == (lhs: KeyUseRequirements, rhs: KeyUseRequirements) -> Bool {
+    return deepEqualsBiometricSignatureApi(lhs.toList(), rhs.toList())  }
+  func hash(into hasher: inout Hasher) {
+    deepHashBiometricSignatureApi(value: toList(), hasher: &hasher)
+  }
+}
+
 private class BiometricSignatureApiPigeonCodecReader: FlutterStandardReader {
   override func readValue(ofType type: UInt8) -> Any? {
     switch type {
@@ -1467,6 +1527,8 @@ private class BiometricSignatureApiPigeonCodecReader: FlutterStandardReader {
       return SimplePromptConfig.fromList(self.readValue() as! [Any?])
     case 149:
       return SimplePromptResult.fromList(self.readValue() as! [Any?])
+    case 150:
+      return KeyUseRequirements.fromList(self.readValue() as! [Any?])
     default:
       return super.readValue(ofType: type)
     }
@@ -1537,6 +1599,9 @@ private class BiometricSignatureApiPigeonCodecWriter: FlutterStandardWriter {
       super.writeValue(value.toList())
     } else if let value = value as? SimplePromptResult {
       super.writeByte(149)
+      super.writeValue(value.toList())
+    } else if let value = value as? KeyUseRequirements {
+      super.writeByte(150)
       super.writeValue(value.toList())
     } else {
       super.writeValue(value)

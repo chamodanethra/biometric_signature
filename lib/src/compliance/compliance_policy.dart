@@ -18,10 +18,10 @@ class CompliancePolicy {
   ];
 
   /// Default unrestricted policy preserving 100% legacy plugin behavior.
-  static const CompliancePolicy unrestricted = CompliancePolicy();
+  static final CompliancePolicy unrestricted = CompliancePolicy();
 
   /// Creates an immutable [CompliancePolicy].
-  const CompliancePolicy({
+  CompliancePolicy({
     this.requireAuthentication = false,
     this.requireHardwareBacked = false,
     this.requireUnlockedDevice = false,
@@ -34,7 +34,7 @@ class CompliancePolicy {
     this.preferHardwareKeyTypes = false,
     this.maxKeyRetentionAdvisory,
     Set<ComplianceFramework> frameworks = const <ComplianceFramework>{},
-  }) : _frameworks = frameworks;
+  }) : frameworks = Set<ComplianceFramework>.unmodifiable(frameworks);
 
   /// Requires user authentication (`CreateKeysConfig.requireAuthentication`).
   final bool requireAuthentication;
@@ -73,13 +73,8 @@ class CompliancePolicy {
   /// Advisory maximum key retention period (e.g. 3 years / 1095 days for BIPA).
   final Duration? maxKeyRetentionAdvisory;
 
-  final Set<ComplianceFramework> _frameworks;
-
-  /// Unmodifiable set of compliance frameworks represented by this policy.
-  Set<ComplianceFramework> get frameworks =>
-      Set<ComplianceFramework>.unmodifiable(
-        _frameworks,
-      );
+  /// Snapshot of the compliance frameworks represented by this policy.
+  final Set<ComplianceFramework> frameworks;
 
   /// Returns the baseline privacy preset for [region].
   factory CompliancePolicy.forRegion(ComplianceRegion region) {
@@ -129,9 +124,7 @@ class CompliancePolicy {
           forbidLegacyRsaPkcs1: true,
           forbidPiiInMetadata: true,
           preferHardwareKeyTypes: true,
-          frameworks: Set<ComplianceFramework>.unmodifiable(
-            const <ComplianceFramework>{ComplianceFramework.pciDss},
-          ),
+          frameworks: const <ComplianceFramework>{ComplianceFramework.pciDss},
         );
       case ComplianceFramework.psd2Sca:
         return CompliancePolicy(
@@ -141,9 +134,7 @@ class CompliancePolicy {
           forbidDeviceCredentialsFallback: true,
           forbidLegacyRsaPkcs1: true,
           preferHardwareKeyTypes: true,
-          frameworks: Set<ComplianceFramework>.unmodifiable(
-            const <ComplianceFramework>{ComplianceFramework.psd2Sca},
-          ),
+          frameworks: const <ComplianceFramework>{ComplianceFramework.psd2Sca},
         );
       case ComplianceFramework.nist80063Aal3:
         return CompliancePolicy(
@@ -154,9 +145,9 @@ class CompliancePolicy {
           forbidDeviceCredentialsFallback: true,
           forbidLegacyRsaPkcs1: true,
           preferHardwareKeyTypes: true,
-          frameworks: Set<ComplianceFramework>.unmodifiable(
-            const <ComplianceFramework>{ComplianceFramework.nist80063Aal3},
-          ),
+          frameworks: const <ComplianceFramework>{
+            ComplianceFramework.nist80063Aal3
+          },
         );
       case ComplianceFramework.hipaa:
         return CompliancePolicy(
@@ -166,9 +157,7 @@ class CompliancePolicy {
           forbidLegacyRsaPkcs1: true,
           forbidPiiInMetadata: true,
           preferHardwareKeyTypes: true,
-          frameworks: Set<ComplianceFramework>.unmodifiable(
-            const <ComplianceFramework>{ComplianceFramework.hipaa},
-          ),
+          frameworks: const <ComplianceFramework>{ComplianceFramework.hipaa},
         );
       case ComplianceFramework.samaCsf:
         return CompliancePolicy(
@@ -180,9 +169,7 @@ class CompliancePolicy {
           forbidLegacyRsaPkcs1: true,
           forbidPiiInMetadata: true,
           preferHardwareKeyTypes: true,
-          frameworks: Set<ComplianceFramework>.unmodifiable(
-            const <ComplianceFramework>{ComplianceFramework.samaCsf},
-          ),
+          frameworks: const <ComplianceFramework>{ComplianceFramework.samaCsf},
         );
       case ComplianceFramework.bipa:
         return _privacyBaseline(
@@ -234,7 +221,7 @@ class CompliancePolicy {
       requireExplicitConsent: true,
       preferHardwareKeyTypes: true,
       maxKeyRetentionAdvisory: maxKeyRetentionAdvisory,
-      frameworks: Set<ComplianceFramework>.unmodifiable(frameworks),
+      frameworks: frameworks,
     );
   }
 
@@ -279,9 +266,7 @@ class CompliancePolicy {
       maxKeyRetentionAdvisory: clearMaxKeyRetentionAdvisory
           ? null
           : (maxKeyRetentionAdvisory ?? this.maxKeyRetentionAdvisory),
-      frameworks: Set<ComplianceFramework>.unmodifiable(
-        frameworks ?? _frameworks,
-      ),
+      frameworks: frameworks ?? this.frameworks,
     );
   }
 
@@ -321,9 +306,7 @@ class CompliancePolicy {
       preferHardwareKeyTypes:
           preferHardwareKeyTypes || other.preferHardwareKeyTypes,
       maxKeyRetentionAdvisory: mergedRetention,
-      frameworks: Set<ComplianceFramework>.unmodifiable(
-        <ComplianceFramework>{..._frameworks, ...other._frameworks},
-      ),
+      frameworks: <ComplianceFramework>{...frameworks, ...other.frameworks},
     );
   }
 
@@ -350,10 +333,10 @@ class CompliancePolicy {
         maxKeyRetentionAdvisory != other.maxKeyRetentionAdvisory) {
       return false;
     }
-    if (_frameworks.length != other._frameworks.length) {
+    if (frameworks.length != other.frameworks.length) {
       return false;
     }
-    return _frameworks.containsAll(other._frameworks);
+    return frameworks.containsAll(other.frameworks);
   }
 
   @override
@@ -369,6 +352,6 @@ class CompliancePolicy {
         requireExplicitConsent,
         preferHardwareKeyTypes,
         maxKeyRetentionAdvisory,
-        Object.hashAllUnordered(_frameworks),
+        Object.hashAllUnordered(frameworks),
       );
 }

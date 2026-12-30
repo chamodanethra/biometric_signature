@@ -25,7 +25,15 @@ duration, arguments, every non-null result field, error code, and a runnable "Co
 snippet), **Compliance** (live zero-PII `ComplianceAuditEvent` feed), and **About**. When a
 regional policy other than `unrestricted` is active, a compact region badge appears in the app
 bar. Launch with a specific region preset using `--dart-define=COMPLIANCE_REGION=DE` (defaults
-to `EU`).
+to `EU`). Overlay toggles retain the original subdivision and its retention
+advisory. The displayed requirements are requested settings. Inspect the stored
+key in Inventory to see which properties the platform can confirm.
+
+The regional controls are unreleased after 14.3.0. Grant consent on the Device
+screen before enrollment under a privacy preset. The demo grant lives in this
+isolate only. For the original unrestricted flow, including Windows Hello
+without current-enrollment binding, use `--dart-define=COMPLIANCE_REGION=UNRESTRICTED`.
+A full reset removes every alias. See the [integration example](example.md#8-regional-compliance--gdpr).
 
 Controls that a platform ignores are tagged (for example *Android only*). On Windows, EC keys,
 decryption and attestation are disabled with an explanation, because Windows Hello keys are
