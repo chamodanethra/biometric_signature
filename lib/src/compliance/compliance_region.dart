@@ -69,6 +69,9 @@ enum ComplianceFramework {
 
   /// Saudi Central Bank (SAMA) Cyber Security Framework composable overlay.
   samaCsf,
+
+  /// South African Protection of Personal Information Act No. 4/2013 (POPIA).
+  popia,
 }
 
 /// Supported compliance regions mapped from ISO-3166-1 alpha-2 and selected
@@ -117,7 +120,10 @@ enum ComplianceRegion {
   uae,
 
   /// Saudi Arabia.
-  saudiArabia;
+  saudiArabia,
+
+  /// South Africa.
+  southAfrica;
 
   static const Set<String> _euEeaCodes = <String>{
     // EU-27
@@ -176,6 +182,8 @@ enum ComplianceRegion {
         return 'AE';
       case ComplianceRegion.saudiArabia:
         return 'SA';
+      case ComplianceRegion.southAfrica:
+        return 'ZA';
     }
   }
 
@@ -212,6 +220,8 @@ enum ComplianceRegion {
         return 'United Arab Emirates';
       case ComplianceRegion.saudiArabia:
         return 'Saudi Arabia';
+      case ComplianceRegion.southAfrica:
+        return 'South Africa';
     }
   }
 
@@ -253,6 +263,8 @@ enum ComplianceRegion {
         return const <ComplianceFramework>{ComplianceFramework.uaePdpl};
       case ComplianceRegion.saudiArabia:
         return const <ComplianceFramework>{ComplianceFramework.saudiPdpl};
+      case ComplianceRegion.southAfrica:
+        return const <ComplianceFramework>{ComplianceFramework.popia};
     }
   }
 
@@ -306,6 +318,9 @@ enum ComplianceRegion {
     }
     if (normalized == 'SA') {
       return ComplianceRegion.saudiArabia;
+    }
+    if (normalized == 'ZA') {
+      return ComplianceRegion.southAfrica;
     }
     if (normalized == 'UNRESTRICTED' ||
         normalized == 'GLOBAL' ||
