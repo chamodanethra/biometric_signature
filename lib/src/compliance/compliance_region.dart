@@ -97,6 +97,10 @@ enum ComplianceFramework {
   /// Turkish Law No. 6698 on the Protection of Personal Data (KVKK, including
   /// the 2024 amendments).
   kvkk,
+
+  /// Israeli Protection of Privacy Law 5741-1981 (including Amendment 13) and
+  /// Data Security Regulations 2017.
+  israelPpl,
 }
 
 /// Supported compliance regions mapped from ISO-3166-1 alpha-2 and selected
@@ -169,7 +173,10 @@ enum ComplianceRegion {
   hongKong,
 
   /// Turkey.
-  turkey;
+  turkey,
+
+  /// Israel.
+  israel;
 
   static const Set<String> _euEeaCodes = <String>{
     // EU-27
@@ -244,6 +251,8 @@ enum ComplianceRegion {
         return 'HK';
       case ComplianceRegion.turkey:
         return 'TR';
+      case ComplianceRegion.israel:
+        return 'IL';
     }
   }
 
@@ -296,6 +305,8 @@ enum ComplianceRegion {
         return 'Hong Kong';
       case ComplianceRegion.turkey:
         return 'Turkey';
+      case ComplianceRegion.israel:
+        return 'Israel';
     }
   }
 
@@ -353,6 +364,8 @@ enum ComplianceRegion {
         return const <ComplianceFramework>{ComplianceFramework.hkPdpo};
       case ComplianceRegion.turkey:
         return const <ComplianceFramework>{ComplianceFramework.kvkk};
+      case ComplianceRegion.israel:
+        return const <ComplianceFramework>{ComplianceFramework.israelPpl};
     }
   }
 
@@ -430,6 +443,9 @@ enum ComplianceRegion {
     }
     if (normalized == 'TR') {
       return ComplianceRegion.turkey;
+    }
+    if (normalized == 'IL') {
+      return ComplianceRegion.israel;
     }
     if (normalized == 'UNRESTRICTED' ||
         normalized == 'GLOBAL' ||

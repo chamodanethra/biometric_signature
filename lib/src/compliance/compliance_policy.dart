@@ -112,6 +112,7 @@ class CompliancePolicy {
       case ComplianceRegion.thailand:
       case ComplianceRegion.hongKong:
       case ComplianceRegion.turkey:
+      case ComplianceRegion.israel:
         return _privacyBaseline(frameworks: region.defaultFrameworks);
     }
   }
@@ -212,6 +213,7 @@ class CompliancePolicy {
       case ComplianceFramework.thailandPdpa:
       case ComplianceFramework.hkPdpo:
       case ComplianceFramework.kvkk:
+      case ComplianceFramework.israelPpl:
         return _privacyBaseline(frameworks: <ComplianceFramework>{framework});
     }
   }

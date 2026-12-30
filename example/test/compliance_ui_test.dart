@@ -382,6 +382,28 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
+  testWidgets('Israel region option updates config and badge', (tester) async {
+    await _pumpExplorer(tester);
+
+    await _selectRegion(tester, 'Israel (PPL)');
+    expect(
+      BiometricSignature.complianceConfig.region,
+      ComplianceRegion.israel,
+    );
+    expect(
+      BiometricSignature.complianceConfig.policy.frameworks,
+      {ComplianceFramework.israelPpl},
+    );
+    expect(
+      find.descendant(
+        of: find.byKey(const ValueKey('appbar.complianceRegionBadge')),
+        matching: find.text('IL'),
+      ),
+      findsOneWidget,
+    );
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('Art. 7 consent grant and withdraw gate regulated operations',
       (tester) async {
     await _pumpExplorer(tester);

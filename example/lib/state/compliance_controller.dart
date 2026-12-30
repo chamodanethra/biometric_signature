@@ -36,6 +36,7 @@ String complianceRegionLabel(ComplianceRegion region) => switch (region) {
       ComplianceRegion.thailand => 'Thailand (PDPA)',
       ComplianceRegion.hongKong => 'Hong Kong (PDPO)',
       ComplianceRegion.turkey => 'Turkey (KVKK)',
+      ComplianceRegion.israel => 'Israel (PPL)',
     };
 
 /// Display labels for compliance framework overlays and badges.
@@ -71,6 +72,7 @@ String complianceFrameworkLabel(ComplianceFramework framework) =>
       ComplianceFramework.thailandPdpa => 'Thailand PDPA',
       ComplianceFramework.hkPdpo => 'Hong Kong PDPO',
       ComplianceFramework.kvkk => 'KVKK',
+      ComplianceFramework.israelPpl => 'Israel PPL',
     };
 
 /// Manages live [ComplianceConfig] state, zero-PII audit events, GDPR Art. 7

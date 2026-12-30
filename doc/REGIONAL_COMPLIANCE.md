@@ -44,6 +44,7 @@ the PCI DSS v4.0.1 requirement mapping and cryptographic inventory, and
 | `thailand` | `TH` | `TH` | `thailandPdpa` | Privacy baseline\* | `null` |
 | `hongKong` | `HK` | `HK` | `hkPdpo` | Privacy baseline\* | `null` |
 | `turkey` | `TR` | `TR` | `kvkk` | Privacy baseline\* | `null` |
+| `israel` | `IL` | `IL` | `israelPpl` | Privacy baseline\* | `null` |
 
 \* **Privacy baseline** sets:
 - `requireAuthentication: true`
@@ -77,13 +78,14 @@ the PCI DSS v4.0.1 requirement mapping and cryptographic inventory, and
 - **Thailand (`TH` — PDPA B.E. 2562):** Maps to `ComplianceRegion.thailand` (`{thailandPdpa}`), aligned to Thailand's Personal Data Protection Act B.E. 2562 (2019). Under the PDPA, biometric data is sensitive personal data requiring explicit consent unless a statutory exemption applies (Sec. 26); the Act also covers data-subject access and erasure rights (Secs. 30–33) and appropriate security safeguards (Sec. 37). Host apps must evaluate PDPC sub-regulations, breach notification rules, and cross-border transfer requirements independently with legal counsel.
 - **Hong Kong (`HK` — PDPO):** Maps to `ComplianceRegion.hongKong` (`{hkPdpo}`), aligned to Hong Kong's Personal Data (Privacy) Ordinance (Cap. 486) and the PCPD's *Guidance on Collection and Use of Biometric Data* (distinct from mainland `CN` / PIPL). The six Data Protection Principles cover purpose/manner of collection (DPP1), accuracy/retention (DPP2), prescribed-consent use limits (DPP3), security safeguards (DPP4), transparency (DPP5), and access/correction (DPP6). Host apps must evaluate proportionality, alternative-means, and cross-border guidance independently with legal counsel.
 - **Turkey (`TR` — KVKK):** Maps to `ComplianceRegion.turkey` (`{kvkk}`), aligned to Turkey's Law No. 6698 on the Protection of Personal Data (*Kişisel Verilerin Korunması Kanunu*, including its 2024 amendments). Under KVKK, biometric data is special-category personal data requiring a valid legal condition such as explicit consent (Art. 6), alongside erasure/destruction duties (Art. 7), revised cross-border transfer mechanisms (Art. 9; the plugin itself performs zero network I/O and stores keys locally), and technical/administrative security measures (Art. 12). Host apps must evaluate VERBIS registration, Board decisions, and transfer safeguards independently with legal counsel.
+- **Israel (`IL` — PPL & Data Security Regulations):** Maps to `ComplianceRegion.israel` (`{israelPpl}`), aligned to Israel's Protection of Privacy Law, 5741-1981 (including Amendment 13) and the Protection of Privacy Regulations (Data Security), 5777-2017. Israel holds an EU GDPR adequacy decision; under Amendment 13 and the Data Security Regulations, biometric data is treated as specially sensitive information subject to heightened security-level classifications, access/erasure rights, and governance controls. Host apps must verify database-security tiering, DPO/notice duties, and PPA guidance independently with legal counsel.
 - **India (DPDP Act 2023), Brazil (LGPD), Singapore (PDPA), Japan (APPI), South Korea (PIPA), Australia (Privacy Act 1988 / APPs), Switzerland (FADP / revDSG), UK (UK GDPR):** All map to the privacy baseline with their respective `ComplianceFramework` tag so audit events, inventories, and erasure receipts record the active regime accurately. Verify local rules on explicit vs. deemed consent, data localization, retention, and regulatory notification independently with legal counsel.
 
 ---
 
 ## 2. Composable Framework Overlays (`ComplianceFramework`)
 
-All 30 values of `ComplianceFramework` and their `CompliancePolicy.forFramework(...)` flags:
+All 31 values of `ComplianceFramework` and their `CompliancePolicy.forFramework(...)` flags:
 
 | `ComplianceFramework` | Auth Req. | Hardware Backed | Unlocked Device | Enrollment Binding | No Device Cred. Fallback | No Legacy PKCS#1 | No String Decrypt | No PII in Metadata | Explicit Consent | Prefer HW KeyTypes | Retention Advisory |
 | --- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
@@ -112,6 +114,7 @@ All 30 values of `ComplianceFramework` and their `CompliancePolicy.forFramework(
 | `thailandPdpa` | Yes | — | — | Yes | — | Yes | — | Yes | Yes | Yes | — |
 | `hkPdpo` | Yes | — | — | Yes | — | Yes | — | Yes | Yes | Yes | — |
 | `kvkk` | Yes | — | — | Yes | — | Yes | — | Yes | Yes | Yes | — |
+| `israelPpl` | Yes | — | — | Yes | — | Yes | — | Yes | Yes | Yes | — |
 | **`pciDss`** | **Yes** | **Yes** | **Yes** | **Yes** | — | **Yes** | — | **Yes** | — | **Yes** | — |
 | **`psd2Sca`** | **Yes** | **Yes** | — | **Yes** | **Yes** | **Yes** | — | — | — | **Yes** | — |
 | **`nist80063Aal3`** | **Yes** | **Yes** | **Yes** | **Yes** | **Yes** | **Yes** | — | — | — | **Yes** | — |
