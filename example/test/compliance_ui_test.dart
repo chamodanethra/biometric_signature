@@ -360,6 +360,28 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
+  testWidgets('Turkey region option updates config and badge', (tester) async {
+    await _pumpExplorer(tester);
+
+    await _selectRegion(tester, 'Turkey (KVKK)');
+    expect(
+      BiometricSignature.complianceConfig.region,
+      ComplianceRegion.turkey,
+    );
+    expect(
+      BiometricSignature.complianceConfig.policy.frameworks,
+      {ComplianceFramework.kvkk},
+    );
+    expect(
+      find.descendant(
+        of: find.byKey(const ValueKey('appbar.complianceRegionBadge')),
+        matching: find.text('TR'),
+      ),
+      findsOneWidget,
+    );
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('Art. 7 consent grant and withdraw gate regulated operations',
       (tester) async {
     await _pumpExplorer(tester);

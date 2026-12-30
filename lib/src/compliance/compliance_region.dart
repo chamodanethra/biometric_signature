@@ -93,6 +93,10 @@ enum ComplianceFramework {
   /// Hong Kong Personal Data (Privacy) Ordinance (Cap. 486, PDPO) and PCPD
   /// Guidance on Collection and Use of Biometric Data.
   hkPdpo,
+
+  /// Turkish Law No. 6698 on the Protection of Personal Data (KVKK, including
+  /// the 2024 amendments).
+  kvkk,
 }
 
 /// Supported compliance regions mapped from ISO-3166-1 alpha-2 and selected
@@ -162,7 +166,10 @@ enum ComplianceRegion {
   thailand,
 
   /// Hong Kong (distinct from mainland China and Taiwan).
-  hongKong;
+  hongKong,
+
+  /// Turkey.
+  turkey;
 
   static const Set<String> _euEeaCodes = <String>{
     // EU-27
@@ -235,6 +242,8 @@ enum ComplianceRegion {
         return 'TH';
       case ComplianceRegion.hongKong:
         return 'HK';
+      case ComplianceRegion.turkey:
+        return 'TR';
     }
   }
 
@@ -285,6 +294,8 @@ enum ComplianceRegion {
         return 'Thailand';
       case ComplianceRegion.hongKong:
         return 'Hong Kong';
+      case ComplianceRegion.turkey:
+        return 'Turkey';
     }
   }
 
@@ -340,6 +351,8 @@ enum ComplianceRegion {
         return const <ComplianceFramework>{ComplianceFramework.thailandPdpa};
       case ComplianceRegion.hongKong:
         return const <ComplianceFramework>{ComplianceFramework.hkPdpo};
+      case ComplianceRegion.turkey:
+        return const <ComplianceFramework>{ComplianceFramework.kvkk};
     }
   }
 
@@ -414,6 +427,9 @@ enum ComplianceRegion {
     }
     if (normalized == 'HK') {
       return ComplianceRegion.hongKong;
+    }
+    if (normalized == 'TR') {
+      return ComplianceRegion.turkey;
     }
     if (normalized == 'UNRESTRICTED' ||
         normalized == 'GLOBAL' ||
