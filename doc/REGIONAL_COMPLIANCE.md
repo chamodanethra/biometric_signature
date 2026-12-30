@@ -39,6 +39,7 @@ the PCI DSS v4.0.1 requirement mapping and cryptographic inventory, and
 | `southAfrica` | `ZA` | `ZA` | `popia` | Privacy baseline\* | `null` |
 | `mexico` | `MX` | `MX` | `lfpdppp` | Privacy baseline\* | `null` |
 | `newZealand` | `NZ` | `NZ` | `nzPrivacyAct` | Privacy baseline\* | `null` |
+| `indonesia` | `ID` | `ID` | `indonesiaPdp` | Privacy baseline\* | `null` |
 
 \* **Privacy baseline** sets:
 - `requireAuthentication: true`
@@ -47,7 +48,7 @@ the PCI DSS v4.0.1 requirement mapping and cryptographic inventory, and
 - `forbidPiiInMetadata: true`
 - `requireExplicitConsent: true`
 - `preferHardwareKeyTypes: true` (supplies `[KeyType.mlDsa65, KeyType.ecdsaP256, KeyType.rsa3072, KeyType.rsa2048]` when `CreateKeysConfig.keyTypes` is `null`)
-- Leaves `requireHardwareBacked: false`, `requireUnlockedDevice: false`, `forbidDeviceCredentialsFallback: false`, and `forbidImmutableStringDecrypt: false` so baseline regional privacy policies work cleanly on Windows Hello and Android 12–14 without unintended breakage. Compose security overlays (`pciDss`, `psd2Sca`, `nist80063Aal3`, `hipaa`) or `policyOverrides` when stricter device guarantees are required.
+- Leaves `requireHardwareBacked: false`, `requireUnlockedDevice: false`, `forbidDeviceCredentialsFallback: false`, and `forbidImmutableStringDecrypt: false` so baseline regional privacy policies work cleanly on Windows Hello and Android 12–14 without unintended breakage. Compose security overlays (`pciDss`, `psd2Sca`, `nist80063Aal3`, `samaCsf`, `hipaa`) or `policyOverrides` when stricter device guarantees are required.
 
 ### Notable Subdivision & National Nuances
 
@@ -67,13 +68,14 @@ the PCI DSS v4.0.1 requirement mapping and cryptographic inventory, and
 - **South Africa (`ZA` — POPIA):** Maps to `ComplianceRegion.southAfrica` (`{popia}`), aligned to the Protection of Personal Information Act, 2013 (Act No. 4 of 2013). Under POPIA, biometric information is special personal information generally prohibited unless an exception such as consent or authorization applies (Secs. 26–27); the Act also covers retention/destruction (Sec. 14), security safeguards (Sec. 19), access/deletion rights (Secs. 23–24), and cross-border transfers (Sec. 72; the plugin performs zero network I/O and stores keys locally). Host apps must evaluate Information Regulator guidance and prior-authorization duties independently with legal counsel.
 - **Mexico (`MX` — LFPDPPP):** Maps to `ComplianceRegion.mexico` (`{lfpdppp}`), aligned to Mexico's Federal Law on Protection of Personal Data Held by Private Parties (*Ley Federal de Protección de Datos Personales en Posesión de los Particulares*, including its 2025 reform). Under LFPDPPP, biometric data may be treated as sensitive personal data requiring express consent and a clear privacy notice (*aviso de privacidad*), alongside security measures and ARCO rights (access, rectification, cancellation, and opposition) — host apps can support access, cancellation, and consent withdrawal workflows via `exportKeyInventory`, `eraseAllUserData`, and `revokeConsent`, while verifying notice, supervisory, and transfer obligations independently with counsel.
 - **New Zealand (`NZ` — Privacy Act 2020 & Biometric Processing Privacy Code 2025):** Maps to `ComplianceRegion.newZealand` (`{nzPrivacyAct}`). Alongside the Privacy Act 2020, New Zealand's Biometric Processing Privacy Code 2025 sets stricter biometric-specific expectations around necessity/proportionality, transparency/notice (Rule 3), storage and security safeguards (Rule 5), access (Rule 6), retention limits (Rule 9), and purpose limits (Rule 10). Because the plugin relies exclusively on OS-level hardware biometric verification and never accesses, stores, or exports raw biometric templates, host apps keep biometric processing isolated on-device — though they must still assess necessity, notice, alternative-means, and retention obligations independently with legal counsel.
+- **Indonesia (`ID` — UU PDP):** Maps to `ComplianceRegion.indonesia` (`{indonesiaPdp}`), aligned to Law No. 27 of 2022 on Personal Data Protection (*Undang-Undang Pelindungan Data Pribadi*). Under UU PDP, biometric data is specific personal data (Art. 4(2)) requiring a lawful basis such as explicit consent (Art. 20), technical and organizational security safeguards (Arts. 35–39), and erasure/destruction support (Arts. 43–44). Host apps must evaluate data protection impact assessments, DPO obligations, notification timelines, and cross-border transfer requirements independently with legal counsel.
 - **India (DPDP Act 2023), Brazil (LGPD), Singapore (PDPA), Japan (APPI), South Korea (PIPA), Australia (Privacy Act 1988 / APPs), Switzerland (FADP / revDSG), UK (UK GDPR):** All map to the privacy baseline with their respective `ComplianceFramework` tag so audit events, inventories, and erasure receipts record the active regime accurately. Verify local rules on explicit vs. deemed consent, data localization, retention, and regulatory notification independently with legal counsel.
 
 ---
 
 ## 2. Composable Framework Overlays (`ComplianceFramework`)
 
-All 25 values of `ComplianceFramework` and their `CompliancePolicy.forFramework(...)` flags:
+All 26 values of `ComplianceFramework` and their `CompliancePolicy.forFramework(...)` flags:
 
 | `ComplianceFramework` | Auth Req. | Hardware Backed | Unlocked Device | Enrollment Binding | No Device Cred. Fallback | No Legacy PKCS#1 | No String Decrypt | No PII in Metadata | Explicit Consent | Prefer HW KeyTypes | Retention Advisory |
 | --- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
@@ -97,6 +99,7 @@ All 25 values of `ComplianceFramework` and their `CompliancePolicy.forFramework(
 | `popia` | Yes | — | — | Yes | — | Yes | — | Yes | Yes | Yes | — |
 | `lfpdppp` | Yes | — | — | Yes | — | Yes | — | Yes | Yes | Yes | — |
 | `nzPrivacyAct` | Yes | — | — | Yes | — | Yes | — | Yes | Yes | Yes | — |
+| `indonesiaPdp` | Yes | — | — | Yes | — | Yes | — | Yes | Yes | Yes | — |
 | **`pciDss`** | **Yes** | **Yes** | **Yes** | **Yes** | — | **Yes** | — | **Yes** | — | **Yes** | — |
 | **`psd2Sca`** | **Yes** | **Yes** | — | **Yes** | **Yes** | **Yes** | — | — | — | **Yes** | — |
 | **`nist80063Aal3`** | **Yes** | **Yes** | **Yes** | **Yes** | **Yes** | **Yes** | — | — | — | **Yes** | — |

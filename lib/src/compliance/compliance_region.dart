@@ -79,6 +79,9 @@ enum ComplianceFramework {
 
   /// New Zealand Privacy Act 2020 and Biometric Processing Privacy Code 2025.
   nzPrivacyAct,
+
+  /// Indonesian Law No. 27 of 2022 on Personal Data Protection (UU PDP).
+  indonesiaPdp,
 }
 
 /// Supported compliance regions mapped from ISO-3166-1 alpha-2 and selected
@@ -136,7 +139,10 @@ enum ComplianceRegion {
   mexico,
 
   /// New Zealand.
-  newZealand;
+  newZealand,
+
+  /// Indonesia.
+  indonesia;
 
   static const Set<String> _euEeaCodes = <String>{
     // EU-27
@@ -201,6 +207,8 @@ enum ComplianceRegion {
         return 'MX';
       case ComplianceRegion.newZealand:
         return 'NZ';
+      case ComplianceRegion.indonesia:
+        return 'ID';
     }
   }
 
@@ -243,6 +251,8 @@ enum ComplianceRegion {
         return 'Mexico';
       case ComplianceRegion.newZealand:
         return 'New Zealand';
+      case ComplianceRegion.indonesia:
+        return 'Indonesia';
     }
   }
 
@@ -290,6 +300,8 @@ enum ComplianceRegion {
         return const <ComplianceFramework>{ComplianceFramework.lfpdppp};
       case ComplianceRegion.newZealand:
         return const <ComplianceFramework>{ComplianceFramework.nzPrivacyAct};
+      case ComplianceRegion.indonesia:
+        return const <ComplianceFramework>{ComplianceFramework.indonesiaPdp};
     }
   }
 
@@ -352,6 +364,9 @@ enum ComplianceRegion {
     }
     if (normalized == 'NZ') {
       return ComplianceRegion.newZealand;
+    }
+    if (normalized == 'ID') {
+      return ComplianceRegion.indonesia;
     }
     if (normalized == 'UNRESTRICTED' ||
         normalized == 'GLOBAL' ||

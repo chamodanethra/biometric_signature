@@ -254,6 +254,29 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
+  testWidgets('Indonesia region option updates config and badge',
+      (tester) async {
+    await _pumpExplorer(tester);
+
+    await _selectRegion(tester, 'Indonesia (PDP Law)');
+    expect(
+      BiometricSignature.complianceConfig.region,
+      ComplianceRegion.indonesia,
+    );
+    expect(
+      BiometricSignature.complianceConfig.policy.frameworks,
+      {ComplianceFramework.indonesiaPdp},
+    );
+    expect(
+      find.descendant(
+        of: find.byKey(const ValueKey('appbar.complianceRegionBadge')),
+        matching: find.text('ID'),
+      ),
+      findsOneWidget,
+    );
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('Art. 7 consent grant and withdraw gate regulated operations',
       (tester) async {
     await _pumpExplorer(tester);
