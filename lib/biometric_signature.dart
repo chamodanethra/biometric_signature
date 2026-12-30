@@ -124,27 +124,40 @@ class BiometricSignature {
     _revocationGeneration++;
   }
 
-  /// Records permission for one purpose, subject and region. An omitted
-  /// region is bound to the current isolate's region at recording time.
-  static void recordConsent(BiometricConsentRecord record) {
+  /// Records permission for one purpose, subject and region.
+  ///
+  /// For a client with its own configuration, pass the same [config] so the
+  /// event reaches that client's audit sink. Without it, the isolate default
+  /// is used. A record without a region is bound to the region of the
+  /// configuration used.
+  static void recordConsent(
+    BiometricConsentRecord record, {
+    ComplianceConfig? config,
+  }) {
+    final cfg = config ?? _globalComplianceConfig;
     final key = (
-      record.region ?? complianceConfig.region,
+      record.region ?? cfg.region,
       record.purpose,
       record.pseudonymousSubjectId
     );
     _consents.remove(key);
     _consents[key] = record;
-    _emitAudit(complianceConfig, ComplianceOperation.recordConsent,
+    _emitAudit(cfg, ComplianceOperation.recordConsent,
         ComplianceAuditOutcome.succeeded);
   }
 
   /// Withdraws matching in-memory grants. Omitted filters match all values.
   /// Also invalidate in-flight consent decisions. Durable verifiers must
   /// separately honor withdrawal in their own store.
+  ///
+  /// For a client with its own configuration, pass the same [config] so the
+  /// event reaches that client's audit sink. It only selects the audit
+  /// destination and never narrows which grants are withdrawn.
   static void revokeConsent({
     String? purpose,
     ComplianceRegion? region,
     String? pseudonymousSubjectId,
+    ComplianceConfig? config,
   }) {
     _revocationGeneration++;
     _consents.removeWhere((key, _) =>
@@ -152,8 +165,8 @@ class BiometricSignature {
         (purpose == null || purpose.trim() == key.$2) &&
         (pseudonymousSubjectId == null ||
             pseudonymousSubjectId.trim() == key.$3));
-    _emitAudit(complianceConfig, ComplianceOperation.revokeConsent,
-        ComplianceAuditOutcome.succeeded);
+    _emitAudit(config ?? _globalComplianceConfig,
+        ComplianceOperation.revokeConsent, ComplianceAuditOutcome.succeeded);
   }
 
   /// Inspects the latest active grant in this region for this subject.
@@ -2192,7 +2205,7 @@ class BiometricSignature {
   }) async {
     final cfg = _effectiveComplianceConfig;
     // Withdrawal must succeed even when inventory or deletion fails.
-    if (revokeConsent) BiometricSignature.revokeConsent();
+    if (revokeConsent) BiometricSignature.revokeConsent(config: cfg);
     try {
       final priorAliases = await listKeyAliases();
       final deleteSucceeded =

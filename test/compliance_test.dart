@@ -379,6 +379,74 @@ void main() {
           isNot(contains('account1')));
     });
 
+    test('consent events reach the sink of the client they belong to',
+        () async {
+      final global = <ComplianceAuditEvent>[];
+      final german = <ComplianceAuditEvent>[];
+      final indian = <ComplianceAuditEvent>[];
+      BiometricSignature.initialize(ComplianceConfig.forRegion(
+          ComplianceRegion.brazil,
+          auditSink: global.add));
+      ComplianceConfig account(
+              String code, String subject, ComplianceAuditSink sink) =>
+          ComplianceConfig.forRegionCode(code,
+              consentScope: ConsentScope(
+                  purpose: 'payments', pseudonymousSubjectId: subject),
+              auditSink: sink);
+      final de = account('DE', 'account-1', german.add);
+      final india = account('IN', 'account-2', indian.add);
+      BiometricConsentRecord consent(String subject) => BiometricConsentRecord(
+          consentVersion: 'v1',
+          purpose: 'payments',
+          pseudonymousSubjectId: subject);
+      BiometricConsentRecord? active(ComplianceConfig config) =>
+          BiometricSignature.activeConsent(
+              purpose: 'payments',
+              region: config.region,
+              pseudonymousSubjectId: config.consentScope.pseudonymousSubjectId);
+
+      BiometricSignature.recordConsent(consent('account-1'), config: de);
+      BiometricSignature.recordConsent(consent('account-2'), config: india);
+      expect(german.single.operation, ComplianceOperation.recordConsent);
+      expect(german.single.region, ComplianceRegion.eu);
+      expect(german.single.frameworks, {ComplianceFramework.gdpr});
+      expect(indian.single.region, ComplianceRegion.india);
+      // A record without a region binds to the client's region.
+      expect(active(de), isNotNull);
+      expect(active(india), isNotNull);
+
+      BiometricSignature.revokeConsent(
+          purpose: 'payments',
+          region: de.region,
+          pseudonymousSubjectId: 'account-1',
+          config: de);
+      expect(german.last.operation, ComplianceOperation.revokeConsent);
+      expect(indian, hasLength(1));
+      expect(active(de), isNull);
+      expect(active(india), isNotNull);
+
+      await BiometricSignature(complianceConfig: india).eraseAllUserData();
+      expect(indian.map((e) => e.operation), [
+        ComplianceOperation.recordConsent,
+        ComplianceOperation.revokeConsent,
+        ComplianceOperation.eraseAllData,
+      ]);
+      expect(global, isEmpty);
+
+      // The config picks the sink. Omitted filters still match every grant.
+      BiometricSignature.recordConsent(consent('account-2'), config: india);
+      BiometricSignature.revokeConsent(config: de);
+      expect(active(india), isNull);
+
+      // Without a config, the isolate default is still used.
+      BiometricSignature.recordConsent(consent('account-3'));
+      BiometricSignature.revokeConsent();
+      expect(global.map((e) => (e.operation, e.region)), [
+        (ComplianceOperation.recordConsent, ComplianceRegion.brazil),
+        (ComplianceOperation.revokeConsent, ComplianceRegion.brazil),
+      ]);
+    });
+
     test('records without a region are bound when recorded', () async {
       BiometricSignature.recordConsent(
           BiometricConsentRecord(consentVersion: 'v1', purpose: 'auth'));
