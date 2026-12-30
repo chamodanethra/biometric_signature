@@ -103,9 +103,10 @@ class BiometricSignature {
   static ComplianceConfig _globalComplianceConfig =
       ComplianceConfig.unrestricted;
   // Each scope has at most one current notice. Replacing a record cannot
-  // resurrect its previous version on expiry or withdrawal.
-  static final _consents =
-      <(ComplianceRegion, String, String?), BiometricConsentRecord>{};
+  // resurrect its previous version on expiry or withdrawal. Each grant keeps
+  // the configuration that recorded it, so its sink also hears the withdrawal.
+  static final _consents = <(ComplianceRegion, String, String?),
+      ({BiometricConsentRecord record, ComplianceConfig config})>{};
   static int _revocationGeneration = 0;
 
   /// Configures clients in this isolate that have no per-instance override.
@@ -129,7 +130,8 @@ class BiometricSignature {
   /// For a client with its own configuration, pass the same [config] so the
   /// event reaches that client's audit sink. Without it, the isolate default
   /// is used. A record without a region is bound to the region of the
-  /// configuration used.
+  /// configuration used. That configuration's sink also hears about the
+  /// withdrawal, whoever withdraws the grant.
   static void recordConsent(
     BiometricConsentRecord record, {
     ComplianceConfig? config,
@@ -141,7 +143,7 @@ class BiometricSignature {
       record.pseudonymousSubjectId
     );
     _consents.remove(key);
-    _consents[key] = record;
+    _consents[key] = (record: record, config: cfg);
     _emitAudit(cfg, ComplianceOperation.recordConsent,
         ComplianceAuditOutcome.succeeded);
   }
@@ -151,8 +153,12 @@ class BiometricSignature {
   /// separately honor withdrawal in their own store.
   ///
   /// For a client with its own configuration, pass the same [config] so the
-  /// event reaches that client's audit sink. It only selects the audit
-  /// destination and never narrows which grants are withdrawn.
+  /// event reaches that client's audit sink. Without it, the isolate default
+  /// is used. [config] never narrows which grants are withdrawn.
+  ///
+  /// The event also reaches every other configuration that recorded a
+  /// withdrawn grant. Without filters it always reaches the isolate default.
+  /// A sink that several configurations share hears once per region.
   static void revokeConsent({
     String? purpose,
     ComplianceRegion? region,
@@ -160,13 +166,27 @@ class BiometricSignature {
     ComplianceConfig? config,
   }) {
     _revocationGeneration++;
-    _consents.removeWhere((key, _) =>
-        (region == null || region == key.$1) &&
-        (purpose == null || purpose.trim() == key.$2) &&
-        (pseudonymousSubjectId == null ||
-            pseudonymousSubjectId.trim() == key.$3));
-    _emitAudit(config ?? _globalComplianceConfig,
-        ComplianceOperation.revokeConsent, ComplianceAuditOutcome.succeeded);
+    final concerned = [
+      config ?? _globalComplianceConfig,
+      if (purpose == null && region == null && pseudonymousSubjectId == null)
+        _globalComplianceConfig,
+    ];
+    _consents.removeWhere((key, grant) {
+      final withdrawn = (region == null || region == key.$1) &&
+          (purpose == null || purpose.trim() == key.$2) &&
+          (pseudonymousSubjectId == null ||
+              pseudonymousSubjectId.trim() == key.$3);
+      if (withdrawn) concerned.add(grant.config);
+      return withdrawn;
+    });
+    // Report only now that every grant is gone. A sink can call back in here.
+    final notified = <(ComplianceAuditSink?, ComplianceRegion)>{};
+    for (final cfg in concerned) {
+      if (notified.add((cfg.auditSink, cfg.region))) {
+        _emitAudit(cfg, ComplianceOperation.revokeConsent,
+            ComplianceAuditOutcome.succeeded);
+      }
+    }
   }
 
   /// Inspects the latest active grant in this region for this subject.
@@ -185,14 +205,14 @@ class BiometricSignature {
             record.consentVersion == consentVersion.trim()) &&
         record.isValidAt(now);
     if (purpose != null) {
-      final record = _consents[(boundRegion, purpose.trim(), subject)];
+      final record = _consents[(boundRegion, purpose.trim(), subject)]?.record;
       return record != null && valid(record) ? record : null;
     }
     for (final entry in _consents.entries.toList().reversed) {
       if (entry.key.$1 == boundRegion &&
           entry.key.$3 == subject &&
-          valid(entry.value)) {
-        return entry.value;
+          valid(entry.value.record)) {
+        return entry.value.record;
       }
     }
     return null;
@@ -344,8 +364,8 @@ class BiometricSignature {
       return false;
     }
     if (cfg.consentVerifier != null) return grant.region == cfg.region;
-    return identical(grant,
-        _consents[(cfg.region, grant.purpose, grant.pseudonymousSubjectId)]);
+    final key = (cfg.region, grant.purpose, grant.pseudonymousSubjectId);
+    return identical(grant, _consents[key]?.record);
   }
 
   // Run synchronously after the last await, immediately before dispatch.

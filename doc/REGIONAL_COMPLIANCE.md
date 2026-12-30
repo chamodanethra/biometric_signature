@@ -265,8 +265,12 @@ unrestricted default.
 - Persist withdrawal in the authoritative store, then notify each live isolate.
   Call `BiometricSignature.revokeConsent(region: region, purpose: 'payments',
   pseudonymousSubjectId: subjectId)` there. Omitted filters match all values.
-  Pass `config: config` as well for a client with its own configuration. It
-  selects the audit sink only and does not narrow which grants are withdrawn.
+  Pass `config: config` as well for a client with its own configuration, so the
+  event reaches its audit sink. It does not narrow which grants are withdrawn.
+  Every other configuration that recorded a withdrawn grant gets the event too,
+  and a call without filters always reaches the isolate default. Reuse one
+  configuration object per client. If you rebuild it with a new sink, the sink
+  that heard the grant is notified as well.
   Withdrawal invalidates pending checks. It cannot cancel an operation already
   dispatched to the OS. A verifier must also reject subsequent requests.
   See the [GDPR integration](GDPR_COMPLIANCE.md#6-hardened-gdpr-integration-guide)
@@ -312,4 +316,4 @@ When the active configuration is not on the `unrestricted` fast path (`region ==
 3. **Metadata screening** covers common internationalized email addresses and bounded, Luhn-valid 13–19 ASCII digit card patterns in aliases and prompts, including a card followed by a separate quantity. These heuristics can miss obfuscated data and flag innocent numbers. Keep personal data out of all metadata. Subject IDs are also screened when created.
 4. **Consent** follows the matching rules in section 4. The plugin snapshots request options, lists and byte buffers before asynchronous verification.
 5. **Preflight** reports proposed settings in `resolvedConfig`. Check `getKeyInfo` for stored properties. A missing property is unknown.
-6. **Zero-PII audit events:** Every gated operation plus `deleteKeys`, `deleteAllKeys`, `eraseKeyData`, `eraseAllData`, `exportInventory`, `recordConsent`, and `revokeConsent` emits a `ComplianceAuditEvent` containing `timestampUtc`, `operation`, `region`, `frameworks`, `outcome`, optional `errorCode`, optional `aliasScope` (`'default'` or `'named'`), optional `policyRule`, and optional `securityLevel`. Events go to the sink of the client's configuration. The static `recordConsent` and `revokeConsent` calls use the isolate default unless you pass `config`.
+6. **Zero-PII audit events:** Every gated operation plus `deleteKeys`, `deleteAllKeys`, `eraseKeyData`, `eraseAllData`, `exportInventory`, `recordConsent`, and `revokeConsent` emits a `ComplianceAuditEvent` containing `timestampUtc`, `operation`, `region`, `frameworks`, `outcome`, optional `errorCode`, optional `aliasScope` (`'default'` or `'named'`), optional `policyRule`, and optional `securityLevel`. Events go to the sink of the client's configuration. The static `recordConsent` and `revokeConsent` calls use the isolate default unless you pass `config`. A withdrawal, including the one made by `eraseAllUserData`, also reaches every other configuration that recorded a withdrawn grant.

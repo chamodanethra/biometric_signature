@@ -21,7 +21,7 @@ Before you opt in to a preset, check these points. The [regional guide](https://
 * `ComplianceConfig` selects a policy by region (`forRegion`, `forRegionCode`) or from your own rules (`custom`). There are 23 regional presets, and overlays for PCI DSS, PSD2, SAMA, HIPAA and NIST AAL3. Combining policies always keeps the stricter setting.
 * `BiometricSignature.initialize` sets the default policy for an isolate, and `BiometricSignature(complianceConfig: ...)` sets it for one client.
 * `recordConsent`, `revokeConsent` and `activeConsent` manage consent in memory, matched by region, purpose, account and notice version. A `ConsentVerifier` can read it from your own records instead. If the verifier fails, access is denied.
-* `ComplianceAuditSink` receives events without aliases, payloads or key material. Pass `config` to `recordConsent` and `revokeConsent` to send their events to a client with its own configuration.
+* `ComplianceAuditSink` receives events without aliases, payloads or key material. Pass `config` to `recordConsent` and `revokeConsent` to send their events to a client with its own configuration. A withdrawal also reaches every other configuration that recorded a withdrawn grant.
 * `validateCreateKeys` checks key options without creating a key. `exportKeyInventory` describes the stored keys without their aliases. `eraseKeyData` and `eraseAllUserData` delete keys and confirm that they are gone.
 * `KeyInfo.unlockedDeviceRequired` reports whether a key needs an unlocked device, or `null` if the platform can't tell. Before Android 36.1 it can only confirm keys created by 14.4.0 or later.
 

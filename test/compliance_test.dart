@@ -422,6 +422,7 @@ void main() {
           config: de);
       expect(german.last.operation, ComplianceOperation.revokeConsent);
       expect(indian, hasLength(1));
+      expect(global, isEmpty);
       expect(active(de), isNull);
       expect(active(india), isNotNull);
 
@@ -431,19 +432,118 @@ void main() {
         ComplianceOperation.revokeConsent,
         ComplianceOperation.eraseAllData,
       ]);
-      expect(global, isEmpty);
+      // The German grant was already withdrawn, so its sink hears nothing new.
+      expect(german, hasLength(2));
 
-      // The config picks the sink. Omitted filters still match every grant.
+      // The config never narrows a withdrawal. Omitted filters match all grants.
       BiometricSignature.recordConsent(consent('account-2'), config: india);
       BiometricSignature.revokeConsent(config: de);
       expect(active(india), isNull);
 
       // Without a config, the isolate default is still used.
+      global.clear();
       BiometricSignature.recordConsent(consent('account-3'));
       BiometricSignature.revokeConsent();
       expect(global.map((e) => (e.operation, e.region)), [
         (ComplianceOperation.recordConsent, ComplianceRegion.brazil),
         (ComplianceOperation.revokeConsent, ComplianceRegion.brazil),
+      ]);
+    });
+
+    test('withdrawing everything reaches every sink that heard a grant',
+        () async {
+      final heard = <String>[];
+      BiometricConsentRecord consent(String subject) => BiometricConsentRecord(
+          consentVersion: 'v1',
+          purpose: 'payments',
+          pseudonymousSubjectId: subject);
+      bool active(ComplianceRegion region, String subject) =>
+          BiometricSignature.activeConsent(
+              purpose: 'payments',
+              region: region,
+              pseudonymousSubjectId: subject) !=
+          null;
+      bool anyActive() =>
+          active(ComplianceRegion.brazil, 'account-1') ||
+          active(eu, 'account-2');
+      ComplianceAuditSink sink(String name) => (event) {
+            // Sinks only run once every grant is gone.
+            final early =
+                event.operation == ComplianceOperation.revokeConsent &&
+                    anyActive();
+            heard.add('$name ${event.operation.name} ${event.region.code}'
+                '${early ? ' too early' : ''}');
+            // One failing sink must not keep the event from the others.
+            throw StateError('sink failure');
+          };
+      BiometricSignature.initialize(
+          ComplianceConfig.forRegionCode('BR', auditSink: sink('default')));
+      final german =
+          ComplianceConfig.forRegionCode('DE', auditSink: sink('german'));
+      // This client has no sink of its own.
+      final silent = ComplianceConfig.forRegionCode('IN');
+      void recordBoth() {
+        BiometricSignature.recordConsent(consent('account-1'));
+        BiometricSignature.recordConsent(consent('account-2'), config: german);
+        expect(active(ComplianceRegion.brazil, 'account-1'), isTrue);
+        expect(active(eu, 'account-2'), isTrue);
+        heard.clear();
+      }
+
+      recordBoth();
+      await BiometricSignature(complianceConfig: silent).eraseAllUserData();
+      expect(anyActive(), isFalse);
+      expect(heard, ['default revokeConsent BR', 'german revokeConsent EU']);
+
+      recordBoth();
+      BiometricSignature.revokeConsent(config: silent);
+      expect(anyActive(), isFalse);
+      expect(heard, ['default revokeConsent BR', 'german revokeConsent EU']);
+
+      // The isolate default hears about it even if it recorded no grant.
+      heard.clear();
+      BiometricSignature.revokeConsent(config: silent);
+      expect(heard, ['default revokeConsent BR']);
+    });
+
+    test('a narrower withdrawal only reaches the sinks it concerns', () {
+      final heard = <String>[];
+      ComplianceAuditSink sink(String name) => (event) =>
+          heard.add('$name ${event.operation.name} ${event.region.code}');
+      final shared = sink('shared');
+      BiometricSignature.initialize(
+          ComplianceConfig.forRegionCode('BR', auditSink: sink('default')));
+      final german = ComplianceConfig.forRegionCode('DE', auditSink: shared);
+      final french = ComplianceConfig.forRegionCode('FR', auditSink: shared);
+      final indian = ComplianceConfig.forRegionCode('IN', auditSink: shared);
+      final japanese =
+          ComplianceConfig.forRegionCode('JP', auditSink: sink('japanese'));
+      void record(ComplianceConfig config, String subject) =>
+          BiometricSignature.recordConsent(
+              BiometricConsentRecord(
+                  consentVersion: 'v1',
+                  purpose: 'payments',
+                  pseudonymousSubjectId: subject),
+              config: config);
+
+      record(german, 'account-1');
+      record(french, 'account-2');
+      record(indian, 'account-3');
+      record(japanese, 'account-4');
+      heard.clear();
+
+      // Another client withdraws one grant. Its owner hears about it too.
+      BiometricSignature.revokeConsent(
+          pseudonymousSubjectId: 'account-1', config: japanese);
+      expect(heard, ['japanese revokeConsent JP', 'shared revokeConsent EU']);
+
+      // A shared sink hears once per region, not once per grant.
+      heard.clear();
+      BiometricSignature.revokeConsent(purpose: 'payments', config: german);
+      expect(heard, [
+        'shared revokeConsent EU',
+        'shared revokeConsent IN',
+        'japanese revokeConsent JP',
       ]);
     });
 
