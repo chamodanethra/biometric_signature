@@ -442,4 +442,29 @@ class TracedApi {
           config: config,
         ),
       );
+
+  /// See [BiometricSignature.exportKeyInventory].
+  Future<ComplianceKeyInventory> exportKeyInventory({
+    bool checkValidity = false,
+  }) =>
+      _trace(
+        method: 'exportKeyInventory',
+        resultType: 'ComplianceKeyInventory',
+        args: _args({'checkValidity': BoolArg(checkValidity)}),
+        run: () => _api.exportKeyInventory(checkValidity: checkValidity),
+      );
+
+  /// See [BiometricSignature.eraseAllUserData].
+  Future<DataErasureReceipt> eraseAllUserData({
+    bool revokeConsent = true,
+  }) =>
+      _changingKeys(
+        all: true,
+        () => _trace(
+          method: 'eraseAllUserData',
+          resultType: 'DataErasureReceipt',
+          args: _args({'revokeConsent': BoolArg(revokeConsent)}),
+          run: () => _api.eraseAllUserData(revokeConsent: revokeConsent),
+        ),
+      );
 }

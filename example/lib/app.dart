@@ -12,6 +12,7 @@ import 'screens/sign_screen.dart';
 import 'state/explorer_state.dart';
 import 'version.dart';
 import 'widgets/call_log_view.dart';
+import 'widgets/compliance_audit_view.dart';
 import 'widgets/form_widgets.dart';
 
 /// Width at which navigation moves from a bottom bar to a side rail.
@@ -90,11 +91,12 @@ class ExplorerHome extends StatelessWidget {
   Widget build(BuildContext context) {
     final state = ExplorerScope.of(context);
     return ListenableBuilder(
-      listenable: state,
+      listenable: Listenable.merge([state, state.compliance]),
       builder: (context, _) {
         final wide = MediaQuery.sizeOf(context).width >= wideLayoutBreakpoint;
         final destination = state.destination;
         final index = destination.index;
+        final complianceRegion = state.compliance.region;
         final body = KeyedSubtree(
           key: ValueKey('screen.${destination.name}'),
           child: _screenFor(destination),
@@ -104,6 +106,18 @@ class ExplorerHome extends StatelessWidget {
           consoleTooltip: 'Call log',
           consoleIcon: Icons.receipt_long,
           actions: [
+            if (complianceRegion != ComplianceRegion.unrestricted)
+              Padding(
+                padding: const EdgeInsets.only(right: 4),
+                child: Center(
+                  child: StatusChip(
+                    key: const ValueKey('appbar.complianceRegionBadge'),
+                    label: complianceRegion.code,
+                    kind: StatusKind.success,
+                    showIcon: false,
+                  ),
+                ),
+              ),
             Padding(
               padding: const EdgeInsets.symmetric(horizontal: 4),
               child: Center(
@@ -120,6 +134,13 @@ class ExplorerHome extends StatelessWidget {
               label: 'Calls',
               icon: Icons.receipt_long,
               builder: (context) => CallLogView(log: state.log),
+            ),
+            DevConsoleTab(
+              label: 'Compliance',
+              icon: Icons.verified_user_outlined,
+              builder: (context) => ComplianceAuditView(
+                controller: state.compliance,
+              ),
             ),
             DevConsoleTab(
               label: 'About',

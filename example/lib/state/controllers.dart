@@ -1,3 +1,4 @@
+export 'compliance_controller.dart';
 export 'controller_base.dart';
 export 'decrypt_controller.dart';
 export 'device_controller.dart';

@@ -214,6 +214,57 @@ switch (signed.code) {
 `getKeyInfo(keyAlias: ..., checkValidity: true)` reports missing (`exists: false`) and
 invalidated (`isValid: false`) keys without a prompt — call it on launch.
 
+## 8. Regional compliance & GDPR
+
+Configure a process-wide regional policy and optional framework overlays once at startup:
+
+```dart
+import 'package:biometric_signature/biometric_signature.dart';
+
+void main() {
+  WidgetsFlutterBinding.ensureInitialized();
+  const regionCode = String.fromEnvironment(
+    'COMPLIANCE_REGION',
+    defaultValue: 'EU',
+  );
+  BiometricSignature.initialize(
+    ComplianceConfig.forRegionCode(
+      regionCode,
+      additionalFrameworks: const {ComplianceFramework.pciDss},
+      auditSink: (event) {
+        // Zero-PII audit event (never contains raw aliases, keys, or payloads).
+        debugPrint(event.toJson().toString());
+      },
+    ),
+  );
+  runApp(const MyApp());
+}
+```
+
+Record explicit consent before regulated biometric operations, export a non-secret key
+inventory (GDPR Art. 15), and erase all plugin-managed keys with verification (GDPR Art. 17):
+
+```dart
+// GDPR Art. 7 explicit consent
+BiometricSignature.recordConsent(
+  BiometricConsentRecord(
+    consentVersion: 'v1',
+    purpose: 'biometric_authentication',
+    region: BiometricSignature.complianceConfig.region,
+  ),
+);
+
+final biometric = BiometricSignature();
+
+// GDPR Art. 15 non-secret key inventory
+final inventory = await biometric.exportKeyInventory();
+// inventory.biometricDataStoredByPlugin is always false.
+
+// GDPR Art. 17 verified erasure (also revokes in-memory consent by default)
+final receipt = await biometric.eraseAllUserData();
+// receipt.verifiedRemoved confirms post-deletion inventory is empty.
+```
+
 ## Scenario apps
 
 Each runs a mock server in-process so you can watch (and tamper with) what a backend checks.

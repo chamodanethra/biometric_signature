@@ -12,7 +12,7 @@ secrets), see the [scenario apps](#scenario-apps).
 
 | Screen | Plugin API | What to look at |
 |--------|------------|-----------------|
-| **Device** | `biometricAuthAvailable`, `isDeviceLockSet`, `supportedKeyTypes`, `supportedDecryptionAlgorithms` | `biometricStrength` (strong or weak, Android), every availability field, what `isDeviceLockSet` means on each platform, which key types and decryption algorithms this device can create keys for, and a capability matrix (key types, decryption, attestation, silent keys, invalidation, `authenticationType`). |
+| **Device** | `biometricAuthAvailable`, `isDeviceLockSet`, `supportedKeyTypes`, `supportedDecryptionAlgorithms`, `BiometricSignature.initialize`, `recordConsent`, `exportKeyInventory`, `eraseAllUserData` | `biometricStrength` (strong or weak, Android), every availability field, what `isDeviceLockSet` means on each platform, which key types and decryption algorithms this device can create keys for, interactive **Regional Compliance & GDPR** controls (region presets, PCI DSS / PSD2 SCA / NIST AAL3 overlays, Art. 7 consent, Art. 15 key inventory, Art. 17 verified erasure), and a capability matrix (key types, decryption, attestation, silent keys, invalidation, `authenticationType`). |
 | **Keys** | `createKeys` | Alias, `keyTypes` and `decryptionAlgorithms` as lists in order of preference (tap the six key types and the two algorithms in the order you want them; each key type says what it is on this platform), with a preview of the combination this device would create or a warning that it supports none. All four `KeyFormat`s (including how `publicKeyBytes` differs per platform) and every other `CreateKeysConfig` field: `requireAuthentication`, `enforceBiometric`, `useDeviceCredentials`, `setInvalidatedByBiometricEnrollment`, `failIfExists`, the prompt texts and `attestationChallenge` (none / 32 / 128 / 129 bytes — 129 shows `invalidInput`). On Android an attestation chain is inspected locally and can be copied as PEM. |
 | **Sign** | `createSignature`, `createSignatureFromBytes` | Text or byte payloads (random 32-byte nonce or hex), every `SignatureFormat` and `KeyFormat`, `CreateSignatureConfig`, `authenticationType`, and **Verify locally** against the returned key and the key recorded at creation (plus a tampered message that must fail). |
 | **Decrypt** | `decrypt`, `decryptBytes` | The encryption scheme is derived from the real key (`getKeyInfo`) and platform — Android hybrid ECIES, Apple ECIES, RSA-OAEP with the platform's MGF1 digest, or HPKE for an X-Wing key. Encrypt locally or paste ciphertext, pick the method and `PayloadFormat` (`raw` is base64-decoded natively), set `DecryptConfig` (including the HPKE `info`), and check the round trip. |
@@ -20,9 +20,12 @@ secrets), see the [scenario apps](#scenario-apps).
 | **Prompt** | `simplePrompt` | Every `SimplePromptConfig` field, including `biometricStrength.weak` and device credentials. To try `userFallback`, disable device credentials, set `fallbackButtonText`, run the prompt and tap the labeled button when offered. |
 | **Errors** | all 19 `BiometricError` codes | Meaning, recovery, platforms that emit each code and how to trigger it. One-tap triggers for `keyAlreadyExists`, `invalidInput`, `notSupported`, `keyNotFound` and `userCanceled`; walkthroughs for `keyInvalidated` and `lockedOut`. |
 
-The **call log** (app bar icon) lists every plugin call with its duration, arguments, every
-non-null result field and error code. "Copy as Dart" copies a self-contained function that
-repeats the call.
+The **call log** (app bar icon) has three tabs: **Calls** (every plugin call with its
+duration, arguments, every non-null result field, error code, and a runnable "Copy as Dart"
+snippet), **Compliance** (live zero-PII `ComplianceAuditEvent` feed), and **About**. When a
+regional policy other than `unrestricted` is active, a compact region badge appears in the app
+bar. Launch with a specific region preset using `--dart-define=COMPLIANCE_REGION=DE` (defaults
+to `EU`).
 
 Controls that a platform ignores are tagged (for example *Android only*). On Windows, EC keys,
 decryption and attestation are disabled with an explanation, because Windows Hello keys are

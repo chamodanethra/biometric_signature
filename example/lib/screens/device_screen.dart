@@ -6,6 +6,7 @@ import '../state/controllers.dart';
 import '../state/explorer_state.dart';
 import '../state/result_fields.dart';
 import '../version.dart';
+import '../widgets/compliance_section.dart';
 import '../widgets/form_widgets.dart';
 import '../widgets/result_card.dart';
 
@@ -197,6 +198,7 @@ class DeviceScreen extends StatelessWidget {
                 ],
               ),
             ),
+            const ComplianceSection(),
             SectionCard(
               title: 'Platform capabilities',
               subtitle: 'From the plugin\'s native code, not just its README',
